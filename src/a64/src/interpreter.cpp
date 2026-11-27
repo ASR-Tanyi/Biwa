@@ -3,6 +3,7 @@
 
 #include "biwa/a64/interpreter.h"
 
+#include <cfenv>
 #include <optional>
 
 #include "biwa/a64/a64_sem.h"
@@ -2473,6 +2474,18 @@ StepResult Execute(BiwaCpu& cpu, Op op, std::uint32_t word, bool& branched) {
     }
 }
 
+// The host's FP environment, saved while guest code runs on this thread and restored after.
+class HostFpEnvironment {
+   public:
+    HostFpEnvironment() { std::fegetenv(&saved_); }
+    ~HostFpEnvironment() { std::fesetenv(&saved_); }
+    HostFpEnvironment(const HostFpEnvironment&) = delete;
+    HostFpEnvironment& operator=(const HostFpEnvironment&) = delete;
+
+   private:
+    std::fenv_t saved_{};
+};
+
 }  // namespace
 
 StepResult Step(BiwaCpu& cpu, std::uint32_t word) {
@@ -2485,6 +2498,36 @@ StepResult Step(BiwaCpu& cpu, std::uint32_t word) {
     if (result == StepResult::kOk && !branched) {
         cpu.pc += 4;
     }
+    return result;
+}
+
+RunResult Run(BiwaCpu& cpu, const RunOptions& options) {
+    const HostFpEnvironment host;
+    sem_fp_enter(&cpu);
+    RunResult result;
+    for (;;) {
+        if ((cpu.pc & 3) != 0) {
+            result.reason = StopReason::kPcAlignment;
+            break;
+        }
+        if (cpu.pc == options.stop_address) {
+            result.reason = StopReason::kStopAddress;
+            break;
+        }
+        if (result.steps == options.max_steps) {
+            result.reason = StopReason::kStepLimit;
+            break;
+        }
+        result.step = Step(cpu, static_cast<std::uint32_t>(sem_read(cpu.pc, 4)));
+        if (result.step == StepResult::kOk || result.step == StepResult::kSupervisorCall) {
+            ++result.steps;
+        }
+        if (result.step != StepResult::kOk) {
+            result.reason = StopReason::kStep;
+            break;
+        }
+    }
+    sem_fp_fold(&cpu);
     return result;
 }
 

@@ -6,6 +6,8 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <bit>
+#include <cfenv>
 #include <cstdint>
 #include <cstring>
 #include <thread>
@@ -17,8 +19,10 @@ extern "C" int biwa_test_sem_in_c(void);
 
 namespace {
 
+using biwa::a64::RunResult;
 using biwa::a64::Step;
 using biwa::a64::StepResult;
+using biwa::a64::StopReason;
 
 BiwaCpu Cpu() {
     BiwaCpu cpu{};
@@ -521,6 +525,127 @@ TEST(A64InterpreterTest, RejectsWhatItCannotRun) {
     EXPECT_EQ(Step(cpu, 0x00000000), StepResult::kUndefined);       // udf
     EXPECT_EQ(Step(cpu, 0xD53BE020), StepResult::kNotImplemented);  // mrs x0, cntpct_el0: from the runtime
     EXPECT_EQ(cpu.pc, 0x1000u);
+}
+
+// The guest address of a program's instruction at `index`.
+template <std::size_t N>
+std::uint64_t At(const std::array<std::uint32_t, N>& code, std::size_t index) {
+    return reinterpret_cast<std::uintptr_t>(&code[index]);
+}
+
+TEST(A64InterpreterRunTest, RunsUntilTheStopAddress) {
+    const std::array<std::uint32_t, 9> code = {
+        0x94000002,  //  0: bl sum
+        0x14000008,  //  4: b end
+        0xD2800002,  //  8: sum: mov x2, #0
+        0xB8404403,  //  c: loop: ldr w3, [x0], #4
+        0x8B030042,  // 10: add x2, x2, x3
+        0xF1000421,  // 14: subs x1, x1, #1
+        0x54FFFFA1,  // 18: b.ne loop
+        0xAA0203E0,  // 1c: mov x0, x2
+        0xD65F03C0,  // 20: ret
+    };
+    std::array<std::uint32_t, 10> values{};
+    for (std::uint32_t i = 0; i < values.size(); ++i) {
+        values[i] = i * i;
+    }
+    BiwaCpu cpu{};
+    cpu.pc = At(code, 0);
+    cpu.x[0] = reinterpret_cast<std::uintptr_t>(values.data());
+    cpu.x[1] = values.size();
+    const RunResult result = biwa::a64::Run(cpu, {.stop_address = At(code, 0) + 0x24});
+    EXPECT_EQ(result.reason, StopReason::kStopAddress);
+    EXPECT_EQ(result.steps, 5 + 4 * values.size());
+    EXPECT_EQ(cpu.pc, At(code, 0) + 0x24);
+    EXPECT_EQ(cpu.x[0], 285u);  // 0 + 1 + 4 + ... + 81
+    EXPECT_EQ(cpu.x[30], At(code, 1));
+}
+
+TEST(A64InterpreterRunTest, StopsOnExceptionsAndResumes) {
+    const std::array<std::uint32_t, 4> code = {
+        0xD2800020,  // mov x0, #1
+        0xD40004C1,  // svc #0x26
+        0x91000400,  // add x0, x0, #1
+        0xD4200000,  // brk #0
+    };
+    BiwaCpu cpu{};
+    cpu.pc = At(code, 0);
+    RunResult result = biwa::a64::Run(cpu);
+    EXPECT_EQ(result.reason, StopReason::kStep);
+    EXPECT_EQ(result.step, StepResult::kSupervisorCall);
+    EXPECT_EQ(result.steps, 2u);
+    EXPECT_EQ(cpu.pc, At(code, 2));
+    result = biwa::a64::Run(cpu);
+    EXPECT_EQ(result.step, StepResult::kBreakpoint);
+    EXPECT_EQ(result.steps, 1u);
+    EXPECT_EQ(cpu.pc, At(code, 3));
+    EXPECT_EQ(cpu.x[0], 2u);
+}
+
+TEST(A64InterpreterRunTest, StopsAfterTheStepLimit) {
+    const std::array<std::uint32_t, 1> code = {0x14000000};  // b .
+    BiwaCpu cpu{};
+    cpu.pc = At(code, 0);
+    RunResult result = biwa::a64::Run(cpu, {.max_steps = 1000});
+    EXPECT_EQ(result.reason, StopReason::kStepLimit);
+    EXPECT_EQ(result.steps, 1000u);
+    result = biwa::a64::Run(cpu, {.max_steps = 0});
+    EXPECT_EQ(result.reason, StopReason::kStepLimit);
+    EXPECT_EQ(result.steps, 0u);
+    EXPECT_EQ(cpu.pc, At(code, 0));
+}
+
+TEST(A64InterpreterRunTest, StopsOnAMisalignedPcOrAnUndefinedInstruction) {
+    const std::array<std::uint32_t, 2> code = {
+        0xD61F0020,  // br x1
+        0x00000000,  // udf #0
+    };
+    BiwaCpu cpu{};
+    cpu.pc = At(code, 0);
+    cpu.x[1] = At(code, 0) + 2;
+    RunResult result = biwa::a64::Run(cpu);
+    EXPECT_EQ(result.reason, StopReason::kPcAlignment);
+    EXPECT_EQ(result.steps, 1u);
+    EXPECT_EQ(cpu.pc, At(code, 0) + 2);
+    cpu.pc = At(code, 1);
+    result = biwa::a64::Run(cpu);
+    EXPECT_EQ(result.reason, StopReason::kStep);
+    EXPECT_EQ(result.step, StepResult::kUndefined);
+    EXPECT_EQ(result.steps, 0u);
+    EXPECT_EQ(cpu.pc, At(code, 1));
+}
+
+// A host division at run time.
+double Divide(double a, double b) {
+    volatile double n = a;
+    volatile double d = b;
+    return n / d;
+}
+
+// FPCR's rounding mode and the raised flags hold for the guest while it runs; the host's rounding
+// and flags are back afterwards.
+TEST(A64InterpreterRunTest, KeepsTheGuestFpEnvironmentApart) {
+    const std::array<std::uint32_t, 5> code = {
+        0x52A00809,  // mov w9, #0x400000: rounding towards +infinity
+        0xD51B4409,  // msr fpcr, x9
+        0x1E621820,  // fdiv d0, d1, d2
+        0xD53B442A,  // mrs x10, fpsr
+        0xD4200000,  // brk #0
+    };
+    BiwaCpu cpu{};
+    cpu.pc = At(code, 0);
+    const double one = 1;
+    const double three = 3;
+    std::memcpy(cpu.v[1], &one, 8);
+    std::memcpy(cpu.v[2], &three, 8);
+    std::feclearexcept(FE_ALL_EXCEPT);
+    EXPECT_GT(Divide(1, 0), 0);  // raises the host's division-by-zero flag
+    ASSERT_EQ(biwa::a64::Run(cpu).step, StepResult::kBreakpoint);
+    EXPECT_EQ(Low(cpu, 0), 0x3FD5555555555556u);  // 1/3 rounded up
+    EXPECT_EQ(cpu.x[10], SEM_FPSR_IXC);           // not DZC: that flag is the host's
+    EXPECT_EQ(cpu.fpsr, SEM_FPSR_IXC);
+    EXPECT_EQ(std::fetestexcept(FE_ALL_EXCEPT), FE_DIVBYZERO);
+    EXPECT_EQ(std::bit_cast<std::uint64_t>(Divide(1, 3)), 0x3FD5555555555555u);  // to nearest
 }
 
 TEST(A64InterpreterTest, TheSemanticsCompileAsC) { EXPECT_EQ(biwa_test_sem_in_c(), 0); }

@@ -41,8 +41,10 @@ class UnicornCpu {
 
     // Places `code` at state.pc when that lies in the data region, otherwise at kCodeAddress (and
     // starts there), runs until pc passes the last instruction, a branch leaves the code (its
-    // target must be mapped), or the CPU takes an exception, and returns the state then.
-    Outcome Run(const CpuState& state, std::span<const std::uint32_t> code);
+    // target must be mapped), `steps` instructions have run, or the CPU takes an exception, and
+    // returns the state then. By default each instruction runs at most once.
+    Outcome Run(const CpuState& state, std::span<const std::uint32_t> code) { return Run(state, code, code.size()); }
+    Outcome Run(const CpuState& state, std::span<const std::uint32_t> code, std::uint64_t steps);
 
    private:
     void SetState(const CpuState& state);

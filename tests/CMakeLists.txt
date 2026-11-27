@@ -28,7 +28,8 @@ target_link_libraries(a64_test PRIVATE capstone_static)
 if(BIWA_UNICORN)
     # The reference CPU harness and the tests that compare with it.
     biwa_add_test(a64_unicorn_test
-        SOURCES a64/cpu_state.cpp a64/semantics_test.cpp a64/unicorn_cpu.cpp a64/unicorn_test.cpp
+        SOURCES a64/cpu_state.cpp a64/memory_rig.cpp a64/program_test.cpp a64/semantics_test.cpp a64/unicorn_cpu.cpp
+                a64/unicorn_test.cpp
         DEPS a64)
     target_link_libraries(a64_unicorn_test PRIVATE unicorn)
 endif()

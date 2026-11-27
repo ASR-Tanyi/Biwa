@@ -46,7 +46,7 @@ std::uint64_t ReadSystemRegister(uc_engine* uc, std::uint32_t op0, std::uint32_t
 struct CodeRange {
     std::uint64_t begin;
     std::uint64_t end;
-    std::uint64_t left;  // instructions still to run: a branch back into the code stops too
+    std::uint64_t left;  // instructions still to run
 };
 
 // Called before each instruction; stopping here keeps the instruction from running.
@@ -145,7 +145,7 @@ CpuState UnicornCpu::GetState() {
     return state;
 }
 
-UnicornCpu::Outcome UnicornCpu::Run(const CpuState& state, std::span<const std::uint32_t> code) {
+UnicornCpu::Outcome UnicornCpu::Run(const CpuState& state, std::span<const std::uint32_t> code, std::uint64_t steps) {
     const std::uint64_t bytes_size = code.size() * 4;
     const bool in_data = state.pc >= data_address_ && state.pc - data_address_ + bytes_size <= data_size_;
     if (!in_data && bytes_size > kCodeSize) {
@@ -160,7 +160,7 @@ UnicornCpu::Outcome UnicornCpu::Run(const CpuState& state, std::span<const std::
     SetState(start);
     // A branch out of the code stops at its target, before the instruction there runs (the target
     // must be mapped); running off the end stops at the until address.
-    CodeRange range{.begin = start_pc, .end = start_pc + bytes.size(), .left = code.size()};
+    CodeRange range{.begin = start_pc, .end = start_pc + bytes.size(), .left = steps};
     uc_hook hook = 0;
     Check(uc_hook_add(uc_, &hook, UC_HOOK_CODE, reinterpret_cast<void*>(&StopOutside), &range, 1, 0), "add hook");
     const uc_err err = uc_emu_start(uc_, start_pc, range.end, 0, 0);

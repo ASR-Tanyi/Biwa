@@ -6,7 +6,6 @@
 // (docs/design/09-testing-and-debugging.md, "Instruction semantics").
 
 #include <gtest/gtest.h>
-#include <sys/mman.h>
 
 #include <algorithm>
 #include <array>
@@ -15,13 +14,12 @@
 #include <format>
 #include <numeric>
 #include <random>
-#include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "a64/cpu_state.h"
+#include "a64/memory_rig.h"
 #include "a64/unicorn_cpu.h"
 #include "biwa/a64/a64_sem.h"
 #include "biwa/a64/decoder.h"
@@ -32,6 +30,7 @@ namespace {
 using biwa::a64::Op;
 using biwa::a64::StepResult;
 using biwa::test::CpuState;
+using biwa::test::MemoryRig;
 using biwa::test::UnicornCpu;
 
 constexpr int kSamples = 2000;
@@ -373,80 +372,6 @@ TEST_P(ExceptionTest, BothTakeIt) {
         EXPECT_FALSE(unicorn.Run(in, std::array<std::uint32_t, 1>{word}).completed) << std::format("{:08x}", word);
     }
 }
-
-// Guest memory for the load, store and branch tests. Guest addresses are host addresses, so the
-// block is host memory that Unicorn maps at the same address.
-class GuestBlock {
-   public:
-    static constexpr std::size_t kSize = 0x20000;
-    // Where the tests put base registers (with up to 4 KiB either side) and the instruction.
-    static constexpr std::uint64_t kBaseOffset = 0x9000;
-    static constexpr std::uint64_t kCodeOffset = 0x10000;
-
-    GuestBlock() {
-        void* p = mmap(nullptr, kSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (p == MAP_FAILED) {
-            throw std::runtime_error("mmap failed");
-        }
-        data_ = static_cast<std::uint8_t*>(p);
-    }
-    ~GuestBlock() { munmap(data_, kSize); }
-    GuestBlock(const GuestBlock&) = delete;
-    GuestBlock& operator=(const GuestBlock&) = delete;
-
-    [[nodiscard]] std::uint64_t Address() const { return reinterpret_cast<std::uintptr_t>(data_); }
-    [[nodiscard]] std::span<std::uint8_t> Bytes() const { return {data_, kSize}; }
-
-   private:
-    std::uint8_t* data_ = nullptr;
-};
-
-// A block of random guest memory, mapped in Unicorn too, for the tests that touch memory or branch.
-class MemoryRig {
-   public:
-    explicit MemoryRig(std::mt19937_64& rng) : unicorn_(Fill(block_, rng), GuestBlock::kSize) {
-        unicorn_.WriteData(0, block_.Bytes());
-    }
-
-    // A base address: kBaseOffset into the block, up to 4 KiB either side.
-    [[nodiscard]] std::uint64_t Base(std::mt19937_64& rng) const {
-        return block_.Address() + GuestBlock::kBaseOffset + (rng() % 0x2000) - 0x1000;
-    }
-
-    // Where the instructions go.
-    [[nodiscard]] std::uint64_t Code(std::mt19937_64& rng) const {
-        return block_.Address() + GuestBlock::kCodeOffset + 4 * (rng() % 0x100);
-    }
-
-    // Writes `words` at in.pc in the block (Unicorn's copy gets them from Run) and runs Unicorn.
-    UnicornCpu::Outcome Run(const CpuState& in, std::span<const std::uint32_t> words) {
-        std::memcpy(&block_.Bytes()[in.pc - block_.Address()], words.data(), words.size_bytes());
-        return unicorn_.Run(in, words);
-    }
-
-    // Where Biwa's block and Unicorn's differ, or "" when they do not.
-    std::string MemoryDiff() {
-        unicorn_.ReadData(0, reference_);
-        if (std::memcmp(reference_.data(), block_.Bytes().data(), GuestBlock::kSize) == 0) {
-            return "";
-        }
-        const auto mismatch = std::ranges::mismatch(reference_, block_.Bytes());
-        return std::format("memory differs at block offset {:#x}", mismatch.in1 - reference_.begin());
-    }
-
-   private:
-    static std::uint64_t Fill(const GuestBlock& block, std::mt19937_64& rng) {
-        for (std::size_t i = 0; i < GuestBlock::kSize; i += 8) {
-            const std::uint64_t value = rng();
-            std::memcpy(&block.Bytes()[i], &value, 8);
-        }
-        return block.Address();
-    }
-
-    GuestBlock block_;
-    UnicornCpu unicorn_;
-    std::vector<std::uint8_t> reference_ = std::vector<std::uint8_t>(GuestBlock::kSize);
-};
 
 // A random encoding whose addresses stay in the block: pc-relative offsets (literals, branches)
 // are cut to +-16 KiB; the instruction sits in the middle of the block.
