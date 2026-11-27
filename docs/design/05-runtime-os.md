@@ -1,22 +1,23 @@
 # 05 — Runtime OS
 
-`biwa.exe` plays the part of Horizon for one game process: it maps the modules, owns the guest address space and threads, answers SVCs, and serves IPC.
+The runtime library, linked into each game executable, plays the part of Horizon for one game process: it maps the modules, owns the guest address space and threads, answers SVCs, and serves IPC.
 
 ## Level: SVCs and IPC, with NVN at its API
 
 | Option | For Biwa |
 |---|---|
-| Re-implement SDK functions (`nn::fs::…`, `nn::os::…`) | Rejected as the main level: tens of thousands of SDK functions, and their symbols and versions differ per game |
+| Re-implement SDK functions (`nn::fs::…`, `nn::os::…`) | Rejected as the main level: tens of thousands of SDK functions, and their symbols and versions differ per game. Used selectively instead, as takeovers |
 | **Kernel SVCs + IPC services** | **Chosen.** About 50 SVCs and a documented, stable IPC surface shared by every game. The game's own SDK code runs recompiled, IPC marshalling included |
 | Emulate the GPU (nvdrv + Maxwell command streams) | Rejected: a full GPU emulator. NVN is replaced at its API instead ([06](06-gpu-nvn-vulkan.md)) |
 
-Takeovers (a guest function replaced by host code) are the exception: `nvnBootstrapLoader`, then only what a profile proves worth it (for example `memcpy`), each listed in the game profile.
+SVCs and IPC are the backbone because the game's own SDK then runs unchanged. On top of it, **takeovers** (a guest function replaced by host code) are a normal tool of ports wherever they pay off: `nvnBootstrapLoader` in the core; in ports, hot library functions (`memcpy`, `memset`), middleware inside the game (movie and audio decoders, compression), and long-tail SDK calls whose services are not worth implementing for one game. A takeover names its function by dynamic symbol, or by module and offset for functions without one ([10](10-game-bring-up.md)).
 
 ## Guest address space
 
 Guest addresses are host addresses, so generated code accesses memory with no translation ([04](04-cpu-recompiler.md)).
 
-- At start-up, before any other DLL is loaded, `biwa.exe` reserves one window of **64 GiB at `0x10_0000_0000`**. It lies inside a 39-bit address space, as a Switch application's does, and away from where Windows places images and heaps. If the reservation fails, Biwa stops and says so.
+- At start-up, in the executable's first TLS callback (before its own threads start, and before most injected DLLs arrive), the runtime reserves one window of **64 GiB at `0x10_0000_0000`**. It lies inside a 39-bit address space, as a Switch application's does, and away from where Windows places images and heaps. If the reservation fails, Biwa stops and says so.
+- Linux test builds with AddressSanitizer cannot have that range (ASan reserves it), so they place the window elsewhere and the memory accessors add the difference ([04](04-cpu-recompiler.md)). Only tests do this.
 - Inside it, pages are committed, decommitted and protected at 4 KiB granularity (`VirtualAlloc` / `VirtualProtect` within the one reservation), matching Horizon's page size.
 - `svcGetInfo` reports the regions below, so the SDK lays itself out inside the window.
 
@@ -33,21 +34,23 @@ Mapping without page aliasing:
 
 - `svcMapMemory` makes the source inaccessible while the destination is mapped, so Biwa **moves** the bytes (commit destination, copy, decommit source) and moves them back on unmap. No shared views are needed, which also avoids Windows' 64 KiB view granularity.
 - Transfer and shared memory are read and written by host services directly at their guest addresses.
-- Optional, for the GPU: the window can be reserved with `MEM_WRITE_WATCH`, so `GetWriteWatch` reports pages the guest wrote since the last check ([06](06-gpu-nvn-vulkan.md)).
+- For the GPU, pages the guest writes in memory pools Biwa mirrors are tracked ([06](06-gpu-nvn-vulkan.md)): with `MEM_WRITE_WATCH` (`GetWriteWatch`) or with page protection and the exception handler, whichever does not lose a write that races with the reset.
 
 ## Loader and boot
 
-1. Read `manifest.json`, `npdm.json` and the game profile.
-2. Map each module from `modules/<name>.bin` at its address: `.text` and `.rodata` read-only, `.data` and `.bss` read-write. Guest code is never executed from these pages; they exist for data reads, the interpreter and the unwinder.
-3. Load each module's DLL and register its functions with dispatch. A module without a DLL runs on the interpreter, with a warning.
+1. Read `manifest.json`, `npdm.json` and the port's runtime settings (built into the executable).
+2. Map each module from `modules/<name>.bin` at its address: `.text` and `.rodata` read-only, `.data` and `.bss` read-write. Guest code is never executed from these pages; they exist for data reads, the interpreter and the unwinder. The build IDs must match the ones the executable was lifted from; otherwise Biwa stops and says which module changed.
+3. Register the executable's function table with dispatch. Code it does not cover runs on the interpreter.
 4. Create the main thread with the NPDM's priority, stack size and ideal core; `x0` = 0, `x1` = the main thread's handle; entry = `rtld`'s entry. `rtld` (recompiled) performs the relocations and starts the SDK and `main`.
 
 ## Threads
 
-- Each guest thread is a host thread with a large reserved host stack (256 MiB reserved, committed on use), because recompiled calls nest on the host stack as well as the guest one.
+- Each guest thread is a host thread with a large reserved host stack (256 MiB, `CreateThread` with `STACK_SIZE_PARAM_IS_A_RESERVATION`, committed on use), because recompiled calls nest on the host stack as well as the guest one. Address space is plentiful; committed memory is not.
+- Each thread gets Horizon's 0x200-byte thread-local region in the kernel-owned region, and `TPIDRRO_EL0` points at it from the thread's first instruction. The IPC message uses its first 0x100 bytes; the SDK keeps its own thread data at the end.
 - Horizon priorities 0–63 map onto Windows thread priorities in bands. Core masks and ideal cores are stored and reported; Windows schedules freely.
-- Optional **core model** for games that depend on Horizon's same-core behaviour: one lock per guest core, so only one guest thread per core runs at a time, handed over by priority. Off by default; a game profile turns it on.
+- Optional **core model** for games that depend on Horizon's same-core behaviour: one lock per guest core, so only one guest thread per core runs at a time, handed over by priority. Off by default; a port's profile turns it on.
 - `svcSleepThread`: 0 / −1 / −2 yield (`SwitchToThread`); otherwise a high-resolution waitable timer.
+- `SetThreadActivity` (pause) and `GetThreadContext3` need a stopped thread whose registers and pc are all in `BiwaCpu`. Lifted code cannot be stopped at any instruction, so a port that needs them (garbage collectors that stop the world do) turns on **safepoints**: lifted code checks a per-thread flag at function entries and loop back edges, writes its state back and parks there. Off by default, since it costs a check on every loop; without it these SVCs stop with a report.
 
 ## Synchronisation
 
@@ -57,7 +60,7 @@ Implemented to Horizon's exact rules (Atmosphère's kernel is the reference for 
 - Condition variables: `svcWaitProcessWideKeyAtomic` / `svcSignalProcessWideKey`.
 - Address arbiter: `svcWaitForAddress` (wait if less than, decrement and wait if less than, wait if equal) and `svcSignalToAddress` (signal, signal and increment if equal, signal and modify by waiting count if equal).
 - One host wait table keyed by guest address, with priority-ordered wake-ups as Horizon does them.
-- `svcWaitSynchronization` over events, threads and sessions, with timeouts and `svcCancelSynchronization`.
+- `svcWaitSynchronization` over events, threads and sessions, with timeouts and `svcCancelSynchronization`; with no handles it is a sleep that cancellation can end.
 
 ## Handles and objects
 
@@ -85,7 +88,7 @@ Any other SVC, or an unknown `GetInfo` id, stops with a report. The NPDM's SVC m
 
 ## Services
 
-The first set: what games commonly use at boot and in play. "Real" means behaves as on the console; "offline" means answers the way a console without network or that hardware would.
+Services are implemented on demand: command by command, as the games of ports reach them, each behaving as on the console so the next game can use it too. A command not implemented yet stops with a report; a port may list commands its game can safely have accepted (logged each time). The table is the set expected first: what games commonly use at boot and in play. "Real" means behaves as on the console; "offline" means answers the way a console without network or that hardware would.
 
 | Service | Level | Notes |
 |---|---|---|
@@ -98,7 +101,7 @@ The first set: what games commonly use at boot and in play. "Real" means behaves
 | `time:u` | Real | System clock from the host's UTC, steady clock, time zone rules |
 | `pl:u` | Real | Shared fonts: from the player's own system dump, or open replacement fonts whose licences are checked first |
 | `audren:u`, `audout:u`, `hwopus` | Real | [08](08-audio-input-media.md) |
-| `vi:u` / `vi:m` | Minimal | Displays, layers, the vsync event; presentation itself belongs to NVN's window |
+| `vi:u` / `vi:m` | Minimal | Displays, layers, the vsync event; presentation itself belongs to Biwa's NVN window. `IHOSBinderDriver` only as far as the SDK uses it before `nvnWindowInitialize` (`AdjustRefcount`, `GetNativeHandle`, and the parcels traces show); no buffer queue |
 | `nvdrv` | Minimal | Only what the SDK's graphics initialisation calls before NVN takes over |
 | `aoc:u` | Real | DLC count, list, prepare, change event |
 | `nifm`, `bsd:u`, `sfdnsres`, `ssl`, `friends`, `bcat` | Offline | No network |

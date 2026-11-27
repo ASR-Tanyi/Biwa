@@ -17,11 +17,13 @@ The A64 instructions a Switch game can execute at EL0 on the Cortex-A57 (ARMv8.0
 ```mermaid
 flowchart LR
   IMG[module image<br/>+ symbols, relocations,<br/>.eh_frame, coverage] --> AN[analysis<br/>functions, CFG,<br/>jump tables]
+  PRO[port profile] --> AN
   DEC[decoder] --> AN
   AN --> EM[C emitter]
-  SEM[a64_sem.h<br/>instruction semantics] --> EM
-  SEM --> INT[interpreter]
-  EM --> GEN[gen/*.c] --> CL[clang] --> DLL[module DLL]
+  LOW[lowering<br/>operands, checks] --> EM
+  LOW --> INT[interpreter]
+  SEM[a64_sem.h<br/>instruction semantics] --> LOW
+  EM --> GEN[gen/*.c] --> CL[clang] --> EXE[game executable]
 ```
 
 ### Decoder
@@ -33,8 +35,14 @@ flowchart LR
 ### Semantics: one source of truth
 
 - `src/a64/a64_sem.h` is C17 with `static inline` functions, one per instruction form: `sem_add_ext`, `sem_ldp_post`, `sem_fmla_vec`, …
+- Each form has a **value-level core** that takes and returns values (`uint64_t`, vectors, flags) and never touches `BiwaCpu`, and a thin register wrapper that reads and writes `BiwaCpu` around it. The interpreter uses the wrappers; the C emitter calls the cores on `c->x[n]` (phase 1) or on C locals (phase 2).
 - The C emitter writes calls to them, and the interpreter calls the same functions, so lifted code and the interpreter cannot disagree.
-- Clang inlines them in generated code. Hot ones can get hand-written fast paths later; the slow version stays the reference in tests.
+- Clang inlines the small ones in generated code. Large ones (most FP and SIMD, crypto) stay out of line as the exact slow path behind a fast path (below), so code size and compile time stay bounded; the slow version stays the reference in tests.
+
+### Lowering: one decoder for the interpreter and the emitter
+
+- For each decoded form, one **lowering** function reads its operand fields, rejects reserved values (an undefined instruction, as on hardware) and names the semantic call with its arguments. It is written once, against a backend: the interpreter's backend makes the call; the emitter's backend writes the same call as C.
+- So the interpreter and lifted code cannot disagree on operands or on what is undefined either, and the Unicorn tests of the interpreter cover the emitter's decoding too.
 
 ### CPU state
 
@@ -61,35 +69,39 @@ Entry points, in order of trust:
 2. `.eh_frame` FDEs: each `pc_begin` is a function start (the SDK and most games are built with unwind tables).
 3. Direct call targets (`BL`).
 4. Relocation targets in `.text`: `R_AARCH64_RELATIVE` and `ABS64` values that point at code, such as vtables and function-pointer tables.
-5. `ADR` / `ADRP + ADD` constants that point into `.text` and decode as code.
+5. `ADR` / `ADRP + ADD` constants that point into `.text` and decode as code, outside every FDE or at an FDE's start. Inside an FDE they are labels of that function (jump-table bases, mostly), not entries: FDE ranges are authoritative.
 6. Addresses from `coverage/<module>.tsv`, written by earlier runs (below).
-7. Extra entries from the game profile.
+7. Extra entries from the port's profile.
 
 Then recursive descent builds each function's control-flow graph:
 
-- `B` to another known entry is a tail call; conditional branches stay inside the function. With unwind data, "another" means outside the branch's FDE, or an entry that starts an FDE: a label inside the FDE that is also an entry (an `ADR` constant) stays a branch.
+- `B` to another known entry is a tail call; conditional branches stay inside the function. With unwind data, "another" means outside the branch's FDE, or an entry that starts an FDE: a label inside the FDE that is also an entry (one the profile lists) stays a branch.
 - Blocks also end where an FDE ends, so code after a call that does not return is not followed into the next function. All entries are found first; the final pass then builds every function knowing them all.
 - An entry whose first word is not an instruction is set aside and reported: data at the start of `.text`, or the trap word some SDK functions begin with. Reaching one at run time raises the undefined-instruction exception, as on the console.
-- `BR` is a jump table if it matches the compiler's pattern (bounds check `CMP` + `B.HI`, table base from `ADRP`/`ADR`, element load, add, `BR`). The table is read from the image and each target becomes a block. Otherwise `BR` is an indirect tail call.
+- `BR` is a jump table when a backward slice (the block and up to three predecessors) finds Clang's pattern: an index bounded by `CMP` + `B.HI` (or masked by `AND`), a table in `.rodata` from `ADRP + ADD`, an element load (`LDRB` / `LDRH` / `LDRSW`: compressed tables have 1- or 2-byte entries), a base label from `ADR`, and `ADD Xd, Xbase, Xelem, LSL #2` before the `BR`. The table is read from the image and each target becomes a block. The port's profile can name a table the slice misses.
+- PLT stubs (`ADRP x16; LDR x17, [x16, …]; ADD x16, …; BR x17`) are recognised as calls to the import they load. Any other `BR` is an indirect jump through dispatch, and is reported, so a port can describe it if it matters.
 - `RET` returns. Code shared by two functions is emitted in both.
+- The port's patches are applied to the image before analysis, and its ignored ranges (data inside `.text`) are never decoded.
 
 `biwa lift --explain <address>` prints how an address was found, its function, blocks and disassembly.
 
 ## Generated C
 
-One C function per guest function: `void f_0000000008123450(BiwaCpu *c)`, with each block a label.
+One C function per guest function: `void f_0000000008123450(BiwaCpu *restrict c, uint64_t ret)`, with each block a label. `c` is `restrict`: guest memory never holds the CPU state, so guest stores do not force registers to be reloaded. `ret` is the guest address the function must return to: the address after the `BL` that called it, passed on unchanged through tail calls. `rt_jump` has the same signature (the target goes in `c->pc`), as `musttail` requires.
 
 | Guest | Generated C |
 |---|---|
 | Register | Phase 1: `c->x[n]`. Phase 2: live registers held in C locals inside the function, written back before calls and exits |
 | Flags | Phase 1: computed at each flag-setting instruction. Phase 2: computed only when something reads them |
 | Load / store | `ld64(addr)`, `st32(addr, v)`: identity-mapped, `may_alias` and unaligned-safe, compiled to one `mov` |
-| `BL` known target | `f_target(c);` then the next block, assuming the callee returns to `LR` |
-| `BLR` | `rt_call(c, target)` through dispatch |
-| `B` to another function | `[[clang::musttail]] return f_target(c);` |
-| `BR` (not a jump table) | `[[clang::musttail]] return rt_jump(c, target);` |
-| `RET` | `return;` (the runtime checks `LR` in debug builds) |
-| `SVC #n` | `rt_svc(c, n);` |
+| `BL` known target | `c->x[30] = next; f_target(c, next);` then the next block. `X30` is always written: callees save it, and the unwinder and backtraces read it |
+| `BLR` | `c->x[30] = next; rt_call(c, target, next);` through dispatch |
+| `B` to another function | `[[clang::musttail]] return f_target(c, ret);` |
+| `BR` (not a jump table) | `c->pc = target; [[clang::musttail]] return rt_jump(c, ret);` |
+| `RET Xn` | `if (Xn == ret) return;` otherwise `c->pc = Xn; [[clang::musttail]] return rt_jump(c, ret);`: `longjmp` and the unwinder return through a restored `X30` |
+| Port override | The port's host function instead of a lifted body, for direct calls and dispatch alike |
+| Port hook | A call to the port's hook function, with `c`, before the instruction at that address |
+| `SVC #n` | `rt_svc(c, n);`, which also clears the exclusive monitor, as returning from the kernel does on the console |
 | `LDXR` / `STXR` and pairs | Monitor in `c->excl`; the store is a compare-and-swap against the loaded value (`cmpxchg16b` for 128-bit pairs); unaligned addresses raise an alignment fault, as on the A57 |
 | `LDAR` / `STLR` | Acquire load; sequentially consistent store, since `STLR` may not pass a later `LDAR` (a C release store could) |
 | `DMB` / `DSB` / `ISB` | `atomic_thread_fence` of the matching strength |
@@ -102,6 +114,8 @@ Generated code is C17 compiled with `-fno-strict-aliasing`, so guest memory acce
 
 ## Floating point and SIMD
 
+The exact model below is what the interpreter and the slow path implement. Lifted code takes a fast path first.
+
 - The rounding mode follows `FPCR`: writing `FPCR` sets the rounding field of the thread's MXCSR. The host's FTZ and DAZ stay off.
 - The host computes; the helpers make the result ARM's. NaN operands are handled before the host sees them (the first signalling NaN, else the first quiet one; `FPCR.DN`); an invalid operation's NaN becomes ARM's default NaN (x86's is negative); fused multiply-add uses FMA3, never a separate multiply and add.
 - Flush-to-zero is done by the helpers: a denormal operand reads as zero and raises `IDC`; a tiny result becomes zero and raises `UFC` alone (x86 would add `IXC`). ARM detects tininess before rounding, x86 after: a result that rounded to the smallest normal is recomputed rounding towards zero to tell, which costs nothing on other results. With `FZ` set, the helpers save and restore MXCSR's flags around each operation to tell its own flags apart.
@@ -110,21 +124,34 @@ Generated code is C17 compiled with `-fno-strict-aliasing`, so guest memory acce
 - AdvSIMD uses Clang vector types (`uint8x16`, `float32x4`, …) and SSE / AVX2 intrinsics where Clang does not pick the right instruction.
 - Crypto: AES-NI and SHA-NI when the CPU has them, portable C otherwise.
 
-## The module DLL
+### Fast path in lifted code
 
-- Generated C for one module compiles into `<name>-<build id>.dll` ([01](01-build-and-toolchain.md)).
-- Its only export, `biwa_module_init(const BiwaRuntimeApi *, BiwaModuleInfo *)`, returns the sorted table of (guest address, host function) and the runtime functions the code calls are reached through `BiwaRuntimeApi`, so a DLL never links against `biwa.exe`.
-- The lifter also writes a table from host code ranges back to guest functions, which crash reports and profilers use.
+- Lifted code computes FP and SIMD with the host's scalar and vector instructions directly, then makes a cheap check (a vector compare and a mask test). Only when the check fires does it call the exact helper, out of line, on the original operands:
+  - a NaN in the result (ARM's NaN propagation and default NaN differ from x86's);
+  - with `FPCR.FZ` set, a denormal operand or a result that is denormal or the smallest normal (ARM flushes, and detects tininess before rounding);
+  - a float-to-integer conversion that saturates (x86 returns `0x80…0`), `FMAX` / `FMIN` with a NaN or with zeros of both signs;
+  - `FRECPE`, `FRSQRTE` and the other estimates always use the helpers: they are ARM's own tables.
+- Values are bit-exact for every `FPCR`: the rounding mode comes from MXCSR, which follows `FPCR` at run time, and `DN` / `FZ` cases go to the exact helper. Integer saturation sets `QC` exactly.
+- The fast path is compiled without `FENV_ACCESS`, so Clang may vectorise and schedule it. Two consequences:
+  - An `FPCR` write is a barrier: live registers are written back to `c` before the runtime call that sets MXCSR and read again after it, so no operation moves across it. Clang may fold constant expressions assuming round-to-nearest; guest code rarely computes on two constants.
+  - `FPSR`'s cumulative flags are best effort: they come from MXCSR's view (no `IDC`; x86's rules for `UFC` and `IXC`), and an operation whose result is never used may not run at all.
+- `strict_fp` (a profile switch, and always the interpreter) sends every operation through the exact helpers with `FENV_ACCESS`, so `FPSR` is bit-exact too. Differential tests run both ways.
+
+## The game executable
+
+- The lifted C of every module of a game links with the runtime and the port's hooks into one executable ([01](01-build-and-toolchain.md)). Module addresses are fixed, so the lifter knows them all.
+- Imports between modules are resolved at lift time the way `rtld` resolves them at run time (its lookup order, the same fixed addresses): a call through a PLT stub to a function another module defines becomes a direct C call. `rtld` still performs the relocations in guest memory, so data pointers and the GOT hold what the game expects.
+- One sorted table of (guest address, host function) covers all modules; the lifter also writes a table from host code ranges back to guest functions, which crash reports and profilers use.
 
 ## Dispatch
 
-`rt_call` / `rt_jump` map a guest address to a host function:
+`rt_call` / `rt_jump` map a guest address to a host function (and pass `ret` on):
 
 1. A per-thread direct-mapped cache (4,096 entries, keyed by address bits).
 2. On a miss, binary search in the module's sorted table.
 3. Not found: the interpreter.
 
-PLT stubs (`ldr x16, [GOT]; br x16`) start as ordinary dispatch. Once measured, the runtime can resolve each GOT slot once after `rtld` has done the relocations and patch the call into a direct pointer.
+Calls into guest code from the runtime (a thread's entry, host callbacks into the game) set `X30` and `ret` to a runtime-owned guest address, so the function's `RET` returns to the host.
 
 ## Interpreter and coverage
 
@@ -136,30 +163,31 @@ PLT stubs (`ldr x16, [GOT]; br x16`) start as ordinary dispatch. Once measured, 
 ## NROs (modules loaded at run time)
 
 - When the game loads an NRO through the `ro` service, the runtime hashes the image (build ID) and maps it at a fixed address chosen from that build ID in the NRO region ([05](05-runtime-os.md)), so code lifted for that address is valid on every run.
-- No DLL for it yet: the image is saved as `nro/<build id>.nro` and runs on the interpreter. `biwa build` lifts every saved NRO next time.
+- NROs the port lists (found in the RomFS) are lifted ahead of time at their slots and linked into the executable like the other modules.
+- An NRO not lifted yet is saved as `nro/<build id>.nro` and runs on the interpreter. `biwa build` lifts every saved NRO next time.
 - A second simultaneous instance of the same NRO would need another address. Until a game does that, it stops with a report.
 
 ## Leaving functions other than by `RET`
 
 C++ exceptions, `longjmp`, and fibers resume at a guest address with a guest `SP` belonging to a caller further up. In lifted code, those callers are C frames on the host stack. Games built with C++ exceptions need this from the start.
 
-- The guest's own unwinder (recompiled with the SDK) still does the work: it reads `.eh_frame`, finds the landing pad, restores registers and branches there. That final branch arrives at `rt_jump` as an address that is not a function entry.
-- The lifter knows every landing pad (from each FDE's LSDA) and every `setjmp` return site. Functions that contain one get a second entry, `f_<addr>_resume(c, pc)`, which jumps to the right block. Their calls go through `rt_guarded_call`, a small C++ wrapper with a `try` / `catch`.
-- `rt_jump` throws a host `GuestResume{sp, pc}` exception. Host unwinding removes the C frames in between (generated C is compiled with `-fexceptions`, and every x64 Windows function has unwind data), and the guarded call whose frame owns that guest `SP` catches it and calls the resume entry.
-- Cost: only functions with landing pads or `setjmp` sites pay for the guarded calls.
+- The guest's own unwinder (recompiled with the SDK) still does the work: it reads `.eh_frame`, finds the landing pad, restores registers and branches there. The final branch (`BR`, or `RET` through the restored `X30`, as LLVM's unwinder and `longjmp` do) arrives at `rt_jump`: a `BR` always does, and a `RET` does because its target is not `ret`.
+- The lifter knows every landing pad (from each FDE's LSDA) and every `setjmp` return site. In a function that contains one, calls go through `rt_guarded_call(c, target, next)`, a small C++ wrapper with a `try` / `catch` that records the guest `SP` of the call.
+- `rt_jump` throws a host `GuestResume{sp, pc}` exception when a guarded call with that `SP` is on the host stack, and dispatches otherwise. Host unwinding removes the C frames in between (generated C is compiled with `-fexceptions`, and every x64 Windows function has unwind data). The guarded call returns the resume address (0 for a normal return), and its function jumps to that landing pad's label: the same C frame, its locals intact, and no host stack growth when a loop throws and catches again.
+- Cost: only functions with landing pads or `setjmp` sites pay for the guarded calls; every `RET` pays one compare.
 - A homebrew test that throws across three frames, and one that `longjmp`s, are among the first CPU tests.
 
 ## Memory accesses
 
-- Guest addresses are host addresses ([05](05-runtime-os.md)): no translation in generated code. The semantics read and write with plain host accesses; unaligned ones are allowed, as for normal memory on the console.
+- Guest addresses are host addresses ([05](05-runtime-os.md)): no translation in generated code. The semantics read and write with plain host accesses through one pair of accessors; unaligned ones are allowed, as for normal memory on the console. Sanitizer builds on Linux add a base to every access instead (AddressSanitizer reserves the address range the window uses); game executables never do.
 - CONSTRAINED UNPREDICTABLE forms that compilers do not emit (writeback with `Rt == Rn`, `LDP` with `Rt == Rt2`) behave as Unicorn does: the access first, then the writeback; for `LDP`, `Rt` is written last.
 - The module's `.text` stays mapped read-only at its guest address, for literal pools, jump tables and the interpreter.
 - An access to an unmapped or protected page raises a host access violation. The runtime's vectored exception handler turns it into a guest data abort report: guest PC (from the host-to-guest table), address, registers, guest backtrace.
 
 ## Performance plan
 
-1. Correct first: registers in the struct, flags always computed, every indirect branch through dispatch.
-2. Registers in locals, flag liveness, direct PLT calls: measured on real games before and after.
+1. Correct first: registers in the struct, flags always computed, every indirect branch through dispatch. From the start: `restrict` state, direct calls between modules, and the FP fast path (it bounds code size as much as it saves time).
+2. Registers in locals, flag liveness: measured on real games before and after.
 3. Guided by profiles on real hardware: hottest functions at `-O3`, hand-written semantic fast paths, possibly per-module LTO.
 
 Compile time matters: a large game's main module can turn into hundreds of megabytes of x64 code, so chunked parallel builds and per-chunk caching ([01](01-build-and-toolchain.md)) are part of the design from the start.
@@ -167,4 +195,5 @@ Compile time matters: a large game's main module can turn into hundreds of megab
 ## Open questions
 
 - Whether some game code relies on flags or registers surviving across calls in ways the C calling discipline breaks. A strict mode (all state in the struct, full flags) stays available to test that.
+- What the `RET` compare costs on real games; it is one predictable branch per return.
 - Fibers: games that use `nn::os` fibers need them as host fibers (`CreateFiber`) holding a guest stack.

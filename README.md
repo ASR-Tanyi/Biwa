@@ -2,9 +2,9 @@
 
 Biwa turns Nintendo Switch games into native **Windows x64** programs. It recompiles a game's AArch64 code ahead of time to C, compiles that C to x64, and runs it on Biwa's own implementation of the Switch's operating system, with graphics on Vulkan.
 
-The core is game-agnostic: what one game needs beyond it lives in a small per-game profile.
+Biwa is a framework in the manner of N64Recomp and XenonRecomp: the tools and the runtime are general, and each game is a port (a profile plus hook code) that builds into one executable for that game.
 
-Status: early. The design is written; the build skeleton and the `biwa` command (`version`, `help`) exist.
+Status: early. `biwa extract`, `info` and `romfs` work; the A64 decoder, instruction semantics and interpreter are done and checked against Unicorn; the lifter's module analysis is in progress.
 
 ## Download
 
@@ -25,8 +25,9 @@ Each workflow configures, builds and runs the tests. Other presets: `win-release
 | Part | What it does | Design |
 |---|---|---|
 | `biwa extract` | NSP + update + DLC + your keys → a work folder (ExeFS modules, RomFS image, metadata) | [extract](docs/design/03-extract.md) |
-| `biwa lift` / `biwa build` | AArch64 modules → C → x64 module DLLs | [cpu](docs/design/04-cpu-recompiler.md) |
-| `biwa.exe` (runtime) | Loader, kernel (SVCs), threads, memory, IPC services | [os](docs/design/05-runtime-os.md) |
+| `biwa lift` / `biwa build` | A port + the game's AArch64 modules → C → one x64 executable | [cpu](docs/design/04-cpu-recompiler.md) |
+| Runtime library | Loader, kernel (SVCs), threads, memory, IPC services; linked into each game executable | [os](docs/design/05-runtime-os.md) |
+| Ports | A profile and hook code per game; they live in their own repositories | [ports](docs/design/10-game-bring-up.md) |
 | GPU | NVN API on Vulkan | [gpu](docs/design/06-gpu-nvn-vulkan.md) |
 | `biwa shaders` | Maxwell shaders → SPIR-V (yuzu's shader recompiler, ported), pipeline caches | [shaders](docs/design/07-shaders.md) |
 | Audio, input, movies, window | audren / hwopus, hid, VP9, Win32 | [media](docs/design/08-audio-input-media.md) |

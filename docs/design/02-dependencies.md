@@ -13,7 +13,7 @@
 |---|---|---|
 | Mbed TLS 3.6 LTS | AES-XTS / CTR / ECB, SHA-256 for NCA decryption and hash checks | Apache-2.0 or GPL-2.0-or-later |
 | LZ4 | NSO segments, compressed NCA sections | BSD-2-Clause |
-| nlohmann/json | Work-folder manifests, game profiles, caches' indexes | MIT |
+| nlohmann/json | Work-folder manifests, port profiles, caches' indexes | MIT |
 | Vulkan-Headers | Vulkan API | Apache-2.0 / MIT |
 | volk | Loading Vulkan entry points from the driver | MIT |
 | Vulkan Memory Allocator | Vulkan memory management | MIT |

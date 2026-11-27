@@ -4,13 +4,20 @@ Games draw through NVN, the Switch's native graphics API. Biwa replaces NVN at i
 
 ## Entry: `nvnBootstrapLoader`
 
-- The game gets every NVN function from `nvnBootstrapLoader("nvnDeviceGetProcAddress")` and then `nvnDeviceGetProcAddress(device, name)`. Biwa takes over `nvnBootstrapLoader` (found by symbol in the game's modules; listed in the game profile).
+- The game gets every NVN function from `nvnBootstrapLoader("nvnDeviceGetProcAddress")` and then `nvnDeviceGetProcAddress(device, name)`. Biwa takes over `nvnBootstrapLoader` (found by symbol in the game's modules; a core takeover, in every port).
 - The game calls the pointers it receives from recompiled code, so each NVN function gets a **guest thunk address**: a 4-byte slot in a runtime-owned guest page that dispatch maps to a host adapter.
 - An adapter reads the arguments from the CPU state (`x0`–`x7`, `v0`–`v7`, stack) according to the function's C signature, calls the typed host implementation, and writes the result back. Adapters are generated at compile time from one table of signatures, so a wrong signature fails to build.
 - A name with no implementation still gets a slot; calling it stops with `[nvn] <name> not implemented`, the caller and a backtrace.
 - `nvnDeviceGetInteger` reports the API version the game's SDK expects (read from the game's `sdk` module version; listed in the profile).
 
 NVN's types and object sizes must match the game's, because the game allocates NVN objects itself. Where the declarations come from is an open question: a published reconstruction of `nvn.h`, or Biwa's own declarations written from what games call.
+
+Before this part starts, a note in `docs/notes/` fixes the ABI Biwa keeps with the game and with the ported shader recompiler:
+
+- Object sizes and layouts. Objects the game may copy or abandon without finalising (state objects, builders, many descriptors) hold only plain data: no host pointers that would dangle or leak.
+- Texture and sampler handles as compiled shaders decode them (texture ID in the low 20 bits, sampler ID above), returned by `nvnDeviceGetTextureHandle` and friends.
+- The driver constant buffer each stage reads (bound textures, storage buffer addresses), kept per stage by Biwa with NVN's layout, so the recompiler's constant buffer reads find what they expect.
+- Which recorded calls copy the caller's memory at record time (uniform buffer updates, inline data) rather than at submit.
 
 ## Objects
 
@@ -31,7 +38,10 @@ NVN's types and object sizes must match the game's, because the game allocates N
 
 ## Memory pools and GPU addresses
 
-- A pool's storage is guest memory the game allocated. With `VK_EXT_external_memory_host`, Biwa imports that memory directly, so the CPU and GPU see the same bytes. Otherwise it keeps a GPU copy and uploads pages the guest wrote (tracked with Windows write-watch, [05](05-runtime-os.md)) before each submit.
+- A pool's storage is guest memory the game allocated. Where it lives on the host GPU depends on the pool's flags and use:
+  - Pools the CPU writes often (uniforms, dynamic vertices, staging): imported with `VK_EXT_external_memory_host`, so the CPU and GPU see the same bytes, or mirrored where that extension is missing.
+  - Render targets and textures the GPU writes or samples heavily: device-local memory, which a discrete GPU reads far faster than host memory over PCIe. The guest's bytes are uploaded when the guest wrote them and read back only when the guest reads data the GPU wrote.
+  - Pages the guest writes in mirrored or device-local pools are tracked ([05](05-runtime-os.md)) and uploaded before each submit; `nvnMemoryPoolFlushMappedRange` marks ranges explicitly.
 - A pool's GPU address is its guest address. GPU addresses are then unique and an interval map turns any GPU address into (pool, offset), which buffers, vertex streams, constant buffers and global memory accesses in shaders need.
 
 ## Textures
@@ -58,11 +68,11 @@ NVN's types and object sizes must match the game's, because the game allocates N
 
 - `nvnQueueFenceSync` signals a timeline semaphore value; `nvnSyncWait` waits on it on the CPU; `nvnQueueWaitSync` makes the next submit wait on it.
 - `nvnQueuePresentTexture` blits the game's texture into a swapchain image (FIFO, 60 Hz), letterboxed to 16:9. Borderless full screen on F11.
-- The discrete GPU is chosen explicitly, and `biwa.exe` exports `NvOptimusEnablement = 1`.
+- The discrete GPU is chosen explicitly, and the game executable exports `NvOptimusEnablement = 1` (and `AmdPowerXpressRequestHighPerformance`).
 
 ## Vulkan requirements
 
-Vulkan 1.3 plus: `VK_KHR_push_descriptor`, `VK_EXT_extended_dynamic_state2` / `3` (as far as available), `VK_EXT_vertex_input_dynamic_state`, `VK_EXT_depth_clip_control`, `VK_EXT_custom_border_color`, `VK_EXT_transform_feedback`, `VK_EXT_conditional_rendering`, `VK_EXT_provoking_vertex`, `VK_EXT_index_type_uint8`, and `VK_EXT_external_memory_host` (optional). `biwa.exe` checks them at start-up and names any that are missing.
+Vulkan 1.3 plus: `VK_KHR_push_descriptor`, `VK_EXT_extended_dynamic_state2` / `3` (as far as available), `VK_EXT_vertex_input_dynamic_state`, `VK_EXT_depth_clip_control`, `VK_EXT_custom_border_color`, `VK_EXT_transform_feedback`, `VK_EXT_conditional_rendering`, `VK_EXT_provoking_vertex`, `VK_EXT_index_type_uint8`, and `VK_EXT_external_memory_host` (optional). The runtime checks them at start-up and names any that are missing.
 
 ## Threads
 
@@ -74,7 +84,7 @@ Headless image tests on Mesa lavapipe: test code calls Biwa's NVN implementation
 
 ## Open questions
 
-- Source of NVN declarations (a published reconstruction, or Biwa's own).
+- Source of NVN declarations (a published reconstruction, or Biwa's own); settled in the ABI note.
 - The bound-texture constant buffer's slot and layout.
 - ASTC decoding is only needed by games that use ASTC; it can wait for the first one.
 - Resolution scaling: a non-goal for the first playable version.

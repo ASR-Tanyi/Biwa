@@ -7,9 +7,9 @@
 | Compiler | Clang + lld from **llvm-mingw**, one pinned release (currently 20261117), target `x86_64-w64-mingw32` with UCRT |
 | Build | CMake + Ninja |
 | Languages | C++23 for Biwa itself; C17 with Clang extensions for generated code |
-| CPU baseline | `-march=x86-64-v3` (AVX2, FMA, BMI2); `biwa.exe` checks the CPU at start-up and says so if it falls short |
-| Debug info | CodeView: `-gcodeview` and `-Wl,--pdb=`, so Visual Studio, WinDbg, PIX, Superluminal and RenderDoc can read the symbols |
-| Runtime libraries | libc++ and libunwind linked statically into `biwa.exe`; module DLLs are plain C against UCRT |
+| CPU baseline | `-march=x86-64-v3` (AVX2, FMA, BMI2); the runtime checks the CPU at start-up and says so if it falls short |
+| Debug info | CodeView: `-gcodeview` and `-Wl,--pdb=`, so Visual Studio, WinDbg, PIX, Superluminal and RenderDoc can read the symbols (lifted code: see below) |
+| Runtime libraries | libc++ and libunwind linked statically into each executable (`biwa`, the test programs, a game executable) |
 
 Why Clang on the MinGW target (measured 2026-11-24, both under Wine on the same benchmark):
 
@@ -50,7 +50,7 @@ cmake/
   toolchains/llvm-mingw.cmake Windows builds, native and cross
 .github/workflows/ci.yml      CI
 docs/design/                  this design
-games/<title id>.json         per-game profiles
+ports/test/                   the port of the homebrew test programs (game ports live in their own repositories)
 src/
   core/        logging, errors, hashing, files, JSON, the host interface (memory, threads, futex-like waits)
   nx/          Switch formats: PFS0/HFS0, NCA, tickets, keys, RomFS, BKTR, NSO, NRO, NPDM, NACP, CNMT
@@ -62,7 +62,7 @@ src/
   audio/       audio renderer, Opus decoding, output
   media/       movie decoding
   platform/    win32/ (window, XInput, Raw Input, WASAPI) and null/ (tests)
-  tools/biwa/  the biwa command (extract, info, lift, build, shaders, run)
+  tools/biwa/  the biwa command (extract, info, romfs, lift, build, shaders)
 third_party/
   dynarmic/    a64.inc, the A64 decoder table, 0BSD, see UPSTREAM.md
   yuzu/        shader_recompiler + the common/ headers it needs, GPL-2.0-or-later, see UPSTREAM.md
@@ -84,18 +84,20 @@ Every module is a static library `biwa::<module>` made with `biwa_add_module(<na
 | 4 | `rt` | Layers 0–3 |
 | 5 | `cli` (the `biwa` command) | Everything |
 
-Generated module DLLs use none of these: they include only the C header that defines the runtime–module interface (`biwa_module_init`, `BiwaRuntimeApi`), which lives in `rt` and is plain C17.
+Generated C uses none of these directly: it includes only the plain C17 header in `rt` that declares `BiwaCpu`, the memory accessors and the `rt_*` functions lifted code calls.
 
 ## How a game is built
 
-`biwa build <work folder>` drives everything after extraction:
+`biwa build <port> <work folder>` drives everything after extraction:
 
 1. `biwa lift` writes C for each module into `<work>/gen/<module>/`, split into chunks of a bounded size (for example about 2,000 functions or 4 MB of C each) so they compile in parallel.
-2. It writes `<work>/build/build.ninja` and runs Ninja with the pinned Clang (`-O2 -march=x86-64-v3 -fno-strict-aliasing`, plus the debug-info flags).
-3. Each chunk's object is keyed by a hash of its C and the compiler flags, so a re-lift that changes ten functions recompiles only their chunks.
-4. Each module links into `<work>/build/<module>-<build id>.dll` with its PDB. The DLL exports a single entry, `biwa_module_init`, which hands the runtime its table of guest addresses and host functions.
+2. It writes `<work>/build/build.ninja` and runs Ninja with the pinned Clang (`-O2 -march=x86-64-v3 -fno-strict-aliasing`).
+3. Each chunk's object is keyed by a hash of its C and the compiler flags, so a re-lift that changes ten functions recompiles only their chunks. The port's hooks compile as ordinary C / C++.
+4. Everything links into one executable, `<work>/build/<title id>.exe`: the runtime library, the port's hooks and every lifted module, with one table of guest addresses and host functions across modules. Calls between modules are direct C calls ([04](04-cpu-recompiler.md)).
 
-`biwa.exe` is built from this repository (and later shipped as a prebuilt release), so a player needs the toolchain only to build the game's module DLLs.
+Debug info for lifted code is off by default: the PDB still names every function (`f_<guest address>`), and the runtime's host-to-guest table gives guest backtraces. `--debug-lifted` adds line tables for the lifted chunks. The runtime and the hooks always have full debug info, so changing a hook relinks quickly and the PDB stays far below its size limit (lld's `/pdbpagesize:8192` raises the limit for very large games).
+
+The runtime library and its headers are built from this repository (later shipped as a prebuilt release with the `biwa` command), so a player needs the pinned toolchain to build the game executable from their own dump.
 
 ## CI
 
@@ -111,4 +113,5 @@ Generated module DLLs use none of these: they include only the C header that def
 ## Open questions
 
 - Whether x86-64-v3 as the baseline leaves out CPUs people still play on; if so, a second build at v2 (SSE4.2).
-- Whether to ship `biwa.exe` as a release binary from CI once a first game is playable.
+- Whether to ship the runtime library and `biwa` as a release from CI once a first port is playable.
+- Whether incremental links of a large game stay fast enough while working on hooks; if not, development builds can put the lifted code in one DLL beside the executable (same objects, another link).

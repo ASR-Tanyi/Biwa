@@ -14,5 +14,5 @@ Read them in order. Each document ends with its open questions; a decision taken
 | 07 | [Shaders](07-shaders.md) | Finding shaders, yuzu's recompiler ported, environments, pipeline cache |
 | 08 | [Audio, input, media](08-audio-input-media.md) | audren, hwopus, hid, movies, the Win32 platform layer |
 | 09 | [Testing and debugging](09-testing-and-debugging.md) | Test layers, homebrew test programs, Wine, lavapipe, tracing, crash reports |
-| 10 | [Bringing up a game](10-game-bring-up.md) | Game profiles, what to learn about a game first, milestones |
+| 10 | [Ports: bringing up a game](10-game-bring-up.md) | Core or port, port layout, profiles and hooks, what to learn about a game first, milestones |
 | 11 | [Roadmap](11-roadmap.md) | Phases, each split into small verifiable steps |

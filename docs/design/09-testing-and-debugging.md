@@ -26,7 +26,7 @@ Builders in the tests create PFS0, NCA, tickets, IVFC trees, BKTR patches, compr
 
 ### Homebrew test programs
 
-Small AArch64 programs in `tests/guest/`, assembled and linked with the same LLVM (`--target=aarch64-none-elf`), then packed into Biwa's module format by a test tool. They run through the real pipeline (lift → compile → load → run) on the real runtime with the `null` platform. Each one checks one behaviour and exits with a code:
+Small AArch64 programs in `tests/guest/`, assembled and linked with the same LLVM (`--target=aarch64-none-elf`), then packed into Biwa's module format by a test tool. They run through the real pipeline (lift, build with the test port `ports/test`, run) on the real runtime with the `null` platform. Each one checks one behaviour and exits with a code:
 
 - Calls, tail calls, jump tables, indirect calls into unknown code (interpreter fallback and coverage file).
 - C++ exceptions across three frames, `setjmp` / `longjmp`.
@@ -51,7 +51,7 @@ NVN calls made directly by test code render synthetic scenes on lavapipe, compar
 | Logs | Per subsystem (`cpu`, `svc`, `ipc`, `fs`, `nvn`, `vk`, `audio`, `hid`), levels, one file per run under `<work>/logs/` |
 | Stops | Unimplemented SVC, service command or NVN function: one line naming it, the guest caller, a guest backtrace (frame pointer chain, symbolised from module symbols and the lifter's function table) |
 | Crash reports | Host exceptions go through the vectored exception handler: host PC → guest function (lifter's table), guest registers, backtrace, the last SVCs and IPC calls |
-| `--trace=svc,ipc,nvn,thread` | Every call of the chosen kinds, with arguments and results |
+| `--trace=svc,ipc,nvn,thread` | Every call of the chosen kinds, with arguments and results, one per line in a fixed format so two runs (or a run and another implementation's log, converted) can be compared with a diff |
 | `biwa lift --explain <addr>` | How an address was found, its function, blocks and disassembly |
 | `--interp=<module or range>` | Run chosen code on the interpreter instead of its compiled version, to bisect lifter bugs |
 | `--compare=<range>` | Run a function both ways from the same state and report the first difference |

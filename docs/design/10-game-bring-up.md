@@ -1,36 +1,74 @@
-# 10 — Bringing up a game
+# 10 — Ports: bringing up a game
 
-The core never changes for one game. What a game needs beyond the core goes into its profile, and missing services or NVN functions are added to the core for every game.
+Biwa works like N64Recomp and XenonRecomp: the core (the tools and the runtime library) is general, and each game is a **port**. A port holds everything that game needs beyond the core: a profile that guides lifting and sets runtime switches, and hook code that the game executable links in. Ports contain no game code or data; players lift their own dumps.
 
-## Game profile
+## Core or port
 
-`games/<title id>.json`, for example:
+| Goes into the core | Goes into a port |
+|---|---|
+| How the console behaves: an SVC, a service command, an NVN function, an audio feature, implemented as the console does it, when a port's game first needs it | What only this game needs: missed functions and jump tables, data inside `.text`, takeovers and hooks, patches (frame rate, resolution), commands it may have accepted, runtime switches |
+| What every port uses: the profile format, the hook interface, glue such as libvpx for movie takeovers | The implementations behind its takeovers (a movie library's API, a middleware codec) |
+
+When unsure, a fix starts in the port and moves into the core once a second game needs it.
+
+## Port layout
+
+Ports live in their own repositories, since each names a game. This repository has one, `ports/test`, for the homebrew test programs ([09](09-testing-and-debugging.md)).
+
+```
+<port>/
+  port.json   the profile
+  hooks/      C or C++: takeovers, mid-function hooks, anything else the game needs from the host
+  notes.md    what was learned at each milestone
+```
+
+`biwa build <port> <work>` lifts the work folder's modules with the profile and links the hooks, the runtime and the lifted code into the game executable ([01](01-build-and-toolchain.md)).
+
+## Profile
+
+`port.json`, for example:
 
 ```json
 {
   "title_id": "0100000000000000",
-  "versions": ["1.2.0"],
-  "takeovers": [{ "symbol": "nvnBootstrapLoader", "with": "nvn_bootstrap_loader" }],
-  "nvn_api": "from-sdk",
-  "core_model": false,
-  "report_system_version": "from-cnmt",
-  "shader_discovery": null,
-  "notes": ""
+  "versions": [{ "version": "1.2.0", "modules": { "main": "<build id>", "sdk": "<build id>" } }],
+  "entries": [{ "module": "main", "offset": "0x123450" }],
+  "ignored": [{ "module": "main", "offset": "0x200000", "size": "0x40" }],
+  "jump_tables": [{ "module": "main", "branch": "0x12f000", "table": "0x1a0000", "entry_size": 2,
+                    "signed": false, "base": "0x12f010", "shift": 2, "count": 17 }],
+  "takeovers": [{ "symbol": "memcpy", "with": "port_memcpy" },
+                { "module": "main", "offset": "0x456780", "with": "port_decode_frame" }],
+  "hooks": [{ "module": "main", "offset": "0x789ab0", "call": "port_frame_pacing" }],
+  "patches": [{ "module": "main", "offset": "0x234560", "words": ["0x52800020"] }],
+  "nros": [{ "path": "/module/plugin.nro" }],
+  "accept": [{ "service": "prepo:u", "command": 10101 }],
+  "runtime": { "core_model": false, "safepoints": false, "strict_fp": false, "nvn_api": "from-sdk",
+               "report_system_version": "from-cnmt", "shader_discovery": null }
 }
 ```
 
 | Field | Meaning |
 |---|---|
-| `versions` | Game versions the profile was checked with |
-| `takeovers` | Guest functions replaced by host code ([05](05-runtime-os.md)) |
-| `nvn_api` | NVN API version to report, or read it from the game's SDK ([06](06-gpu-nvn-vulkan.md)) |
-| `core_model` | Horizon's one-thread-per-core scheduling, for games that depend on it ([05](05-runtime-os.md)) |
-| `report_system_version` | System version to report, or the content meta's required version |
-| `shader_discovery` | Optional plugin that finds shader containers before the first run ([07](07-shaders.md)) |
+| `title_id`, `versions` | The game, and the versions (with each module's build ID) the port was made for; a build from any other stops and names the module |
+| `entries` | Function entries the analysis misses ([04](04-cpu-recompiler.md)) |
+| `ignored` | Data inside `.text`, never decoded |
+| `jump_tables` | Tables the backward slice misses: the `BR`, the table, its entry size and signedness, the base label and shift, the number of entries |
+| `takeovers` | Guest functions replaced by a hook function, by dynamic symbol or by module and offset ([05](05-runtime-os.md)) |
+| `hooks` | Hook functions called with the CPU state before the instruction at a guest address |
+| `patches` | Instruction words replaced before lifting (a frame-rate limit, a resolution) |
+| `nros` | NROs in the RomFS, lifted ahead of time |
+| `accept` | Service commands this game may have answered with success, each one logged when it happens |
+| `runtime` | `core_model` and `safepoints` ([05](05-runtime-os.md)), `strict_fp` ([04](04-cpu-recompiler.md)); the NVN API version ([06](06-gpu-nvn-vulkan.md)) and system version to report; an optional shader discovery plugin ([07](07-shaders.md)) |
+
+## Hooks
+
+- Hook code is C or C++ compiled into the game executable. It sees the same `BiwaCpu` and guest memory as lifted code, and the runtime's interface for ports: calling guest functions, logging, the platform.
+- A takeover has the signature of a lifted function (`void (BiwaCpu *restrict, uint64_t ret)`) and takes its arguments from the registers by the AArch64 calling convention; helpers give typed access.
+- A mid-function hook runs before the instruction at its address and may change registers and memory; the instruction then runs as usual.
 
 ## What to learn about a game first
 
-Answered by `biwa extract`, `biwa info` and the first traced runs:
+Answered by `biwa extract`, `biwa info`, `biwa lift --explain` and the first traced runs, and written down in the port's notes:
 
 - Modules: which `subsdk*` exist, their sizes and build IDs; whether the game loads NROs through `nn::ro`, and how many.
 - Whether it uses C++ exceptions, `setjmp` / `longjmp`, or fibers ([04](04-cpu-recompiler.md)).
@@ -42,12 +80,12 @@ Answered by `biwa extract`, `biwa info` and the first traced runs:
 
 ## Milestones
 
-The same ladder for every game. Each step ends with something visible on a Windows machine with the game.
+The same ladder for every port. Each step ends with something visible on a Windows machine with the game.
 
 | # | Milestone | Done when |
 |---|---|---|
 | G0 | Inventory | `biwa extract` on base + update + DLC succeeds; `biwa info` lists the modules, sizes, build IDs, NPDM values |
-| G1 | Lifted | Every ExeFS module lifted and compiled into DLLs; functions found, coverage and build time reported |
+| G1 | Lifted | The game executable builds from the port and every ExeFS module; functions found, coverage and build time reported |
 | G2 | SDK starts | `rtld` relocates, the SDK initialises, `nnMain` runs; the trace shows the SVC sequence until the first stop |
 | G3 | Services | RomFS mounted, settings, time, applet, account and HID answered; the game reaches NVN initialisation |
 | G4 | First frame | NVN device, queue and window up; a cleared frame presented in Biwa's window |
@@ -59,5 +97,6 @@ The same ladder for every game. Each step ends with something visible on a Windo
 
 ## Open questions
 
-- Whether per-game notes (what was learned at each milestone) live in the repository beside the profile, or only with whoever brings the game up.
+- The profile's format: JSON (already a dependency) or TOML (easier to edit by hand, a new dependency).
+- How stable the hook interface must be: ports pin the Biwa version they build with, so changes can break them only when they move.
 - Save data: start fresh, or import from the console with a `biwa save import` command.

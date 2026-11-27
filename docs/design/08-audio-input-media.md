@@ -4,16 +4,16 @@
 
 ### Audio renderer (`audren:u`)
 
-The game's SDK (`nn::audio`) builds the whole mix description in memory and sends it with `RequestUpdate`; the renderer mixes and reports back. Biwa implements the renderer:
+The game's SDK (`nn::audio`) builds the whole mix description in memory and sends it with `RequestUpdate`; the renderer mixes and reports back. Biwa implements the renderer in two stages, the second on demand:
 
-| Part | What Biwa does |
-|---|---|
-| Revision | Accepts the renderer revision the game's SDK announces and enables the matching behaviour |
-| Voices | Wave buffers in PCM16, PCM8, PCM float and DSP-ADPCM; pitch (resampling), volume, biquad filters, priority, drop on overload |
-| Mixes | Final mix, sub-mixes, splitters, mix volumes |
-| Effects | Delay, reverb, I3DL2 reverb, biquad, aux (the game processes the buffer itself), limiter, compressor, capture |
-| Sinks | Device sink (to WASAPI), circular-buffer sink |
-| Output to the game | Voice status, played sample counts, consumed wave buffers, performance metrics |
+| Part | First | When a port's game needs it |
+|---|---|---|
+| Revision | Parses the update layout of the revision the game's SDK announces | Behaviour differences between revisions |
+| Voices | Wave buffers in PCM16 and DSP-ADPCM; pitch (linear resampling), volume, priority | PCM8, PCM float, biquad filters, better resampling, drop on overload |
+| Mixes | Final mix, sub-mixes, mix volumes | Splitters |
+| Effects | Passed through dry (the input reaches the output unchanged), logged once | Delay, reverb, I3DL2 reverb, biquad, aux (the game processes the buffer itself), limiter, compressor, capture |
+| Sinks | Device sink (to WASAPI) | Circular-buffer sink |
+| Output to the game | Voice status, played sample counts, consumed wave buffers | Performance metrics (zero until then) |
 
 - Mixing runs on its own thread every 5 ms (240 samples at 48 kHz), the console's audio frame.
 - Biwa's own code, with yuzu's `audio_core` (GPL-2.0-or-later) and Ryujinx's renderer (MIT) as references. Where an effect must match the console sample for sample (reverb, I3DL2), porting yuzu's code for it is allowed by [02](02-dependencies.md).
@@ -40,12 +40,12 @@ WASAPI shared mode, event-driven, 48 kHz; resampled when the device runs at anot
 
 ## Movies
 
-Games often play VP9 video. How a game decodes it decides where Biwa steps in, and a trace answers that for each game:
+Games often play VP9 video. How a game decodes it decides where Biwa steps in, and a trace answers that for each game. The first choice is a takeover in the port, which is far less work than the hardware path:
 
 | If the game uses | Biwa does |
 |---|---|
-| The hardware decoder (nvdec through `nvdrv`) | Implements the nvdec channel: rebuilds each VP9 frame from the SDK's parsed frame data and decodes it with libvpx (yuzu does the same with FFmpeg) |
-| A movie library inside the game | Takes over that library's entry points in the game profile, with a libvpx-based host implementation |
+| A movie library inside the game, or the SDK's movie player | The port takes over that library's entry points (by symbol, or module and offset) with a host implementation on libvpx; the core provides the libvpx glue |
+| The hardware decoder (nvdec through `nvdrv`) with no usable takeover point | Implements the nvdec channel: rebuilds each VP9 frame from the SDK's parsed frame data and decodes it with libvpx (yuzu does the same with FFmpeg). Only when a port's game needs it |
 
 The movies' audio format is found by the same trace.
 
@@ -66,5 +66,5 @@ The `null` platform (no window, no audio device, scripted input) runs the same r
 ## Open questions
 
 - Movies: the hardware decoder or an in-game library, per game (trace first).
-- Which renderer revisions and effects to support first (from the first games' traces).
+- Which effects the first ports' games use enough that passing them through dry is audible (from their traces).
 - GameCube adapter support: through XInput-compatible adapters only, or the adapter's own USB protocol.
