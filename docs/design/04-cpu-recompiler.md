@@ -67,7 +67,9 @@ Entry points, in order of trust:
 
 Then recursive descent builds each function's control-flow graph:
 
-- `B` to another known entry is a tail call; conditional branches stay inside the function.
+- `B` to another known entry is a tail call; conditional branches stay inside the function. With unwind data, "another" means outside the branch's FDE, or an entry that starts an FDE: a label inside the FDE that is also an entry (an `ADR` constant) stays a branch.
+- Blocks also end where an FDE ends, so code after a call that does not return is not followed into the next function. All entries are found first; the final pass then builds every function knowing them all.
+- An entry whose first word is not an instruction is set aside and reported: data at the start of `.text`, or the trap word some SDK functions begin with. Reaching one at run time raises the undefined-instruction exception, as on the console.
 - `BR` is a jump table if it matches the compiler's pattern (bounds check `CMP` + `B.HI`, table base from `ADRP`/`ADR`, element load, add, `BR`). The table is read from the image and each target becomes a block. Otherwise `BR` is an indirect tail call.
 - `RET` returns. Code shared by two functions is emitted in both.
 
