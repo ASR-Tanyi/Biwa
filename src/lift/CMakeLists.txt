@@ -3,5 +3,5 @@
 
 # Module analysis, function discovery and the C emitter (docs/design/04-cpu-recompiler.md).
 biwa_add_module(lift LAYER 2
-    SOURCES src/module.cpp
+    SOURCES src/entries.cpp src/module.cpp
     DEPS nx)
