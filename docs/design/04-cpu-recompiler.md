@@ -53,6 +53,8 @@ One per guest thread, owned by the runtime, reached through a host `thread_local
 
 ## Analysis: finding functions
 
+The analysis starts from the module's memory image (the decompressed NSO): its segments, and from MOD0 the `.bss` range, `.dynamic` and `.eh_frame_hdr`. `.dynamic` gives the dynamic symbols (counted from `DT_HASH`, or `DT_GNU_HASH` when a module has only that) and the relocations: `RELA`, `RELR` (newer SDKs pack the relative relocations this way; their addends are in the image) and the PLT's.
+
 Entry points, in order of trust:
 
 1. The module entry and exported dynamic symbols (`STT_FUNC`).

@@ -43,6 +43,8 @@ biwa_warnings(a64_sweep)
 biwa_add_test(cli_test SOURCES cli/extract_test.cpp cli/run_test.cpp DEPS cli)
 target_link_libraries(cli_test PRIVATE LZ4::lz4)  # the builders compress test data
 
+biwa_add_test(lift_test SOURCES lift/module_test.cpp DEPS lift)
+
 biwa_add_test(nx_test
     SOURCES nx/bucket_tree_test.cpp nx/compressed_test.cpp nx/content_test.cpp nx/crypto_test.cpp
             nx/hash_test.cpp nx/keys_test.cpp nx/meta_test.cpp nx/nca_test.cpp nx/npdm_test.cpp

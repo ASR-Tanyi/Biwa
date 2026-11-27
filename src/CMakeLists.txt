@@ -5,4 +5,5 @@
 add_subdirectory(core)
 add_subdirectory(nx)
 add_subdirectory(a64)
+add_subdirectory(lift)
 add_subdirectory(tools/biwa)
