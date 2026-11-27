@@ -53,9 +53,18 @@ struct Relocation {
     bool operator==(const Relocation&) const = default;
 };
 
-// A module as the analysis sees it: the memory image of an NSO with its segments, dynamic symbols
-// and relocations (docs/design/04-cpu-recompiler.md, "Analysis: finding functions"). Offsets
-// count from the module's base; the image starts there.
+// A function's unwind entry: an .eh_frame FDE.
+struct Fde {
+    std::uint64_t begin = 0;  // the function's first instruction, from the module's base
+    std::uint64_t size = 0;
+    std::uint64_t lsda = 0;  // its language-specific data (C++ exception tables); 0 for none
+
+    bool operator==(const Fde&) const = default;
+};
+
+// A module as the analysis sees it: the memory image of an NSO with its segments, dynamic symbols,
+// relocations and unwind entries (docs/design/04-cpu-recompiler.md, "Analysis: finding
+// functions"). Offsets count from the module's base; the image starts there.
 struct Module {
     std::array<std::uint8_t, 0x20> build_id{};
     std::vector<std::byte> image;
@@ -66,11 +75,14 @@ struct Module {
     std::uint64_t dynamic = 0;            // .dynamic
     std::vector<Symbol> symbols;          // .dynsym, the null symbol first
     std::vector<Relocation> relocations;  // DT_RELA, DT_RELR, then DT_JMPREL (the PLT's)
+    std::vector<Fde> fdes;                // those .eh_frame_hdr's search table lists, by address
 };
 
-// Reads the module's layout, .dynamic, symbols and relocations. Errc::kCorrupt when MOD0, the
-// dynamic section or a table it points to is missing, out of the image or malformed;
-// Errc::kUnsupported for REL (not RELA) relocations.
+// Reads the module's layout, .dynamic, symbols, relocations and FDEs. Errc::kCorrupt when MOD0,
+// the dynamic section or a table it points to is missing, out of the image or malformed, or an
+// FDE disagrees with .eh_frame_hdr; Errc::kUnsupported for REL (not RELA) relocations and for
+// unwind data in forms compilers do not emit for the console (no search table, 64-bit entries,
+// indirect or text-relative pointers).
 Result<Module> LoadModule(nx::Nso nso);
 
 }  // namespace biwa::lift

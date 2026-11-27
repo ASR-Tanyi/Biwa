@@ -28,12 +28,74 @@ constexpr std::uint64_t kGnuHash = 0x1300;
 constexpr std::uint64_t kRela = 0x1400;
 constexpr std::uint64_t kPlt = 0x1500;
 constexpr std::uint64_t kRelr = 0x1600;
+constexpr std::uint64_t kFrameHeader = 0x1700;
+constexpr std::uint64_t kFrames = 0x1800;
 constexpr std::uint64_t kDynamic = 0x2000;
 constexpr std::uint64_t kPlaces = 0x2100;
 constexpr std::string_view kNames("\0main\0imported\0", 15);
 
-// A module with two symbols (main, defined, and imported), RELA, RELR and PLT relocations, and a
-// dynamic section the tests edit before loading.
+// .eh_frame: a CIE for functions without exception tables ("zR"), one for those with them ("zPLR",
+// the personality through a GOT slot), and an FDE of each kind; pointers are pc-relative 32-bit
+// (0x1B). Entries are padded to four bytes.
+struct Frames {
+    std::vector<std::uint8_t> bytes;
+    std::uint64_t plain_cie = 0;
+    std::uint64_t lsda_cie = 0;
+    std::uint64_t plain_fde = 0;
+    std::uint64_t lsda_fde = 0;
+};
+
+// `target - base` as a 32-bit two's-complement value.
+std::uint32_t Relative(std::uint64_t target, std::uint64_t base) { return static_cast<std::uint32_t>(target - base); }
+
+void Append32(std::vector<std::uint8_t>& out, std::uint64_t value) {
+    for (int i = 0; i < 4; ++i) {
+        out.push_back(static_cast<std::uint8_t>(value >> (8 * i)));
+    }
+}
+
+// Appends an entry (length, then `body`, padded) and returns its offset in the image.
+std::uint64_t Entry(Frames& frames, std::vector<std::uint8_t> body) {
+    while ((body.size() + 4) % 4 != 0) {
+        body.push_back(0);  // DW_CFA_nop
+    }
+    const std::uint64_t at = kFrames + frames.bytes.size();
+    Append32(frames.bytes, body.size());
+    frames.bytes.insert(frames.bytes.end(), body.begin(), body.end());
+    return at;
+}
+
+// An FDE's body: CIE pointer, start and size; then the augmentation data (an LSDA pointer or none).
+std::vector<std::uint8_t> FdeBody(std::uint64_t at, std::uint64_t cie, std::uint64_t begin, std::uint64_t size,
+                                  std::uint64_t lsda) {
+    std::vector<std::uint8_t> body;
+    Append32(body, at + 4 - cie);
+    Append32(body, begin - (at + 8));
+    Append32(body, size);
+    body.push_back(lsda != 0 ? 4 : 0);
+    if (lsda != 0) {
+        Append32(body, lsda - (at + 17));
+    }
+    return body;
+}
+
+Frames BuildFrames() {
+    Frames frames;
+    // id 0, version 1, "zR", code alignment 4, data alignment -8, return address x30, R = 0x1B
+    frames.plain_cie = Entry(frames, {0, 0, 0, 0, 1, 'z', 'R', 0, 4, 0x78, 30, 1, 0x1B});
+    // "zPLR": P = 0x9B (indirect, pc-relative) and a pointer, L = 0x1B, R = 0x1B
+    frames.lsda_cie =
+        Entry(frames, {0, 0, 0, 0, 1, 'z', 'P', 'L', 'R', 0, 4, 0x78, 30, 7, 0x9B, 0x10, 0, 0, 0, 0x1B, 0x1B});
+    frames.plain_fde = kFrames + frames.bytes.size();
+    Entry(frames, FdeBody(frames.plain_fde, frames.plain_cie, 0x100, 0x20, 0));
+    frames.lsda_fde = kFrames + frames.bytes.size();
+    Entry(frames, FdeBody(frames.lsda_fde, frames.lsda_cie, 0x200, 0x40, 0x1F00));
+    Append32(frames.bytes, 0);  // the terminator
+    return frames;
+}
+
+// A module with two symbols (main, defined, and imported), RELA, RELR and PLT relocations, two
+// FDEs, and a dynamic section the tests edit before loading.
 class ModuleBuilder {
    public:
     ModuleBuilder() {
@@ -57,6 +119,21 @@ class ModuleBuilder {
         Put<std::uint64_t>(kPlaces + 0x20, 0x111);
         Put<std::uint64_t>(kPlaces + 0x28, 0x222);
         Put<std::uint64_t>(kPlaces + 0x38, 0x333);
+        const Frames frames = BuildFrames();
+        std::memcpy(&nso_.image[kFrames], frames.bytes.data(), frames.bytes.size());
+        // .eh_frame_hdr: version 1; .eh_frame pc-relative, the count as 4 bytes, the table
+        // relative to the header, 32-bit.
+        Put<std::uint32_t>(kFrameHeader, 0x3B031B01);
+        Put(kFrameHeader + 4, Relative(kFrames, kFrameHeader + 4));
+        Put<std::uint32_t>(kFrameHeader + 8, 2);
+        Put(kFrameHeader + 12, Relative(0x100, kFrameHeader));
+        Put(kFrameHeader + 16, Relative(frames.plain_fde, kFrameHeader));
+        Put(kFrameHeader + 20, Relative(0x200, kFrameHeader));
+        Put(kFrameHeader + 24, Relative(frames.lsda_fde, kFrameHeader));
+        nso_.mod0->eh_frame_hdr_start = kFrameHeader;
+        nso_.mod0->eh_frame_hdr_end = kFrameHeader + 28;
+        plain_fde_ = frames.plain_fde;
+        lsda_cie_ = frames.lsda_cie;
         dynamic_ = {{5, kStrings}, {10, kNames.size()}, {6, kSymbols}, {11, 24}, {4, kHash},  {7, kRela}, {8, 48},
                     {9, 24},       {23, kPlt},          {2, 24},       {20, 7},  {36, kRelr}, {35, 16},   {37, 8}};
     }
@@ -81,6 +158,8 @@ class ModuleBuilder {
     }
 
     biwa::nx::Nso& nso() { return nso_; }
+    [[nodiscard]] std::uint64_t plain_fde() const { return plain_fde_; }
+    [[nodiscard]] std::uint64_t lsda_cie() const { return lsda_cie_; }
 
     biwa::Result<Module> Load() {
         std::uint64_t at = kDynamic;
@@ -112,6 +191,8 @@ class ModuleBuilder {
 
     biwa::nx::Nso nso_;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> dynamic_;
+    std::uint64_t plain_fde_ = 0;
+    std::uint64_t lsda_cie_ = 0;
 };
 
 TEST(ModuleTest, ReadsTheLayoutSymbolsAndRelocations) {
@@ -144,6 +225,40 @@ TEST(ModuleTest, ReadsTheLayoutSymbolsAndRelocations) {
         {kPlaces + 0x10, biwa::lift::kRelocJumpSlot, 2, 0},
     };
     EXPECT_EQ(module->relocations, expected);
+}
+
+TEST(ModuleTest, ReadsTheFdesTheHeaderLists) {
+    ModuleBuilder builder;
+    const auto module = builder.Load();
+    ASSERT_TRUE(module.has_value()) << module.error();
+    const std::vector<biwa::lift::Fde> expected = {{0x100, 0x20, 0}, {0x200, 0x40, 0x1F00}};
+    EXPECT_EQ(module->fdes, expected);
+}
+
+TEST(ModuleTest, RejectsUnwindDataItCannotRead) {
+    const auto load = [](auto edit) {
+        ModuleBuilder builder;
+        edit(builder);
+        const auto module = builder.Load();
+        return module ? std::optional<Errc>() : std::optional<Errc>(module.error().code());
+    };
+    EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint8_t>(kFrameHeader, 2); }), Errc::kCorrupt);  // version
+    EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint8_t>(kFrameHeader + 3, 0xFF); }), Errc::kUnsupported);
+    EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint8_t>(kFrameHeader + 3, 0x2B); }), Errc::kUnsupported);
+    EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint32_t>(kFrameHeader + 8, 3); }), Errc::kCorrupt);  // count
+    EXPECT_EQ(load([](ModuleBuilder& b) { b.Put(kFrameHeader + 12, Relative(0x104, kFrameHeader)); }),
+              Errc::kCorrupt);  // the table and the FDE disagree
+    EXPECT_EQ(load([](ModuleBuilder& b) { b.Put(kFrameHeader + 20, Relative(0x100, kFrameHeader)); }),
+              Errc::kCorrupt);  // not sorted
+    EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint32_t>(b.plain_fde() + 12, 0x1000); }),
+              Errc::kCorrupt);  // past .text
+    EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint32_t>(b.plain_fde(), 0xFFFFFFFF); }), Errc::kUnsupported);
+    EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint8_t>(b.lsda_cie() + 23, 0x9B); }),
+              Errc::kUnsupported);  // an indirect LSDA pointer
+    EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint8_t>(b.lsda_cie() + 9, 'e'); }),
+              Errc::kUnsupported);  // augmentation "ePLR"
+    EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint8_t>(kFrames + 8, 2); }), Errc::kCorrupt);  // CIE version
+    EXPECT_EQ(load([](ModuleBuilder& b) { b.nso().mod0->eh_frame_hdr_end = kFrameHeader; }), std::nullopt);
 }
 
 TEST(ModuleTest, CountsSymbolsWithGnuHash) {

@@ -53,7 +53,7 @@ One per guest thread, owned by the runtime, reached through a host `thread_local
 
 ## Analysis: finding functions
 
-The analysis starts from the module's memory image (the decompressed NSO): its segments, and from MOD0 the `.bss` range, `.dynamic` and `.eh_frame_hdr`. `.dynamic` gives the dynamic symbols (counted from `DT_HASH`, or `DT_GNU_HASH` when a module has only that) and the relocations: `RELA`, `RELR` (newer SDKs pack the relative relocations this way; their addends are in the image) and the PLT's.
+The analysis starts from the module's memory image (the decompressed NSO): its segments, and from MOD0 the `.bss` range, `.dynamic` and `.eh_frame_hdr`. `.dynamic` gives the dynamic symbols (counted from `DT_HASH`, or `DT_GNU_HASH` when a module has only that) and the relocations: `RELA`, `RELR` (newer SDKs pack the relative relocations this way; their addends are in the image) and the PLT's. `.eh_frame_hdr`'s search table lists the FDEs; each one's CIE says how its pointers are encoded, and gives its function's start, size and LSDA (the C++ exception table, if any).
 
 Entry points, in order of trust:
 
