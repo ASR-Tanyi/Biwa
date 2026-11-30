@@ -125,93 +125,82 @@ static inline bool sem_decode_bit_masks(unsigned n, unsigned imms, unsigned immr
     return true;
 }
 
-/* ---- Data processing: immediate ---- */
+/* ---- Data processing: immediate and register ----
 
-/* ADR: Xd = pc + imm. ADRP: Xd = (pc with the low 12 bits clear) + imm (imm already shifted). */
-static inline void sem_adr(BiwaCpu* cpu, unsigned d, int64_t imm) { sem_set_x(cpu, d, cpu->pc + (uint64_t)imm); }
-static inline void sem_adrp(BiwaCpu* cpu, unsigned d, int64_t imm) {
-    sem_set_x(cpu, d, (cpu->pc & ~(uint64_t)0xFFF) + (uint64_t)imm);
+   Value-level cores: values in, the result out; registers are read and written by the lowering's
+   backend (biwa/a64/lowering.h). `sf` selects 64-bit operation; 32-bit results come back
+   zero-extended, as a W register write leaves them. */
+
+/* ADD (sub false) and SUB (sub true). */
+static inline uint64_t sem_addsub(bool sf, bool sub, uint64_t a, uint64_t b) {
+    return sem_width(sf, sub ? a - b : a + b);
 }
 
-/* ADD, ADDS, SUB, SUBS (immediate). Rn is SP for 31; Rd is SP for 31 unless flags are set. */
-static inline void sem_addsub_imm(BiwaCpu* cpu, bool sf, bool sub, bool setflags, unsigned d, unsigned n,
-                                  uint64_t imm) {
+/* The flags ADDS and SUBS (and CMN, CMP) set. */
+static inline uint32_t sem_addsub_flags(bool sf, bool sub, uint64_t a, uint64_t b) {
     uint32_t nzcv = 0;
-    const uint64_t result = sem_add_with_carry(sem_xsp(cpu, n), sub ? ~imm : imm, sub ? 1u : 0u, sf, &nzcv);
-    if (setflags) {
-        cpu->nzcv = nzcv;
-        sem_set_x(cpu, d, result);
-    } else {
-        sem_set_xsp(cpu, d, result);
-    }
+    (void)sem_add_with_carry(a, sub ? ~b : b, sub ? 1u : 0u, sf, &nzcv);
+    return nzcv;
 }
 
-/* AND, ORR, EOR, ANDS (immediate): opc 0..3. `imm` comes from sem_decode_bit_masks. Rd is SP for
-   31 except for ANDS. */
-static inline void sem_logical_imm(BiwaCpu* cpu, bool sf, unsigned opc, unsigned d, unsigned n, uint64_t imm) {
-    const uint64_t a = sem_x(cpu, n);
-    uint64_t result = 0;
+/* ADC (sub false) and SBC (sub true), with the carry from `nzcv`. */
+static inline uint64_t sem_adc(bool sf, bool sub, uint64_t a, uint64_t b, uint32_t nzcv) {
+    uint32_t flags = 0;
+    return sem_add_with_carry(a, sub ? ~b : b, (nzcv & SEM_FLAG_C) != 0 ? 1u : 0u, sf, &flags);
+}
+
+/* The flags ADCS and SBCS set. */
+static inline uint32_t sem_adc_flags(bool sf, bool sub, uint64_t a, uint64_t b, uint32_t nzcv) {
+    uint32_t flags = 0;
+    (void)sem_add_with_carry(a, sub ? ~b : b, (nzcv & SEM_FLAG_C) != 0 ? 1u : 0u, sf, &flags);
+    return flags;
+}
+
+/* AND (opc 0), ORR (1), EOR (2), ANDS (3); `invert` gives BIC, ORN, EON, BICS. The flags of ANDS
+   and BICS are sem_nz of the result. */
+static inline uint64_t sem_logical(bool sf, unsigned opc, bool invert, uint64_t a, uint64_t b) {
+    if (invert) {
+        b = ~b;
+    }
     switch (opc) {
-        case 0:
-        case 3:
-            result = a & imm;
-            break;
         case 1:
-            result = a | imm;
-            break;
+            return sem_width(sf, a | b);
+        case 2:
+            return sem_width(sf, a ^ b);
         default:
-            result = a ^ imm;
-            break;
-    }
-    result = sem_width(sf, result);
-    if (opc == 3) {
-        cpu->nzcv = sem_nz(sf, result);
-        sem_set_x(cpu, d, result);
-    } else {
-        sem_set_xsp(cpu, d, result);
+            return sem_width(sf, a & b);
     }
 }
 
-/* MOVN (opc 0), MOVZ (opc 2), MOVK (opc 3); `shift` is hw * 16. */
-static inline void sem_move_wide(BiwaCpu* cpu, bool sf, unsigned opc, unsigned d, unsigned shift, uint64_t imm16) {
-    uint64_t result = 0;
-    if (opc == 3) {
-        result = (sem_x(cpu, d) & ~((uint64_t)0xFFFF << shift)) | (imm16 << shift);
-    } else {
-        result = imm16 << shift;
-        if (opc == 0) {
-            result = ~result;
-        }
-    }
-    sem_set_x(cpu, d, sem_width(sf, result));
+/* MOVK: `imm16` placed at bit `shift` of the old value. (MOVZ and MOVN are constants.) */
+static inline uint64_t sem_movk(bool sf, uint64_t old, unsigned shift, uint64_t imm16) {
+    return sem_width(sf, (old & ~((uint64_t)0xFFFF << shift)) | (imm16 << shift));
 }
 
-/* SBFM (opc 0), BFM (opc 1), UBFM (opc 2) with the masks from sem_decode_bit_masks. */
-static inline void sem_bitfield(BiwaCpu* cpu, bool sf, unsigned opc, unsigned d, unsigned n, unsigned immr,
-                                unsigned imms, uint64_t wmask, uint64_t tmask) {
-    const unsigned datasize = sf ? 64 : 32;
-    const uint64_t dst = opc == 1 ? sem_x(cpu, d) : 0;
-    const uint64_t src = sem_width(sf, sem_x(cpu, n));
-    const uint64_t bot = (dst & ~wmask) | (sem_ror(src, immr, datasize) & wmask);
-    uint64_t top = dst;
-    if (opc == 0) {
-        top = ((src >> imms) & 1) != 0 ? ~(uint64_t)0 : 0;
-    }
-    sem_set_x(cpu, d, sem_width(sf, (top & ~tmask) | (bot & tmask)));
+/* SBFM, BFM and UBFM with the masks from sem_decode_bit_masks. BFM keeps `dst`'s other bits. */
+static inline uint64_t sem_sbfm(bool sf, uint64_t src, unsigned immr, unsigned imms, uint64_t wmask, uint64_t tmask) {
+    src = sem_width(sf, src);
+    const uint64_t bot = sem_ror(src, immr, sf ? 64 : 32) & wmask;
+    const uint64_t top = ((src >> imms) & 1) != 0 ? ~(uint64_t)0 : 0;
+    return sem_width(sf, (top & ~tmask) | (bot & tmask));
+}
+static inline uint64_t sem_bfm(bool sf, uint64_t dst, uint64_t src, unsigned immr, uint64_t wmask, uint64_t tmask) {
+    const uint64_t bot = (dst & ~wmask) | (sem_ror(sem_width(sf, src), immr, sf ? 64 : 32) & wmask);
+    return sem_width(sf, (dst & ~tmask) | (bot & tmask));
+}
+static inline uint64_t sem_ubfm(bool sf, uint64_t src, unsigned immr, uint64_t wmask, uint64_t tmask) {
+    return sem_ror(sem_width(sf, src), immr, sf ? 64 : 32) & wmask & tmask;
 }
 
-/* EXTR: the `datasize` bits starting at `lsb` of Rn:Rm. */
-static inline void sem_extr(BiwaCpu* cpu, bool sf, unsigned d, unsigned n, unsigned m, unsigned lsb) {
-    const uint64_t hi = sem_width(sf, sem_x(cpu, n));
-    const uint64_t lo = sem_width(sf, sem_x(cpu, m));
-    uint64_t result = lo;
-    if (lsb != 0) {
-        result = sf ? (lo >> lsb) | (hi << (64 - lsb)) : (lo >> lsb) | (hi << (32 - lsb));
+/* EXTR: the `datasize` bits starting at `lsb` of hi:lo. */
+static inline uint64_t sem_extr(bool sf, uint64_t hi, uint64_t lo, unsigned lsb) {
+    hi = sem_width(sf, hi);
+    lo = sem_width(sf, lo);
+    if (lsb == 0) {
+        return lo;
     }
-    sem_set_x(cpu, d, sem_width(sf, result));
+    return sem_width(sf, (lo >> lsb) | (hi << ((sf ? 64 : 32) - lsb)));
 }
-
-/* ---- Data processing: register ---- */
 
 /* The condition codes of B.cond, CSEL, CCMP, ...: EQ NE CS CC MI PL VS VC HI LS GE LT GT LE AL NV. */
 static inline bool sem_condition_holds(uint32_t nzcv, unsigned cond) {
@@ -270,48 +259,8 @@ static inline uint64_t sem_shift(bool sf, uint64_t value, unsigned type, unsigne
     }
 }
 
-/* AND, ORR, EOR, ANDS (opc 0..3) with a shifted register; `invert` gives BIC, ORN, EON, BICS. */
-static inline void sem_logical_shift(BiwaCpu* cpu, bool sf, unsigned opc, bool invert, unsigned d, unsigned n,
-                                     unsigned m, unsigned type, unsigned amount) {
-    uint64_t operand = sem_shift(sf, sem_x(cpu, m), type, amount);
-    if (invert) {
-        operand = ~operand;
-    }
-    const uint64_t a = sem_x(cpu, n);
-    uint64_t result = 0;
-    switch (opc) {
-        case 0:
-        case 3:
-            result = a & operand;
-            break;
-        case 1:
-            result = a | operand;
-            break;
-        default:
-            result = a ^ operand;
-            break;
-    }
-    result = sem_width(sf, result);
-    if (opc == 3) {
-        cpu->nzcv = sem_nz(sf, result);
-    }
-    sem_set_x(cpu, d, result);
-}
-
-/* ADD, ADDS, SUB, SUBS (shifted register: LSL, LSR or ASR). */
-static inline void sem_addsub_shift(BiwaCpu* cpu, bool sf, bool sub, bool setflags, unsigned d, unsigned n, unsigned m,
-                                    unsigned type, unsigned amount) {
-    const uint64_t operand = sem_shift(sf, sem_x(cpu, m), type, amount);
-    uint32_t nzcv = 0;
-    const uint64_t result = sem_add_with_carry(sem_x(cpu, n), sub ? ~operand : operand, sub ? 1u : 0u, sf, &nzcv);
-    if (setflags) {
-        cpu->nzcv = nzcv;
-    }
-    sem_set_x(cpu, d, result);
-}
-
-/* Rm extended by `option` (UXTB, UXTH, UXTW, UXTX, SXTB, SXTH, SXTW, SXTX) and shifted left by
-   `shift` (0..4). */
+/* A register extended by `option` (UXTB, UXTH, UXTW, UXTX, SXTB, SXTH, SXTW, SXTX) and shifted left
+   by `shift` (0..4). */
 static inline uint64_t sem_extend(uint64_t value, unsigned option, unsigned shift) {
     switch (option) {
         case 0:
@@ -338,131 +287,82 @@ static inline uint64_t sem_extend(uint64_t value, unsigned option, unsigned shif
     return value << shift;
 }
 
-/* ADD, ADDS, SUB, SUBS (extended register). Rn is SP for 31; Rd too unless flags are set. */
-static inline void sem_addsub_ext(BiwaCpu* cpu, bool sf, bool sub, bool setflags, unsigned d, unsigned n, unsigned m,
-                                  unsigned option, unsigned shift) {
-    const uint64_t operand = sem_extend(sem_x(cpu, m), option, shift);
-    uint32_t nzcv = 0;
-    const uint64_t result = sem_add_with_carry(sem_xsp(cpu, n), sub ? ~operand : operand, sub ? 1u : 0u, sf, &nzcv);
-    if (setflags) {
-        cpu->nzcv = nzcv;
-        sem_set_x(cpu, d, result);
-    } else {
-        sem_set_xsp(cpu, d, result);
-    }
-}
-
-/* ADC, ADCS, SBC, SBCS. */
-static inline void sem_adc(BiwaCpu* cpu, bool sf, bool sub, bool setflags, unsigned d, unsigned n, unsigned m) {
-    const uint64_t operand = sem_x(cpu, m);
-    uint32_t nzcv = 0;
-    const unsigned carry = (cpu->nzcv & SEM_FLAG_C) != 0 ? 1u : 0u;
-    const uint64_t result = sem_add_with_carry(sem_x(cpu, n), sub ? ~operand : operand, carry, sf, &nzcv);
-    if (setflags) {
-        cpu->nzcv = nzcv;
-    }
-    sem_set_x(cpu, d, result);
-}
-
-/* CCMN (sub false) and CCMP (sub true) with `operand` (a register's value or a 5-bit immediate):
-   the flags of Rn + / - operand if `cond` holds, otherwise `flags` (nzcv in bits 3..0). */
-static inline void sem_ccmp(BiwaCpu* cpu, bool sf, bool sub, unsigned n, uint64_t operand, unsigned cond,
-                            unsigned flags) {
-    if (sem_condition_holds(cpu->nzcv, cond)) {
-        uint32_t nzcv = 0;
-        (void)sem_add_with_carry(sem_x(cpu, n), sub ? ~operand : operand, sub ? 1u : 0u, sf, &nzcv);
-        cpu->nzcv = nzcv;
-    } else {
-        cpu->nzcv = (uint32_t)flags << 28;
-    }
-}
-
-/* CCMN, CCMP (register): the operand is Xm (Wm). */
-static inline void sem_ccmp_reg(BiwaCpu* cpu, bool sf, bool sub, unsigned n, unsigned m, unsigned cond,
+/* CCMN (sub false) and CCMP (sub true): the flags of a + / - b if `cond` holds in `nzcv`, otherwise
+   `flags` (nzcv in bits 3..0). */
+static inline uint32_t sem_ccmp(bool sf, bool sub, uint64_t a, uint64_t b, uint32_t nzcv, unsigned cond,
                                 unsigned flags) {
-    sem_ccmp(cpu, sf, sub, n, sem_x(cpu, m), cond, flags);
-}
-
-/* CSEL (op 0), CSINC (1), CSINV (2), CSNEG (3). */
-static inline void sem_csel(BiwaCpu* cpu, bool sf, unsigned op, unsigned d, unsigned n, unsigned m, unsigned cond) {
-    uint64_t result = sem_x(cpu, n);
-    if (!sem_condition_holds(cpu->nzcv, cond)) {
-        result = sem_x(cpu, m);
-        switch (op) {
-            case 1:
-                result += 1;
-                break;
-            case 2:
-                result = ~result;
-                break;
-            case 3:
-                result = 0 - result;
-                break;
-            default:
-                break;
-        }
+    if (sem_condition_holds(nzcv, cond)) {
+        return sem_addsub_flags(sf, sub, a, b);
     }
-    sem_set_x(cpu, d, sem_width(sf, result));
+    return (uint32_t)flags << 28;
 }
 
-/* CRC32B/H/W/X (castagnoli false) and CRC32CB/H/W/X: Wn updated with the low `bytes` of Rm,
-   bit-reflected, without the initial and final inversions. */
-static inline void sem_crc32(BiwaCpu* cpu, bool castagnoli, unsigned bytes, unsigned d, unsigned n, unsigned m) {
+/* CSEL (op 0), CSINC (1), CSINV (2), CSNEG (3): a if `cond` holds in `nzcv`, otherwise b, b + 1, ~b
+   or -b. */
+static inline uint64_t sem_csel(bool sf, unsigned op, uint64_t a, uint64_t b, uint32_t nzcv, unsigned cond) {
+    if (sem_condition_holds(nzcv, cond)) {
+        return sem_width(sf, a);
+    }
+    switch (op) {
+        case 1:
+            return sem_width(sf, b + 1);
+        case 2:
+            return sem_width(sf, ~b);
+        case 3:
+            return sem_width(sf, 0 - b);
+        default:
+            return sem_width(sf, b);
+    }
+}
+
+/* CRC32B/H/W/X (castagnoli false) and CRC32CB/H/W/X: the 32-bit `crc` updated with the low `bytes`
+   of `value`, bit-reflected, without the initial and final inversions. */
+static inline uint64_t sem_crc32(bool castagnoli, unsigned bytes, uint64_t crc, uint64_t value) {
     const uint32_t poly = castagnoli ? 0x82F63B78u : 0xEDB88320u;
-    uint32_t crc = (uint32_t)sem_x(cpu, n);
-    const uint64_t value = sem_x(cpu, m);
+    uint32_t result = (uint32_t)crc;
 #if defined(__x86_64__) && defined(__SSE4_2__)
     if (castagnoli) { /* x86's CRC32 instruction is CRC-32C */
         switch (bytes) {
             case 1:
-                crc = __builtin_ia32_crc32qi(crc, (uint8_t)value);
-                break;
+                return __builtin_ia32_crc32qi(result, (uint8_t)value);
             case 2:
-                crc = __builtin_ia32_crc32hi(crc, (uint16_t)value);
-                break;
+                return __builtin_ia32_crc32hi(result, (uint16_t)value);
             case 4:
-                crc = __builtin_ia32_crc32si(crc, (uint32_t)value);
-                break;
+                return __builtin_ia32_crc32si(result, (uint32_t)value);
             default:
-                crc = (uint32_t)__builtin_ia32_crc32di(crc, value);
-                break;
+                return (uint32_t)__builtin_ia32_crc32di(result, value);
         }
-        sem_set_x(cpu, d, crc);
-        return;
     }
 #endif
     for (unsigned i = 0; i < 8 * bytes; ++i) {
-        const uint32_t bit = (crc ^ (uint32_t)(value >> i)) & 1;
-        crc = (crc >> 1) ^ (bit != 0 ? poly : 0);
+        const uint32_t bit = (result ^ (uint32_t)(value >> i)) & 1;
+        result = (result >> 1) ^ (bit != 0 ? poly : 0);
     }
-    sem_set_x(cpu, d, crc);
+    return result;
 }
 
 /* RBIT. */
-static inline void sem_rbit(BiwaCpu* cpu, bool sf, unsigned d, unsigned n) {
-    const uint64_t value = sem_x(cpu, n);
-    sem_set_x(cpu, d, sf ? __builtin_bitreverse64(value) : __builtin_bitreverse32((uint32_t)value));
+static inline uint64_t sem_rbit(bool sf, uint64_t value) {
+    return sf ? __builtin_bitreverse64(value) : __builtin_bitreverse32((uint32_t)value);
 }
 
 /* REV16 (container 2 bytes), REV32 (4) and REV (the whole register): bytes reversed in each
    container. */
-static inline void sem_rev(BiwaCpu* cpu, bool sf, unsigned container, unsigned d, unsigned n) {
-    const uint64_t value = sf ? sem_x(cpu, n) : (uint32_t)sem_x(cpu, n);
-    uint64_t result = 0;
+static inline uint64_t sem_rev(bool sf, unsigned container, uint64_t value) {
+    value = sem_width(sf, value);
     if (container == 2) {
         const uint64_t even = 0x00FF00FF00FF00FFull;
-        result = ((value >> 8) & even) | ((value & even) << 8);
-    } else if (container == 4) {
-        result = sf ? sem_ror(__builtin_bswap64(value), 32, 64) : __builtin_bswap32((uint32_t)value);
-    } else {
-        result = __builtin_bswap64(value);
+        return ((value >> 8) & even) | ((value & even) << 8);
     }
-    sem_set_x(cpu, d, result);
+    if (container == 4) {
+        return sf ? sem_ror(__builtin_bswap64(value), 32, 64) : __builtin_bswap32((uint32_t)value);
+    }
+    return __builtin_bswap64(value);
 }
 
 /* CLZ and CLS (count leading sign bits). */
-static inline void sem_clz(BiwaCpu* cpu, bool sf, bool cls, unsigned d, unsigned n) {
-    uint64_t value = sem_width(sf, sem_x(cpu, n));
+static inline uint64_t sem_clz(bool sf, bool cls, uint64_t value) {
+    value = sem_width(sf, value);
     const unsigned width = sf ? 64 : 32;
     if (cls) {
         /* The bits after the sign bit that equal it: CLZ of value ^ (value >> 1), less one. */
@@ -472,74 +372,67 @@ static inline void sem_clz(BiwaCpu* cpu, bool sf, bool cls, unsigned d, unsigned
     if (value != 0) {
         count = (unsigned)__builtin_clzll(value) - (64 - width);
     }
-    sem_set_x(cpu, d, cls ? count - 1 : count);
+    return cls ? count - 1 : count;
 }
 
 /* UDIV and SDIV: division by zero gives 0; the signed overflow case wraps. */
-static inline void sem_div(BiwaCpu* cpu, bool sf, bool is_signed, unsigned d, unsigned n, unsigned m) {
-    uint64_t result = 0;
+static inline uint64_t sem_div(bool sf, bool is_signed, uint64_t a, uint64_t b) {
     if (sf) {
-        const uint64_t a = sem_x(cpu, n);
-        const uint64_t b = sem_x(cpu, m);
         if (b == 0) {
-            result = 0;
-        } else if (!is_signed) {
-            result = a / b;
-        } else if (a == (uint64_t)1 << 63 && b == ~(uint64_t)0) {
-            result = a;
-        } else {
-            result = (uint64_t)((int64_t)a / (int64_t)b);
+            return 0;
         }
-    } else {
-        const uint32_t a = (uint32_t)sem_x(cpu, n);
-        const uint32_t b = (uint32_t)sem_x(cpu, m);
-        if (b == 0) {
-            result = 0;
-        } else if (!is_signed) {
-            result = a / b;
-        } else if (a == 0x80000000u && b == 0xFFFFFFFFu) {
-            result = a;
-        } else {
-            result = (uint32_t)((int32_t)a / (int32_t)b);
+        if (!is_signed) {
+            return a / b;
         }
+        if (a == (uint64_t)1 << 63 && b == ~(uint64_t)0) {
+            return a;
+        }
+        return (uint64_t)((int64_t)a / (int64_t)b);
     }
-    sem_set_x(cpu, d, result);
+    const uint32_t a32 = (uint32_t)a;
+    const uint32_t b32 = (uint32_t)b;
+    if (b32 == 0) {
+        return 0;
+    }
+    if (!is_signed) {
+        return a32 / b32;
+    }
+    if (a32 == 0x80000000u && b32 == 0xFFFFFFFFu) {
+        return a32;
+    }
+    return (uint32_t)((int32_t)a32 / (int32_t)b32);
 }
 
-/* LSLV, LSRV, ASRV, RORV (type 0..3): shift by Rm modulo the width. */
-static inline void sem_shiftv(BiwaCpu* cpu, bool sf, unsigned type, unsigned d, unsigned n, unsigned m) {
-    const unsigned amount = (unsigned)(sem_x(cpu, m) & (sf ? 63u : 31u));
-    sem_set_x(cpu, d, sem_shift(sf, sem_x(cpu, n), type, amount));
+/* LSLV, LSRV, ASRV, RORV (type 0..3): shift by `amount` modulo the width. */
+static inline uint64_t sem_shiftv(bool sf, unsigned type, uint64_t value, uint64_t amount) {
+    return sem_shift(sf, value, type, (unsigned)(amount & (sf ? 63u : 31u)));
 }
 
-/* MADD and MSUB: Ra + / - Rn * Rm. */
-static inline void sem_madd(BiwaCpu* cpu, bool sf, bool sub, unsigned d, unsigned n, unsigned m, unsigned a) {
-    const uint64_t product = sem_x(cpu, n) * sem_x(cpu, m);
-    sem_set_x(cpu, d, sem_width(sf, sub ? sem_x(cpu, a) - product : sem_x(cpu, a) + product));
+/* MADD and MSUB: a + / - n * m. */
+static inline uint64_t sem_madd(bool sf, bool sub, uint64_t n, uint64_t m, uint64_t a) {
+    const uint64_t product = n * m;
+    return sem_width(sf, sub ? a - product : a + product);
 }
 
-/* SMADDL, SMSUBL, UMADDL, UMSUBL: Xa + / - Wn * Wm, the product 64-bit. */
-static inline void sem_maddl(BiwaCpu* cpu, bool is_signed, bool sub, unsigned d, unsigned n, unsigned m, unsigned a) {
+/* SMADDL, SMSUBL, UMADDL, UMSUBL: a + / - Wn * Wm, the product 64-bit. */
+static inline uint64_t sem_maddl(bool is_signed, bool sub, uint64_t n, uint64_t m, uint64_t a) {
     uint64_t product = 0;
     if (is_signed) {
-        product = (uint64_t)((int64_t)(int32_t)(uint32_t)sem_x(cpu, n) * (int64_t)(int32_t)(uint32_t)sem_x(cpu, m));
+        product = (uint64_t)((int64_t)(int32_t)(uint32_t)n * (int64_t)(int32_t)(uint32_t)m);
     } else {
-        product = (uint64_t)(uint32_t)sem_x(cpu, n) * (uint64_t)(uint32_t)sem_x(cpu, m);
+        product = (uint64_t)(uint32_t)n * (uint64_t)(uint32_t)m;
     }
-    sem_set_x(cpu, d, sub ? sem_x(cpu, a) - product : sem_x(cpu, a) + product);
+    return sub ? a - product : a + product;
 }
 
 /* SMULH and UMULH: the high 64 bits of the 128-bit product. */
-static inline void sem_mulh(BiwaCpu* cpu, bool is_signed, unsigned d, unsigned n, unsigned m) {
-    uint64_t result = 0;
+static inline uint64_t sem_mulh(bool is_signed, uint64_t n, uint64_t m) {
     if (is_signed) {
-        const __int128 product = (__int128)(int64_t)sem_x(cpu, n) * (__int128)(int64_t)sem_x(cpu, m);
-        result = (uint64_t)(product >> 64);
-    } else {
-        const unsigned __int128 product = (unsigned __int128)sem_x(cpu, n) * (unsigned __int128)sem_x(cpu, m);
-        result = (uint64_t)(product >> 64);
+        const __int128 product = (__int128)(int64_t)n * (__int128)(int64_t)m;
+        return (uint64_t)(product >> 64);
     }
-    sem_set_x(cpu, d, result);
+    const unsigned __int128 product = (unsigned __int128)n * (unsigned __int128)m;
+    return (uint64_t)(product >> 64);
 }
 
 /* ---- Loads and stores ---- */

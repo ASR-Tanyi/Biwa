@@ -2098,18 +2098,8 @@ StepResult System(BiwaCpu& cpu, Op op, std::uint32_t word) {
     }
 }
 
-// The interpreter's lowering backend: makes each call on the CPU state.
-struct InterpreterBackend {
-    BiwaCpu* cpu;
-
-    template <class... Params, class... Args>
-    void Call(Semantic<void (*)(BiwaCpu*, Params...)> semantic, Args... args) {
-        semantic.fn(cpu, static_cast<Params>(args)...);
-    }
-};
-
 StepResult Execute(BiwaCpu& cpu, Op op, std::uint32_t word, bool& branched) {
-    InterpreterBackend backend{&cpu};
+    CpuBackend backend{&cpu};
     switch (Lower(backend, op, word, cpu.pc)) {
         case Lowered::kDone:
             return StepResult::kOk;

@@ -9,10 +9,7 @@ int biwa_test_sem_in_c(void);
 
 /* 0 when a few semantics give the expected results in C. */
 int biwa_test_sem_in_c(void) {
-    BiwaCpu cpu = {0};
-    cpu.x[1] = 5;
-    sem_addsub_imm(&cpu, true, false, false, 0, 1, 7);
-    if (cpu.x[0] != 12) {
+    if (sem_addsub(true, false, 5, 7) != 12 || sem_addsub_flags(false, true, 1, 2) != SEM_FLAG_N) {
         return 1;
     }
     uint64_t wmask = 0;
@@ -20,8 +17,7 @@ int biwa_test_sem_in_c(void) {
     if (!sem_decode_bit_masks(1, 7, 0, true, 64, &wmask, &tmask) || wmask != 0xFF) {
         return 2;
     }
-    sem_move_wide(&cpu, false, 0, 2, 0, 0); /* movn w2, #0 */
-    if (cpu.x[2] != 0xFFFFFFFFu) {
+    if (sem_movk(false, 0xFFFFFFFFFFFFFFFFu, 16, 0x1234) != 0x1234FFFFu) {
         return 3;
     }
     return 0;
