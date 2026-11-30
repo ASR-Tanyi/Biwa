@@ -16,6 +16,7 @@ using biwa::lift::Block;
 using biwa::lift::BlockExit;
 using biwa::lift::Entry;
 using biwa::lift::EntrySource;
+using biwa::lift::JumpTable;
 using biwa::lift::Module;
 
 // .text from 0 with three FDEs: f0 at 0 (0x24 bytes), f1 at 0x40 (8), f2 at 0x60 (0x10); code
@@ -106,6 +107,143 @@ TEST(FunctionsTest, KeepsBranchesToAnEntryInsideTheirFde) {
     EXPECT_EQ(analysis.entries[1], (Entry{0x14, EntrySource::kProfile, 0}));
     EXPECT_EQ(analysis.functions[0].blocks[1], (Block{0x08, 0x10, BlockExit::kBranch, 0x14}));
     EXPECT_EQ(analysis.functions[1].blocks, (std::vector<Block>{{0x14, 0x24, BlockExit::kTailCall, 0x60}}));
+}
+
+// Four functions with Clang's jump tables (bytes from an ADR base with a MOV of the index, halfwords
+// entered by B.LS, 32-bit offsets from the table itself, an index masked again after the check)
+// and a PLT stub.
+Module JumpTableModule() {
+    const std::vector<std::pair<std::uint64_t, std::uint32_t>> code = {
+        {0x000, 0x71000C1F},  // f: cmp w0, #3
+        {0x004, 0x54000208},  // b.hi 0x44
+        {0x008, 0x2A0003E8},  // mov w8, w0
+        {0x00C, 0xD503201F},  // nop
+        {0x010, 0x10007F89},  // adr x9, 0x1000: a table of bytes
+        {0x014, 0x1000008A},  // adr x10, 0x24
+        {0x018, 0x3868692B},  // ldrb w11, [x9, x8]
+        {0x01C, 0x8B0B094A},  // add x10, x10, x11, lsl #2
+        {0x020, 0xD61F0140},  // br x10
+        {0x024, 0x52800020},  // mov w0, #1
+        {0x028, 0xD65F03C0},  // ret
+        {0x02C, 0x52800040},  // mov w0, #2
+        {0x030, 0xD65F03C0},  // ret
+        {0x034, 0x52800060},  // mov w0, #3
+        {0x038, 0xD65F03C0},  // ret
+        {0x03C, 0x52800080},  // mov w0, #4
+        {0x040, 0xD65F03C0},  // ret
+        {0x044, 0x52800000},  // mov w0, #0
+        {0x048, 0xD65F03C0},  // ret
+        {0x080, 0x51001408},  // g: sub w8, w0, #5
+        {0x084, 0x7100091F},  // cmp w8, #2
+        {0x088, 0x54000049},  // b.ls 0x90
+        {0x08C, 0x1400000D},  // b 0xc0
+        {0x090, 0xB0000009},  // adrp x9, 0x1000
+        {0x094, 0x91004129},  // add x9, x9, #0x10: a table of halfwords
+        {0x098, 0x1000008A},  // adr x10, 0xa8
+        {0x09C, 0x7868792B},  // ldrh w11, [x9, x8, lsl #1]
+        {0x0A0, 0x8B0B094A},  // add x10, x10, x11, lsl #2
+        {0x0A4, 0xD61F0140},  // br x10
+        {0x0A8, 0x528000A0},  // mov w0, #5
+        {0x0AC, 0xD65F03C0},  // ret
+        {0x0B0, 0x528000C0},  // mov w0, #6
+        {0x0B4, 0xD65F03C0},  // ret
+        {0x0B8, 0x528000E0},  // mov w0, #7
+        {0x0BC, 0xD65F03C0},  // ret
+        {0x0C0, 0x52800000},  // mov w0, #0
+        {0x0C4, 0xD65F03C0},  // ret
+        {0x100, 0x7100041F},  // h: cmp w0, #1
+        {0x104, 0x54000128},  // b.hi 0x128
+        {0x108, 0xB0000009},  // adrp x9, 0x1000
+        {0x10C, 0x91008129},  // add x9, x9, #0x20: a table of offsets from itself
+        {0x110, 0xB8A0592A},  // ldrsw x10, [x9, w0, uxtw #2]
+        {0x114, 0x8B0A012A},  // add x10, x9, x10
+        {0x118, 0xD61F0140},  // br x10
+        {0x11C, 0xD65F03C0},  // ret
+        {0x120, 0x52800020},  // mov w0, #1
+        {0x124, 0xD65F03C0},  // ret
+        {0x128, 0xD61F00A0},  // br x5: no table
+        {0x180, 0xD0000010},  // plt: adrp x16, 0x2000
+        {0x184, 0xF9400E11},  // ldr x17, [x16, #0x18]
+        {0x188, 0x91006210},  // add x16, x16, #0x18
+        {0x18C, 0xD61F0220},  // br x17
+        {0x1C0, 0x12001C28},  // k: and w8, w1, #0xff
+        {0x1C4, 0x7100091F},  // cmp w8, #2
+        {0x1C8, 0x54000188},  // b.hi 0x1f8
+        {0x1CC, 0x12001C29},  // and w9, w1, #0xff: the same value as w8
+        {0x1D0, 0x1000718C},  // adr x12, 0x1000
+        {0x1D4, 0x1000008A},  // adr x10, 0x1e4
+        {0x1D8, 0x3869698B},  // ldrb w11, [x12, x9]
+        {0x1DC, 0x8B0B094A},  // add x10, x10, x11, lsl #2
+        {0x1E0, 0xD61F0140},  // br x10
+        {0x1E4, 0xD65F03C0},  // ret
+        {0x1E8, 0xD503201F},  // nop
+        {0x1EC, 0xD65F03C0},  // ret
+        {0x1F0, 0xD503201F},  // nop
+        {0x1F4, 0xD65F03C0},  // ret
+        {0x1F8, 0xD65F03C0},  // ret
+    };
+    Module module;
+    module.image.resize(0x2020);
+    module.text = {0, 0x200};
+    module.rodata = {0x1000, 0x1030};
+    module.data = {0x2000, 0x2020};
+    for (const auto& [at, word] : code) {
+        std::memcpy(&module.image[at], &word, 4);
+    }
+    const std::vector<std::uint8_t> tables = {
+        0,    2,    4,    6,    0,    0,    0,    0,   0, 0, 0, 0, 0, 0, 0, 0,  // 0x1000
+        0,    0,    2,    0,    4,    0,    0,    0,   0, 0, 0, 0, 0, 0, 0, 0,  // 0x1010
+        0xFC, 0xF0, 0xFF, 0xFF, 0x00, 0xF1, 0xFF, 0xFF};                        // 0x1020
+    std::memcpy(&module.image[0x1000], tables.data(), tables.size());
+    module.fdes = {{0x000, 0x4C, 0}, {0x080, 0x48, 0}, {0x100, 0x2C, 0}, {0x1C0, 0x3C, 0}};
+    return module;
+}
+
+TEST(FunctionsTest, FollowsJumpTablesAndPltStubs) {
+    const std::vector<Entry> seeds = {{0x000, EntrySource::kModuleEntry, 0},
+                                      {0x080, EntrySource::kFde, 1},
+                                      {0x100, EntrySource::kFde, 2},
+                                      {0x180, EntrySource::kProfile, 0},
+                                      {0x1C0, EntrySource::kFde, 3}};
+    const biwa::lift::Analysis analysis = biwa::lift::Analyze(JumpTableModule(), seeds);
+    ASSERT_EQ(analysis.functions.size(), 5u);
+    const auto& f = analysis.functions[0];
+    EXPECT_EQ(f.blocks, (std::vector<Block>{{0x00, 0x08, BlockExit::kConditional, 0x44},
+                                            {0x08, 0x24, BlockExit::kJumpTable, 0x1000},
+                                            {0x24, 0x2C, BlockExit::kReturn, 0},
+                                            {0x2C, 0x34, BlockExit::kReturn, 0},
+                                            {0x34, 0x3C, BlockExit::kReturn, 0},
+                                            {0x3C, 0x44, BlockExit::kReturn, 0},
+                                            {0x44, 0x4C, BlockExit::kReturn, 0}}));
+    EXPECT_EQ(f.jump_tables, (std::vector<JumpTable>{{0x20, 0x1000, 0x24, 1, false, 2, 4, {0x24, 0x2C, 0x34, 0x3C}}}));
+    const auto& g = analysis.functions[1];
+    EXPECT_EQ(g.blocks[2], (Block{0x90, 0xA8, BlockExit::kJumpTable, 0x1010}));
+    EXPECT_EQ(g.jump_tables, (std::vector<JumpTable>{{0xA4, 0x1010, 0xA8, 2, false, 2, 3, {0xA8, 0xB0, 0xB8}}}));
+    const auto& h = analysis.functions[2];
+    EXPECT_EQ(h.blocks, (std::vector<Block>{{0x100, 0x108, BlockExit::kConditional, 0x128},
+                                            {0x108, 0x11C, BlockExit::kJumpTable, 0x1020},
+                                            {0x11C, 0x120, BlockExit::kReturn, 0},
+                                            {0x120, 0x128, BlockExit::kReturn, 0},
+                                            {0x128, 0x12C, BlockExit::kIndirect, 0}}));
+    EXPECT_EQ(h.jump_tables, (std::vector<JumpTable>{{0x118, 0x1020, 0x1020, 4, true, 0, 2, {0x11C, 0x120}}}));
+    EXPECT_EQ(analysis.functions[3].blocks, (std::vector<Block>{{0x180, 0x190, BlockExit::kImport, 0x2018}}));
+    EXPECT_EQ(analysis.functions[4].jump_tables,
+              (std::vector<JumpTable>{{0x1E0, 0x1000, 0x1E4, 1, false, 2, 3, {0x1E4, 0x1EC, 0x1F4}}}));
+}
+
+// A table whose bounds check is missing, or whose entries leave the function, stays an indirect
+// jump through dispatch.
+TEST(FunctionsTest, LeavesTablesItCannotBoundIndirect) {
+    Module module = JumpTableModule();
+    const std::uint32_t nop = 0xD503201F;
+    std::memcpy(&module.image[0x000], &nop, 4);  // f without its CMP
+    module.image[0x1010 + 4] = std::byte{0x40};  // g's third entry far outside g
+    const std::vector<Entry> seeds = {{0x000, EntrySource::kModuleEntry, 0}, {0x080, EntrySource::kFde, 1}};
+    const biwa::lift::Analysis analysis = biwa::lift::Analyze(module, seeds);
+    ASSERT_EQ(analysis.functions.size(), 2u);
+    EXPECT_EQ(analysis.functions[0].blocks[1], (Block{0x08, 0x24, BlockExit::kIndirect, 0}));
+    EXPECT_TRUE(analysis.functions[0].jump_tables.empty());
+    EXPECT_EQ(analysis.functions[1].blocks[2], (Block{0x90, 0xA8, BlockExit::kIndirect, 0}));
 }
 
 }  // namespace

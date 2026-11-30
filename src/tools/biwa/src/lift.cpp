@@ -65,9 +65,16 @@ Result<Analyzed> AnalyzeModule(const std::filesystem::path& path, std::string_vi
 std::string Where(std::string_view module, std::uint64_t offset) { return std::format("{}+{:#x}", module, offset); }
 
 std::string_view ExitName(lift::BlockExit exit) {
-    static constexpr std::array<std::string_view, 8> kNames = {
-        "falls through", "branches",         "branches if", "tail-calls",
-        "returns",       "jumps indirectly", "traps",       "runs out of its FDE"};
+    static constexpr std::array<std::string_view, 10> kNames = {"falls through",
+                                                                "branches",
+                                                                "branches if",
+                                                                "tail-calls",
+                                                                "returns",
+                                                                "jumps indirectly",
+                                                                "traps",
+                                                                "runs out of its FDE",
+                                                                "jumps through the table at",
+                                                                "calls the import in the GOT slot at"};
     return kNames[static_cast<std::size_t>(exit)];
 }
 
@@ -148,6 +155,8 @@ std::string Explain(const Analyzed& m, std::uint64_t offset) {
             if (b.exit == lift::BlockExit::kBranch || b.exit == lift::BlockExit::kConditional ||
                 b.exit == lift::BlockExit::kTailCall) {
                 exit += " to " + Where(m.name, b.target);
+            } else if (b.exit == lift::BlockExit::kJumpTable || b.exit == lift::BlockExit::kImport) {
+                exit += " " + Where(m.name, b.target);
             }
             out += std::format("  {} {}..{} {}\n", &b == &*block ? "->" : "  ", Where(m.name, b.begin),
                                Where(m.name, b.end), exit);
@@ -222,14 +231,21 @@ int RunLift(Args args, std::ostream& out, std::ostream& err) {
             continue;
         }
         std::size_t blocks = 0;
+        std::size_t tables = 0;
+        std::size_t imports = 0;
         std::size_t indirect = 0;
         for (const lift::Function& function : m->analysis.functions) {
             blocks += function.blocks.size();
-            indirect += static_cast<std::size_t>(
-                std::ranges::count(function.blocks, lift::BlockExit::kIndirect, &lift::Block::exit));
+            for (const lift::Block& block : function.blocks) {
+                tables += block.exit == lift::BlockExit::kJumpTable ? 1 : 0;
+                imports += block.exit == lift::BlockExit::kImport ? 1 : 0;
+                indirect += block.exit == lift::BlockExit::kIndirect ? 1 : 0;
+            }
         }
-        out << std::format("{:<8} {} functions, {} blocks, {} indirect branches, {} rejected entries\n", name,
-                           m->analysis.functions.size(), blocks, indirect, m->analysis.rejected.size());
+        out << std::format(
+            "{:<8} {} functions, {} blocks, {} jump tables, {} import stubs, {} other indirect branches, "
+            "{} rejected entries\n",
+            name, m->analysis.functions.size(), blocks, tables, imports, indirect, m->analysis.rejected.size());
     }
     if (!any) {
         return Report("lift",

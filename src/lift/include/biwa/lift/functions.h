@@ -18,24 +18,42 @@ enum class BlockExit : std::uint8_t {
     kConditional,  // B.cond, CBZ, CBNZ, TBZ, TBNZ: to `target` or the next block
     kTailCall,     // B to another function: `target`
     kReturn,       // RET
-    kIndirect,     // BR: a jump table or an indirect tail call
+    kIndirect,     // BR that is neither of the next two: an indirect jump through dispatch
     kTrap,         // BRK, or a word that is not an instruction Biwa runs (raises an exception)
     kOutOfRange,   // falls off the end of its FDE or of .text (after a call that does not return)
+    kJumpTable,    // BR through a jump table: `target` is the table (Function::jump_tables)
+    kImport,       // a PLT stub's BR: a tail call to what the GOT slot at `target` holds
 };
 
 struct Block {
     std::uint64_t begin = 0;
     std::uint64_t end = 0;  // one past the last instruction
     BlockExit exit = BlockExit::kFallthrough;
-    std::uint64_t target = 0;  // for kBranch, kConditional and kTailCall
+    std::uint64_t target = 0;  // for kBranch, kConditional, kTailCall, kJumpTable and kImport
 
     bool operator==(const Block&) const = default;
 };
 
+// A jump table found by slicing back from its BR: entry i (of `count`) is `entry_size` bytes at
+// table + i * entry_size, sign- or zero-extended, and the target is base + (entry << shift).
+struct JumpTable {
+    std::uint64_t branch = 0;  // the BR
+    std::uint64_t table = 0;
+    std::uint64_t base = 0;
+    unsigned entry_size = 0;
+    bool is_signed = false;
+    unsigned shift = 0;
+    std::uint64_t count = 0;
+    std::vector<std::uint64_t> targets;  // sorted, without repeats
+
+    bool operator==(const JumpTable&) const = default;
+};
+
 struct Function {
     std::uint64_t entry = 0;
-    std::vector<Block> blocks;         // by address; code shared with other functions is in each
-    std::vector<std::uint64_t> calls;  // BL targets, sorted, without repeats
+    std::vector<Block> blocks;           // by address; code shared with other functions is in each
+    std::vector<std::uint64_t> calls;    // BL targets, sorted, without repeats
+    std::vector<JumpTable> jump_tables;  // by branch address
 };
 
 struct Analysis {

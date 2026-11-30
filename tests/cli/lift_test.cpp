@@ -77,7 +77,9 @@ class LiftTest : public testing::Test {
 TEST_F(LiftTest, SummarisesEachModule) {
     const auto r = RunBiwa({"lift", PathText(dir_.path())});
     EXPECT_EQ(r.code, biwa::cli::kExitOk) << r.err;
-    EXPECT_EQ(r.out, "main     2 functions, 5 blocks, 0 indirect branches, 0 rejected entries\n");
+    EXPECT_EQ(r.out,
+              "main     2 functions, 5 blocks, 0 jump tables, 0 import stubs, 0 other indirect branches, 0 rejected "
+              "entries\n");
 }
 
 TEST_F(LiftTest, ExplainsAnAddressInsideAFunction) {
