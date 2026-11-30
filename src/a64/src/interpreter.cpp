@@ -2242,6 +2242,7 @@ StepResult Simd(BiwaCpu& cpu, Op op, std::uint32_t word) {
 StepResult System(BiwaCpu& cpu, Op op, std::uint32_t word) {
     switch (op) {
         case Op::SVC:
+            sem_clrex(&cpu);  // the kernel's return clears the exclusive monitor
             cpu.pc += 4;
             return StepResult::kSupervisorCall;
         case Op::BRK:

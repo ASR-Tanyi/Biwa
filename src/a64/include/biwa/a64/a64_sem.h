@@ -405,6 +405,26 @@ static inline void sem_crc32(BiwaCpu* cpu, bool castagnoli, unsigned bytes, unsi
     const uint32_t poly = castagnoli ? 0x82F63B78u : 0xEDB88320u;
     uint32_t crc = (uint32_t)sem_x(cpu, n);
     const uint64_t value = sem_x(cpu, m);
+#if defined(__x86_64__) && defined(__SSE4_2__)
+    if (castagnoli) { /* x86's CRC32 instruction is CRC-32C */
+        switch (bytes) {
+            case 1:
+                crc = __builtin_ia32_crc32qi(crc, (uint8_t)value);
+                break;
+            case 2:
+                crc = __builtin_ia32_crc32hi(crc, (uint16_t)value);
+                break;
+            case 4:
+                crc = __builtin_ia32_crc32si(crc, (uint32_t)value);
+                break;
+            default:
+                crc = (uint32_t)__builtin_ia32_crc32di(crc, value);
+                break;
+        }
+        sem_set_x(cpu, d, crc);
+        return;
+    }
+#endif
     for (unsigned i = 0; i < 8 * bytes; ++i) {
         const uint32_t bit = (crc ^ (uint32_t)(value >> i)) & 1;
         crc = (crc >> 1) ^ (bit != 0 ? poly : 0);
@@ -414,26 +434,22 @@ static inline void sem_crc32(BiwaCpu* cpu, bool castagnoli, unsigned bytes, unsi
 
 /* RBIT. */
 static inline void sem_rbit(BiwaCpu* cpu, bool sf, unsigned d, unsigned n) {
-    uint64_t value = sem_x(cpu, n);
-    uint64_t result = 0;
-    const unsigned width = sf ? 64 : 32;
-    for (unsigned i = 0; i < width; ++i) {
-        result = (result << 1) | ((value >> i) & 1);
-    }
-    sem_set_x(cpu, d, result);
+    const uint64_t value = sem_x(cpu, n);
+    sem_set_x(cpu, d, sf ? __builtin_bitreverse64(value) : __builtin_bitreverse32((uint32_t)value));
 }
 
 /* REV16 (container 2 bytes), REV32 (4) and REV (the whole register): bytes reversed in each
    container. */
 static inline void sem_rev(BiwaCpu* cpu, bool sf, unsigned container, unsigned d, unsigned n) {
-    const uint64_t value = sem_x(cpu, n);
-    const unsigned bytes = sf ? 8 : 4;
+    const uint64_t value = sf ? sem_x(cpu, n) : (uint32_t)sem_x(cpu, n);
     uint64_t result = 0;
-    for (unsigned base = 0; base < bytes; base += container) {
-        for (unsigned i = 0; i < container; ++i) {
-            const uint64_t byte = (value >> (8 * (base + i))) & 0xFF;
-            result |= byte << (8 * (base + container - 1 - i));
-        }
+    if (container == 2) {
+        const uint64_t even = 0x00FF00FF00FF00FFull;
+        result = ((value >> 8) & even) | ((value & even) << 8);
+    } else if (container == 4) {
+        result = sf ? sem_ror(__builtin_bswap64(value), 32, 64) : __builtin_bswap32((uint32_t)value);
+    } else {
+        result = __builtin_bswap64(value);
     }
     sem_set_x(cpu, d, result);
 }
@@ -813,11 +829,13 @@ static inline bool sem_cas(uint64_t address, unsigned bytes, uint64_t expected, 
     }
 }
 
-/* 16 bytes, low half first in memory (cmpxchg16b, part of the x86-64-v3 baseline). */
+/* 16 bytes, low half first in memory, as two 8-byte acquire loads. The pair need not be read in
+   one access: the store-exclusive compares both halves with one 16-byte compare-and-swap, so a
+   pair torn by another thread's store makes it fail. (A 16-byte atomic load is a locked
+   compare-and-swap on x86, a write that would fault on read-only memory.) */
 static inline void sem_read16_acquire(uint64_t address, uint64_t* lo, uint64_t* hi) {
-    const unsigned __int128 value = __atomic_load_n((unsigned __int128*)sem_host(address), __ATOMIC_ACQUIRE);
-    *lo = (uint64_t)value;
-    *hi = (uint64_t)(value >> 64);
+    *lo = __atomic_load_n((uint64_t*)sem_host(address), __ATOMIC_ACQUIRE);
+    *hi = __atomic_load_n((uint64_t*)sem_host(address + 8), __ATOMIC_ACQUIRE);
 }
 
 static inline bool sem_cas16(uint64_t address, uint64_t expected_lo, uint64_t expected_hi, uint64_t lo, uint64_t hi) {
@@ -852,7 +870,8 @@ static inline void sem_ldxr(BiwaCpu* cpu, unsigned size, unsigned t, uint64_t ad
     sem_set_x(cpu, t, value);
 }
 
-/* LDXP / LDAXP: two W (size 2) or two X (size 3), read as one atomic access and marked. */
+/* LDXP / LDAXP: two W (size 2, one 8-byte access) or two X (size 3, two accesses; see
+   sem_read16_acquire), marked as one exclusive pair. */
 static inline void sem_ldxp(BiwaCpu* cpu, unsigned size, unsigned t, unsigned t2, uint64_t address) {
     uint64_t lo = 0;
     uint64_t hi = 0;

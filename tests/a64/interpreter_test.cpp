@@ -15,6 +15,12 @@
 
 #include "biwa/a64/a64_sem.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
+
 extern "C" int biwa_test_sem_in_c(void);
 
 namespace {
@@ -251,6 +257,63 @@ TEST(A64InterpreterTest, RunsExclusivesAndOrderedAccesses) {
     ASSERT_EQ(Step(cpu, 0xC801FD42), StepResult::kOk);  // stlxr w1, x2, [x10]
     EXPECT_EQ(cpu.x[1], 1u);
     EXPECT_EQ(Step(cpu, 0xC8DF7D40), StepResult::kUndefined);  // ldlar x0, [x10]: ARMv8.1
+}
+
+// One page of host memory holding two words, read-only while the object lives.
+class ReadOnlyPage {
+   public:
+    ReadOnlyPage(std::uint64_t first, std::uint64_t second) {
+#ifdef _WIN32
+        page_ = VirtualAlloc(nullptr, kSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+#else
+        page_ = mmap(nullptr, kSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#endif
+        const std::array<std::uint64_t, 2> words = {first, second};
+        std::memcpy(page_, words.data(), sizeof(words));
+#ifdef _WIN32
+        DWORD old = 0;
+        VirtualProtect(page_, kSize, PAGE_READONLY, &old);
+#else
+        mprotect(page_, kSize, PROT_READ);
+#endif
+    }
+    ~ReadOnlyPage() {
+#ifdef _WIN32
+        VirtualFree(page_, 0, MEM_RELEASE);
+#else
+        munmap(page_, kSize);
+#endif
+    }
+    ReadOnlyPage(const ReadOnlyPage&) = delete;
+    ReadOnlyPage& operator=(const ReadOnlyPage&) = delete;
+
+    [[nodiscard]] std::uint64_t Address() const { return reinterpret_cast<std::uintptr_t>(page_); }
+
+   private:
+    static constexpr std::size_t kSize = 4096;
+    void* page_ = nullptr;
+};
+
+// LDXP reads the pair without writing it, so it works on read-only memory, as on the console.
+TEST(A64InterpreterTest, LoadsExclusivePairsFromReadOnlyMemory) {
+    const ReadOnlyPage page(0x1111, 0x2222);
+    BiwaCpu cpu = Cpu();
+    cpu.x[2] = page.Address();
+    ASSERT_EQ(Step(cpu, 0xC87F0440), StepResult::kOk);  // ldxp x0, x1, [x2]
+    EXPECT_EQ(cpu.x[0], 0x1111u);
+    EXPECT_EQ(cpu.x[1], 0x2222u);
+}
+
+TEST(A64InterpreterTest, SupervisorCallsClearTheExclusiveMonitor) {
+    alignas(8) std::uint64_t word = 7;
+    BiwaCpu cpu = Cpu();
+    cpu.x[4] = reinterpret_cast<std::uintptr_t>(&word);
+    cpu.x[6] = 9;
+    ASSERT_EQ(Step(cpu, 0xC85F7C83), StepResult::kOk);              // ldxr x3, [x4]
+    ASSERT_EQ(Step(cpu, 0xD4000001), StepResult::kSupervisorCall);  // svc #0
+    ASSERT_EQ(Step(cpu, 0xC8057C86), StepResult::kOk);              // stxr w5, x6, [x4]
+    EXPECT_EQ(cpu.x[5], 1u);                                        // failed
+    EXPECT_EQ(word, 7u);
 }
 
 TEST(A64InterpreterTest, ExclusivesAreAtomicAcrossThreads) {
