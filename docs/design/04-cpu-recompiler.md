@@ -43,7 +43,7 @@ flowchart LR
 
 - For each decoded form, one **lowering** function reads its operand fields, rejects reserved values (an undefined instruction, as on hardware) and names the semantic call with its arguments. It is written once, against a backend: the interpreter's backend makes the call; the emitter's backend writes the same call as C.
 - So the interpreter and lifted code cannot disagree on operands or on what is undefined either, and the Unicorn tests of the interpreter cover the emitter's decoding too.
-- `biwa/a64/lowering.h`: `Lower(backend, op, word, pc)` describes a form with typed operations: register reads (`ReadX`, `ReadXsp`, `ReadFlags`; vector registers to come), calls of value-level cores on those values and on decode-time constants (immediates, field values; a PC-relative value is computed from `pc`), calls made for their effect (`Do`: stores), and register writes (`WriteX`, `WriteXsp`, `WriteFlags`). Loads are calls whose value is read from memory; no form both loads and stores, so the C may load where it writes the register.
+- `biwa/a64/lowering.h`: `Lower(backend, op, word, pc)` describes a form with typed operations: register reads (`ReadX`, `ReadXsp`, `ReadFlags`; vector registers to come), calls of value-level cores on those values and on decode-time constants (immediates, field values; a PC-relative value is computed from `pc`), loads (`Load`: made even when the value goes unused, as for a load into XZR), calls made for their effect (`Do`: stores), and register writes (`WriteX`, `WriteXsp`, `WriteFlags`). No form both loads and stores, so the C may load where it writes the register.
 - Every read comes before the first write, so an instruction whose destination is also a source reads the old value in every backend. Flags are their own core call (`sem_addsub_flags` beside `sem_addsub`), so phase 2 can leave it out where nothing reads them.
 - The interpreter's backend reads and writes `BiwaCpu`. `CallWriter` writes phase 1's C: `c->x[0] = sem_addsub(true, false, c->x[1], 16);`. Phase 2's backend writes the same calls on C locals, with no change to the lowering.
 - Groups move onto it one at a time; forms not moved yet return "other" and the interpreter runs them as before.
@@ -97,7 +97,7 @@ One C function per guest function: `void f_0000000008123450(BiwaCpu *restrict c,
 |---|---|
 | Register | Phase 1: `c->x[n]`. Phase 2: live registers held in C locals inside the function, written back before calls and exits |
 | Flags | Phase 1: computed at each flag-setting instruction. Phase 2: computed only when something reads them |
-| Load / store | `ld64(addr)`, `st32(addr, v)`: identity-mapped, `may_alias` and unaligned-safe, compiled to one `mov` |
+| Load / store | `sem_load(addr, size, opc)`, `sem_store(addr, size, v)`: identity-mapped, volatile, `may_alias` and unaligned-safe, compiled to one `mov` |
 | `BL` known target | `c->x[30] = next; f_target(c, next);` then the next block. `X30` is always written: callees save it, and the unwinder and backtraces read it |
 | `BLR` | `c->x[30] = next; rt_call(c, target, next);` through dispatch |
 | `B` to another function | `[[clang::musttail]] return f_target(c, ret);` |
@@ -190,7 +190,8 @@ C++ exceptions, `longjmp`, and fibers resume at a guest address with a guest `SP
 
 ## Memory accesses
 
-- Guest addresses are host addresses ([05](05-runtime-os.md)): no translation in generated code. The semantics read and write with plain host accesses through one pair of accessors; unaligned ones are allowed, as for normal memory on the console. Sanitizer builds on Linux add a base to every access instead (AddressSanitizer reserves the address range the window uses); game executables never do.
+- Guest addresses are host addresses ([05](05-runtime-os.md)): no translation in generated code. The semantics read and write with plain host accesses through one pair of accessors; unaligned ones are allowed, as for normal memory on the console.
+- Every guest access is volatile, so the compiler keeps each one the guest makes: a load whose value goes unused still faults where the console would, and a load in a loop stays in the loop, so a spin loop sees another thread's store. On x86 a volatile access is still one `mov`; what it gives up (merging and removing accesses) is rare in already-optimised game code. Sanitizer builds on Linux add a base to every access instead (AddressSanitizer reserves the address range the window uses); game executables never do.
 - CONSTRAINED UNPREDICTABLE forms that compilers do not emit (writeback with `Rt == Rn`, `LDP` with `Rt == Rt2`) behave as Unicorn does: the access first, then the writeback; for `LDP`, `Rt` is written last.
 - The module's `.text` stays mapped read-only at its guest address, for literal pools, jump tables and the interpreter.
 - An access to an unmapped or protected page raises a host access violation. The runtime's vectored exception handler turns it into a guest data abort report: guest PC (from the host-to-guest table), address, registers, guest backtrace.

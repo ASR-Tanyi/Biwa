@@ -28,6 +28,7 @@
 //     Value ReadXsp(unsigned n);    // SP for 31
 //     Value ReadFlags();            // NZCV in bits 31..28
 //     template <class R, class... P, class... A> Value Call(Semantic<R (*)(P...)>, A... args);
+//     template <class R, class... P, class... A> Value Load(Semantic<R (*)(P...)>, A... args);
 //     template <class... P, class... A> void Do(Semantic<void (*)(P...)>, A... args);  // a store
 //     void WriteX(unsigned d, Value value);    // discarded for 31
 //     void WriteXsp(unsigned d, Value value);  // SP for 31
@@ -36,8 +37,10 @@
 // A call's arguments are Values or decode-time constants (register-independent: immediates,
 // field values). Every read comes before the instruction's first write, so a destination that
 // is also a source is read before it changes in every backend. Calls have no effect but their
-// value, apart from reading memory; Do is for calls made for their effect (stores), and no form
-// both reads and writes memory, so a backend may read memory when it writes the value read.
+// value. Load is a call that reads guest memory: it is made even when its value goes unused (a
+// load into XZR still faults on an unmapped address). Do is for calls made for their effect
+// (stores). No form both reads and writes memory, so a backend may read memory when it writes
+// the value read.
 
 namespace biwa::a64 {
 
@@ -74,6 +77,11 @@ struct CpuBackend {
         return Value{static_cast<std::uint64_t>(semantic.fn(static_cast<Params>(Unwrap(args))...))};
     }
 
+    template <class R, class... Params, class... Args>
+    Value Load(Semantic<R (*)(Params...)> semantic, Args... args) {
+        return Call(semantic, args...);
+    }
+
     template <class... Params, class... Args>
     void Do(Semantic<void (*)(Params...)> semantic, Args... args) {
         semantic.fn(static_cast<Params>(Unwrap(args))...);
@@ -95,12 +103,14 @@ struct CpuBackend {
 // A backend that writes each instruction as phase 1's C: registers are `c->x[n]`, `c->sp` and
 // `c->nzcv`, and each write an assignment, `c->x[0] = sem_addsub(true, false, c->x[1], 16);`.
 // When a later write's value reads a register an earlier write of the same instruction changes,
-// the values go to temporaries first.
+// the values go to temporaries first. A load whose value is not written (into XZR) stays, as
+// `(void)sem_load(...);`.
 struct CallWriter {
     struct Value {
         std::string text;
         std::string_view type;    // its C type
         std::uint64_t reads = 0;  // the registers it reads: bit n for Xn, kSp, kFlags
+        bool memory = false;      // it reads guest memory
     };
 
     std::string text;
@@ -120,25 +130,34 @@ struct CallWriter {
         static_assert(sizeof...(Params) == sizeof...(Args));
         Value call{std::string(semantic.name) + "(", CType<R>()};
         std::string_view separator;
-        ((call.text += separator, call.text += Argument(args, call.reads), separator = ", "), ...);
+        ((call.text += separator, call.text += Argument(args, call), separator = ", "), ...);
         call.text += ')';
         return call;
+    }
+
+    template <class R, class... Params, class... Args>
+    Value Load(Semantic<R (*)(Params...)> semantic, const Args&... args) {
+        Value load = Call(semantic, args...);
+        load.memory = true;
+        return load;
     }
 
     template <class... Params, class... Args>
     void Do(Semantic<void (*)(Params...)> semantic, const Args&... args) {
         static_assert(sizeof...(Params) == sizeof...(Args));
-        std::uint64_t reads = 0;
+        Value call{};
         text += semantic.name;
         text += '(';
         std::string_view separator;
-        ((text += separator, text += Argument(args, reads), separator = ", "), ...);
+        ((text += separator, text += Argument(args, call), separator = ", "), ...);
         text += ");\n";
     }
 
     void WriteX(unsigned d, Value value) {
         if (d != 31) {
             Write(std::format("c->x[{}]", d), d, std::move(value));
+        } else if (value.memory) {
+            pending_.push_back(Pending{"", kNone, std::move(value)});  // the load still happens
         }
     }
     void WriteXsp(unsigned d, Value value) {
@@ -159,15 +178,20 @@ struct CallWriter {
         }
         if (!overlap) {
             for (const Pending& write : pending_) {
-                text += std::format("{} = {};\n", write.target, write.value.text);
+                text += write.reg == kNone ? std::format("(void){};\n", write.value.text)
+                                           : std::format("{} = {};\n", write.target, write.value.text);
             }
         } else {
             text += "{\n";
             for (std::size_t i = 0; i < pending_.size(); ++i) {
-                text += std::format("    const {} t{} = {};\n", pending_[i].value.type, i, pending_[i].value.text);
+                text += pending_[i].reg == kNone ? std::format("    (void){};\n", pending_[i].value.text)
+                                                 : std::format("    const {} t{} = {};\n", pending_[i].value.type, i,
+                                                               pending_[i].value.text);
             }
             for (std::size_t i = 0; i < pending_.size(); ++i) {
-                text += std::format("    {} = t{};\n", pending_[i].target, i);
+                if (pending_[i].reg != kNone) {
+                    text += std::format("    {} = t{};\n", pending_[i].target, i);
+                }
             }
             text += "}\n";
         }
@@ -193,6 +217,7 @@ struct CallWriter {
    private:
     static constexpr unsigned kSp = 31;
     static constexpr unsigned kFlags = 32;
+    static constexpr unsigned kNone = 63;  // a load kept for its access alone
 
     struct Pending {
         std::string target;
@@ -203,7 +228,7 @@ struct CallWriter {
     std::vector<Pending> pending_;
     std::uint64_t written_ = 0;
 
-    static constexpr std::uint64_t Bit(unsigned reg) { return std::uint64_t{1} << reg; }
+    static constexpr std::uint64_t Bit(unsigned reg) { return reg == kNone ? 0 : std::uint64_t{1} << reg; }
 
     Value Read(std::string expression, std::string_view type, unsigned reg) {
         if ((written_ & Bit(reg)) != 0) {
@@ -216,12 +241,13 @@ struct CallWriter {
         pending_.push_back(Pending{std::move(target), reg, std::move(value)});
     }
 
-    static std::string Argument(const Value& value, std::uint64_t& reads) {
-        reads |= value.reads;
+    static std::string Argument(const Value& value, Value& call) {
+        call.reads |= value.reads;
+        call.memory = call.memory || value.memory;
         return value.text;
     }
     template <class T>
-    static std::string Argument(const T& constant, std::uint64_t& /*reads*/) {
+    static std::string Argument(const T& constant, Value& /*call*/) {
         return Literal(constant);
     }
 
@@ -633,7 +659,7 @@ void GeneralAccess(B& b, unsigned size, unsigned opc, unsigned t, const typename
     if (opc == 0) {
         b.Do(BIWA_SEM(sem_store), address, size, b.ReadX(t));
     } else {
-        b.WriteX(t, b.Call(BIWA_SEM(sem_load), address, size, opc));
+        b.WriteX(t, b.Load(BIWA_SEM(sem_load), address, size, opc));
     }
 }
 
@@ -649,9 +675,9 @@ Lowered LoadLiteral(B& b, Op op, std::uint32_t word, std::uint64_t pc) {
     const Fields f{op, word};
     const std::uint64_t address = pc + (SignExtend(f('i'), 19) << 2);
     if (op == Op::LDR_lit_gen) {
-        b.WriteX(f('t'), b.Call(BIWA_SEM(sem_load), address, (word >> 30) == 0 ? 2u : 3u, 1u));
+        b.WriteX(f('t'), b.Load(BIWA_SEM(sem_load), address, (word >> 30) == 0 ? 2u : 3u, 1u));
     } else if (op == Op::LDRSW_lit) {
-        b.WriteX(f('t'), b.Call(BIWA_SEM(sem_load), address, 2u, 2u));
+        b.WriteX(f('t'), b.Load(BIWA_SEM(sem_load), address, 2u, 2u));
     }
     return Lowered::kDone;  // PRFM: a hint, nothing to do
 }
@@ -725,8 +751,8 @@ Lowered GeneralPair(B& b, Op op, std::uint32_t word) {
     const auto base = b.ReadXsp(f('n'));
     if (load) {
         const unsigned extend = opc == 1 ? 2 : 1;  // LDPSW sign-extends
-        const auto low = b.Call(BIWA_SEM(sem_load), Offset(b, base, first), size, extend);
-        const auto high = b.Call(BIWA_SEM(sem_load), Offset(b, base, second), size, extend);
+        const auto low = b.Load(BIWA_SEM(sem_load), Offset(b, base, first), size, extend);
+        const auto high = b.Load(BIWA_SEM(sem_load), Offset(b, base, second), size, extend);
         // Rt is written last: LDP with Rt == Rt2 is CONSTRAINED UNPREDICTABLE, and this matches Unicorn.
         b.WriteX(f('u'), high);
         b.WriteX(f('t'), low);

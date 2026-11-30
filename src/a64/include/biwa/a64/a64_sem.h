@@ -440,7 +440,12 @@ static inline uint64_t sem_mulh(bool is_signed, uint64_t n, uint64_t m) {
 /* Guest addresses are host addresses (docs/design/05-runtime-os.md, "Guest address space"), so an
    access is a plain host access. Unaligned accesses are allowed, as for normal memory on the
    console. Addresses come from the caller: base register, offset and writeback are the
-   addressing mode's business. */
+   addressing mode's business.
+
+   Every access is volatile, so lifted code makes each access the guest makes, as the console
+   does: a load whose value goes unused still faults on an unmapped address, and a load in a loop
+   is not hoisted out of it, so a store by another thread (a flag a spin loop waits on) is seen.
+   On x86 each is still one plain, unaligned-safe mov. */
 
 /* The only places that turn a guest address into a host pointer. Any address may arrive, 0
    included: an unmapped one faults on the host, and the runtime reports it as a guest data abort
@@ -450,13 +455,74 @@ static inline uint64_t sem_mulh(bool is_signed, uint64_t n, uint64_t m) {
 /* NOLINTBEGIN(clang-analyzer-unix.cstring.NullArg) */
 static inline void* sem_host(uint64_t address) { return (void*)(uintptr_t)address; }
 
+typedef uint16_t sem_u16u __attribute__((aligned(1), may_alias));
+typedef uint32_t sem_u32u __attribute__((aligned(1), may_alias));
+typedef uint64_t sem_u64u __attribute__((aligned(1), may_alias));
+typedef uint8_t sem_u8x16u __attribute__((vector_size(16), aligned(1), may_alias));
+
+/* The `bytes` (1, 2, 4 or 8) at `address`, zero-extended. */
+static inline uint64_t sem_read(uint64_t address, unsigned bytes) {
+    const volatile void* guest = sem_host(address);
+    switch (bytes) {
+        case 1:
+            return *(const volatile uint8_t*)guest;
+        case 2:
+            return *(const volatile sem_u16u*)guest;
+        case 4:
+            return *(const volatile sem_u32u*)guest;
+        default:
+            return *(const volatile sem_u64u*)guest;
+    }
+}
+
+/* The low `bytes` (1, 2, 4 or 8) of `value` to `address`. */
+static inline void sem_write(uint64_t address, unsigned bytes, uint64_t value) {
+    volatile void* guest = sem_host(address);
+    switch (bytes) {
+        case 1:
+            *(volatile uint8_t*)guest = (uint8_t)value;
+            break;
+        case 2:
+            *(volatile sem_u16u*)guest = (uint16_t)value;
+            break;
+        case 4:
+            *(volatile sem_u32u*)guest = (uint32_t)value;
+            break;
+        default:
+            *(volatile sem_u64u*)guest = value;
+            break;
+    }
+}
+
+/* `bytes` (1, 2, 4, 8, or a multiple of 16) between guest memory and a host buffer. (The analyzer
+   does not see that the buffers callers pass are as large as `bytes`.) */
+/* NOLINTBEGIN(clang-analyzer-unix.cstring.UninitializedRead) */
 static inline void sem_copy_in(void* host, uint64_t address, unsigned bytes) {
-    __builtin_memcpy(host, sem_host(address), bytes);
+    if (bytes <= 8) {
+        const uint64_t value = sem_read(address, bytes);
+        __builtin_memcpy(host, &value, bytes);
+        return;
+    }
+    for (unsigned i = 0; i < bytes; i += 16) {
+        const sem_u8x16u chunk = *(const volatile sem_u8x16u*)sem_host(address + i);
+        __builtin_memcpy((uint8_t*)host + i, &chunk, 16);
+    }
 }
 
 static inline void sem_copy_out(uint64_t address, const void* host, unsigned bytes) {
-    __builtin_memcpy(sem_host(address), host, bytes);
+    if (bytes <= 8) {
+        uint64_t value = 0;
+        __builtin_memcpy(&value, host, bytes);
+        sem_write(address, bytes, value);
+        return;
+    }
+    for (unsigned i = 0; i < bytes; i += 16) {
+        sem_u8x16u chunk;
+        __builtin_memcpy(&chunk, (const uint8_t*)host + i, 16);
+        *(volatile sem_u8x16u*)sem_host(address + i) = chunk;
+    }
 }
+/* NOLINTEND(clang-analyzer-unix.cstring.UninitializedRead) */
 
 /* Bit patterns and host floating-point values. */
 static inline float sem_f32(uint32_t bits) {
@@ -485,14 +551,6 @@ static inline uint64_t sem_f64_bits(double value) {
 /* NOLINTEND(clang-analyzer-unix.cstring.NullArg) */
 /* NOLINTEND(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling) */
 /* NOLINTEND(performance-no-int-to-ptr) */
-
-static inline uint64_t sem_read(uint64_t address, unsigned bytes) {
-    uint64_t value = 0;
-    sem_copy_in(&value, address, bytes);
-    return value;
-}
-
-static inline void sem_write(uint64_t address, unsigned bytes, uint64_t value) { sem_copy_out(address, &value, bytes); }
 
 static inline uint64_t sem_sign_extend(uint64_t value, unsigned bits) {
     const uint64_t sign = (uint64_t)1 << (bits - 1);

@@ -71,6 +71,18 @@ TEST(A64LoweringTest, WritesLoadsAndStoresAsC) {
     EXPECT_EQ(AsC(0xF8800420), std::nullopt);  // the prefetch slot of a post-indexed load: unallocated
 }
 
+// A load into XZR still accesses memory (and faults where the console would).
+TEST(A64LoweringTest, KeepsLoadsIntoXzr) {
+    EXPECT_EQ(AsC(0xF940003F), "(void)sem_load(c->x[1], 3, 1);\n");  // ldr xzr, [x1]
+    EXPECT_EQ(AsC(0xA9407C3F),
+              "(void)sem_load(sem_address(c->x[1], 8), 3, 1);\n"
+              "(void)sem_load(c->x[1], 3, 1);\n");  // ldp xzr, xzr, [x1]
+    EXPECT_EQ(AsC(0xF840843F),
+              "(void)sem_load(c->x[1], 3, 1);\n"
+              "c->x[1] = sem_address(c->x[1], 8);\n");  // ldr xzr, [x1], #8
+    EXPECT_EQ(AsC(0x8B02003F), "");                     // add xzr, x1, x2: nothing to do
+}
+
 TEST(A64LoweringTest, ReadsSourcesBeforeAnInstructionChangesThem) {
     // adds x1, x1, #2: the flags need the old x1.
     EXPECT_EQ(AsC(0xB1000821),
