@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -121,11 +122,16 @@ void Compare(const biwa::a64::OpInfo& info, std::uint32_t word, StepResult resul
 std::uint64_t Seed(Op op) { return static_cast<std::uint64_t>(op) * 7919 + 1; }
 
 // One step as guest code runs: the host FP environment set from FPCR first, its raised flags
-// folded into FPSR after.
+// folded into FPSR after, and the host's own environment restored, as biwa::a64::Run does. (QEMU,
+// inside Unicorn, computes some FP operations on the host FPU when the guest's rounding is to
+// nearest: a rounding mode left behind here changed later tests' reference results.)
 StepResult GuestStep(BiwaCpu& cpu, std::uint32_t word) {
+    std::fenv_t host{};
+    std::fegetenv(&host);
     sem_fp_enter(&cpu);
     const StepResult result = biwa::a64::Step(cpu, word);
     sem_fp_fold(&cpu);
+    std::fesetenv(&host);
     return result;
 }
 
