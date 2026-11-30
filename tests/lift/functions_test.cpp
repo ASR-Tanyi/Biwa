@@ -86,15 +86,24 @@ TEST(FunctionsTest, FollowsCallsBranchesAndAddresses) {
     EXPECT_EQ(analysis.functions[5].blocks, (std::vector<Block>{{0xA4, 0xA8, BlockExit::kTailCall, 0}}));
 }
 
-// An entry inside an FDE (here an ADR's label) gets a function of its own, but branches to it
-// from its FDE stay branches.
-TEST(FunctionsTest, KeepsBranchesToAnEntryInsideTheirFde) {
+// An ADR to a label inside its FDE (a jump-table base, say) is not an entry.
+TEST(FunctionsTest, AddressConstantsInsideAnFdeAreNotEntries) {
     Module module = TestModule();
     const std::uint32_t adr = 0x10FFFFC3;  // adr x3, 0x14
     std::memcpy(&module.image[0x1C], &adr, 4);
     const biwa::lift::Analysis analysis = biwa::lift::Analyze(module, Seeds());
-    ASSERT_EQ(analysis.entries.size(), 6u);  // 0xA4 is no longer found
-    EXPECT_EQ(analysis.entries[1], (Entry{0x14, EntrySource::kAddress, 0x1C}));
+    ASSERT_EQ(analysis.entries.size(), 5u);  // 0xA4 is no longer found, and 0x14 is no entry
+    EXPECT_EQ(analysis.entries[1].address, 0x40u);
+}
+
+// An entry inside an FDE (here one a profile lists) gets a function of its own, but branches to
+// it from its FDE stay branches.
+TEST(FunctionsTest, KeepsBranchesToAnEntryInsideTheirFde) {
+    std::vector<Entry> seeds = Seeds();
+    seeds.push_back({0x14, EntrySource::kProfile, 0});
+    const biwa::lift::Analysis analysis = biwa::lift::Analyze(TestModule(), seeds);
+    ASSERT_EQ(analysis.entries.size(), 7u);
+    EXPECT_EQ(analysis.entries[1], (Entry{0x14, EntrySource::kProfile, 0}));
     EXPECT_EQ(analysis.functions[0].blocks[1], (Block{0x08, 0x10, BlockExit::kBranch, 0x14}));
     EXPECT_EQ(analysis.functions[1].blocks, (std::vector<Block>{{0x14, 0x24, BlockExit::kTailCall, 0x60}}));
 }

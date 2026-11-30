@@ -114,6 +114,12 @@ class Code {
         return entries.contains(target) && (fde == module_.fdes.size() || module_.fdes[fde].begin == target);
     }
 
+    // Whether `address` lies inside an FDE, past its start: a label of that function.
+    [[nodiscard]] bool IsInsideFde(std::uint64_t address) const {
+        const std::size_t fde = FdeOf(address);
+        return fde != module_.fdes.size() && module_.fdes[fde].begin != address;
+    }
+
     // The FDE `address` lies in, or the number of FDEs when none does.
     [[nodiscard]] std::size_t FdeOf(std::uint64_t address) const {
         const auto it = std::ranges::upper_bound(module_.fdes, address, {}, [](const Fde& fde) { return fde.begin; });
@@ -135,7 +141,8 @@ class Code {
 Function Build(const Code& code, std::uint64_t entry, const std::map<std::uint64_t, Entry>& entries,
                std::vector<Entry>& found) {
     const auto discover = [&](std::uint64_t address, EntrySource source, std::uint64_t from) {
-        if (code.Contains(address) && !entries.contains(address)) {
+        if (code.Contains(address) && !entries.contains(address) &&
+            (source != EntrySource::kAddress || !code.IsInsideFde(address))) {
             found.push_back({.address = address, .source = source, .from = from});
         }
     };

@@ -46,10 +46,9 @@ struct Analysis {
 
 // Recursive descent from `seeds` (docs/design/04-cpu-recompiler.md, "Analysis: finding
 // functions"). BL targets, the targets of B out of the branch's FDE, and ADR / ADRP + ADD
-// constants in .text become entries too. A B out of its FDE, or to an entry that starts an FDE
-// (or has none), is a tail call; conditional branches stay in the function. A block also ends
-// where its FDE ends, so code after a call that does not return is not followed into the next
-// function.
+// constants in .text outside every FDE (or at an FDE's start) become entries too. A B out of its FDE, or to an entry
+// that starts an FDE (or has none), is a tail call; conditional branches stay in the function. A block also ends where
+// its FDE ends, so code after a call that does not return is not followed into the next function.
 Analysis Analyze(const Module& module, const std::vector<Entry>& seeds);
 
 }  // namespace biwa::lift
