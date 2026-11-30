@@ -91,7 +91,7 @@ Generated C uses none of these directly: it includes only the plain C17 header i
 `biwa build <port> <work folder>` drives everything after extraction:
 
 1. `biwa lift` writes C for each module into `<work>/gen/<module>/`, split into chunks of a bounded size (for example about 2,000 functions or 4 MB of C each) so they compile in parallel.
-2. It writes `<work>/build/build.ninja` and runs Ninja with the pinned Clang (`-O2 -march=x86-64-v3 -fno-strict-aliasing`).
+2. It writes `<work>/build/build.ninja` and runs Ninja with the pinned Clang (`-O2 -march=x86-64-v3 -fno-strict-aliasing -fexceptions` for the lifted C: a guest resume unwinds host frames through it, [04](04-cpu-recompiler.md)).
 3. Each chunk's object is keyed by a hash of its C and the compiler flags, so a re-lift that changes ten functions recompiles only their chunks. The port's hooks compile as ordinary C / C++.
 4. Everything links into one executable, `<work>/build/<title id>.exe`: the runtime library, the port's hooks and every lifted module, with one table of guest addresses and host functions across modules. Calls between modules are direct C calls ([04](04-cpu-recompiler.md)).
 

@@ -67,7 +67,7 @@ Later tools add `lift/`, `gen/`, `build/`, `coverage/`, `nro/`, `shaders/`, `sav
 
 ## NSO and NPDM
 
-- NSO: header, three segments (each LZ4-compressed or not, with SHA-256), the 0x20-byte module (build) ID, `.bss` size, the MOD0 header (`.dynamic`, `.bss`, `.eh_frame_hdr`). The build ID names the module everywhere else (`<name>-<build id>.dll`, caches).
+- NSO: header, three segments (each LZ4-compressed or not, with SHA-256), the 0x20-byte module (build) ID, `.bss` size, the MOD0 header (`.dynamic`, `.bss`, `.eh_frame_hdr`). The build ID identifies the module everywhere else (a port's versions, the executable's check at start, caches).
 - NPDM: META (main thread priority, stack size, ideal core, address space type), ACI0 / ACID kernel capabilities (SVC mask, allowed cores and priorities). The runtime uses these values, and the SVC mask tells the lifter which SVCs can appear.
 
 ## Command

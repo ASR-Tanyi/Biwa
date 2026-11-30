@@ -40,8 +40,8 @@ Every step below is one small commit with its own test, small enough to check qu
 1. Module loader for analysis (image, symbols, relocations, `.eh_frame`).
 2. Entry discovery and recursive descent (address constants inside FDEs are not entries); `biwa lift --explain`.
 3. Jump tables: Clang's patterns by backward slice; PLT stubs.
-4. Lowering: operand decoding and reserved-field checks written once, the interpreter moved onto it.
-5. Value-level semantic cores beside the register wrappers, group by group, the Unicorn tests unchanged.
+4. Lowering: operand decoding and reserved-field checks written once, as typed register reads and writes around value-level semantic cores; the interpreter moved onto it group by group, the Unicorn tests unchanged.
+5. Differential tests of the lowering: the C that `CallWriter` writes for each lowered form, compiled and run against the interpreter on random states.
 6. C emitter, phase 1: `restrict` state, the `ret` argument and the `RET` check, `X30` on every call, port overrides and hooks.
 7. FP and SIMD fast path with the exact helpers out of line; `strict_fp`; differential tests both ways.
 8. Port format: `port.json`, hooks; `ports/test`.

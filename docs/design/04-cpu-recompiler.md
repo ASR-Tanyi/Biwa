@@ -35,7 +35,7 @@ flowchart LR
 ### Semantics: one source of truth
 
 - `src/a64/a64_sem.h` is C17 with `static inline` functions, one per instruction form: `sem_add_ext`, `sem_ldp_post`, `sem_fmla_vec`, …
-- Each form has a **value-level core** that takes and returns values (`uint64_t`, vectors, flags) and never touches `BiwaCpu`, and a thin register wrapper that reads and writes `BiwaCpu` around it. The interpreter uses the wrappers; the C emitter calls the cores on `c->x[n]` (phase 1) or on C locals (phase 2).
+- Each form's semantics is a **value-level core** that takes and returns values (`uint64_t`, vectors, flags) and never reads or writes registers. Register reads and writes are typed operations of the lowering (below), which each backend carries out: the interpreter on `BiwaCpu`, the C emitter as `c->x[n]` (phase 1) or C locals (phase 2). Memory and the FP control state (`FPCR`, `FPSR`'s cumulative flags) are not registers to promote; cores reach them directly.
 - The C emitter writes calls to them, and the interpreter calls the same functions, so lifted code and the interpreter cannot disagree.
 - Clang inlines the small ones in generated code. Large ones (most FP and SIMD, crypto) stay out of line as the exact slow path behind a fast path (below), so code size and compile time stay bounded; the slow version stays the reference in tests.
 
@@ -43,7 +43,10 @@ flowchart LR
 
 - For each decoded form, one **lowering** function reads its operand fields, rejects reserved values (an undefined instruction, as on hardware) and names the semantic call with its arguments. It is written once, against a backend: the interpreter's backend makes the call; the emitter's backend writes the same call as C.
 - So the interpreter and lifted code cannot disagree on operands or on what is undefined either, and the Unicorn tests of the interpreter cover the emitter's decoding too.
-- `biwa/a64/lowering.h`: `Lower(backend, op, word, pc)` calls `backend.Call(semantic, args...)` with decode-time constants only (register numbers, immediates, flags; a PC-relative value is computed from `pc`). The interpreter's backend makes the call on the CPU state; `CallWriter` writes `name(c, args...);`. Groups move onto it one at a time; forms not moved yet return "other" and the interpreter runs them as before.
+- `biwa/a64/lowering.h`: `Lower(backend, op, word, pc)` describes a form with typed operations: register reads (`ReadX`, `ReadXsp`, `ReadFlags`; vector registers to come), calls of value-level cores on those values and on decode-time constants (immediates, field values; a PC-relative value is computed from `pc`), and register writes (`WriteX`, `WriteXsp`, `WriteFlags`).
+- Every read comes before the first write, so an instruction whose destination is also a source reads the old value in every backend. Flags are their own core call (`sem_addsub_flags` beside `sem_addsub`), so phase 2 can leave it out where nothing reads them.
+- The interpreter's backend reads and writes `BiwaCpu`. `CallWriter` writes phase 1's C: `c->x[0] = sem_addsub(true, false, c->x[1], 16);`. Phase 2's backend writes the same calls on C locals, with no change to the lowering.
+- Groups move onto it one at a time; forms not moved yet return "other" and the interpreter runs them as before.
 
 ### CPU state
 
@@ -80,7 +83,7 @@ Then recursive descent builds each function's control-flow graph:
 - Blocks also end where an FDE ends, so code after a call that does not return is not followed into the next function. All entries are found first; the final pass then builds every function knowing them all.
 - An entry whose first word is not an instruction is set aside and reported: data at the start of `.text`, or the trap word some SDK functions begin with. Reaching one at run time raises the undefined-instruction exception, as on the console.
 - `BR` is a jump table when a backward slice (in address order, up to 256 instructions within the `BR`'s FDE) finds Clang's pattern: an index bounded by `CMP` with an immediate and a `B.cond` that leaves the table code for larger indices (`B.HI` / `B.HS` past it, or `B.LS` / `B.LO` into it), where the index is the compared register or a copy or low-bit mask of the same value; a table address from `ADRP + ADD` or `ADR`; an element load (`LDRB` / `LDRH` for Clang's compressed tables of 1- or 2-byte entries, `LDRSW` for 32-bit offsets); a base from `ADR` (or the table itself, for 32-bit offsets); and `ADD Xd, Xbase, Xelem{, LSL #2}` before the `BR`. Every target must lie in the `BR`'s FDE. The emitted `BR` is a `switch` on the computed address with the table's targets as labels and dispatch as the default, so a table found incompletely, or not at all, costs speed but never correctness; the port's profile can name a table the slice misses.
-- PLT stubs (`ADRP x16; LDR x17, [x16, …]; ADD x16, …; BR x17`) are recognised: the block ends in a tail call to what their GOT slot holds, which the build resolves to the importing module's target. Any other `BR` (mostly tail calls through a loaded function pointer) is an indirect jump through dispatch, and `biwa lift` counts them, so a port can describe one if it matters.
+- PLT stubs (`ADRP x16; LDR x17, [x16, …]; ADD x16, …; BR x17`) are recognised: the block ends in a tail call to what their GOT slot holds, which the build resolves the way `rtld` does (below), except that a port's takeover of the symbol comes before every module's export. Any other `BR` (mostly tail calls through a loaded function pointer) is an indirect jump through dispatch, and `biwa lift` counts them, so a port can describe one if it matters.
 - `RET` returns. Code shared by two functions is emitted in both.
 - The port's patches are applied to the image before analysis, and its ignored ranges (data inside `.text`) are never decoded.
 
@@ -100,7 +103,7 @@ One C function per guest function: `void f_0000000008123450(BiwaCpu *restrict c,
 | `B` to another function | `[[clang::musttail]] return f_target(c, ret);` |
 | `BR` (not a jump table) | `c->pc = target; [[clang::musttail]] return rt_jump(c, ret);` |
 | `RET Xn` | `if (Xn == ret) return;` otherwise `c->pc = Xn; [[clang::musttail]] return rt_jump(c, ret);`: `longjmp` and the unwinder return through a restored `X30` |
-| Port override | The port's host function instead of a lifted body, for direct calls and dispatch alike |
+| Port override | The port's host function instead of a lifted body, for direct calls, PLT stubs and dispatch alike |
 | Port hook | A call to the port's hook function, with `c`, before the instruction at that address |
 | `SVC #n` | `rt_svc(c, n);`, which also clears the exclusive monitor, as returning from the kernel does on the console |
 | `LDXR` / `STXR` and pairs | Monitor in `c->excl`; the store is a compare-and-swap against the loaded value (`cmpxchg16b` for 128-bit pairs); unaligned addresses raise an alignment fault, as on the A57 |
@@ -111,7 +114,7 @@ One C function per guest function: `void f_0000000008123450(BiwaCpu *restrict c,
 | `BRK`, undefined | `rt_trap(c, pc)`: a stop with a report |
 | `MRS CNTPCT_EL0` | Host counter scaled to 19.2 MHz |
 
-Generated code is C17 compiled with `-fno-strict-aliasing`, so guest memory accesses and the CPU state never break type-based alias rules.
+Generated code is C17 compiled with `-fno-strict-aliasing`, so guest memory accesses and the CPU state never break type-based alias rules, and with `-fexceptions`, so a guest resume can unwind through it (below).
 
 ## Floating point and SIMD
 
@@ -129,8 +132,9 @@ The exact model below is what the interpreter and the slow path implement. Lifte
 
 - Lifted code computes FP and SIMD with the host's scalar and vector instructions directly, then makes a cheap check (a vector compare and a mask test). Only when the check fires does it call the exact helper, out of line, on the original operands:
   - a NaN in the result (ARM's NaN propagation and default NaN differ from x86's);
-  - with `FPCR.FZ` set, a result that is the smallest normal, positive or negative (below);
-  - a float-to-integer conversion that saturates (x86 returns `0x80…0`), `FMAX` / `FMIN` with a NaN or with zeros of both signs;
+  - with `FPCR.FZ` set, a result that is the smallest normal, positive or negative (below), from arithmetic and from narrowing conversions (`FCVT` and `FCVTN` from double to single: `CVTSD2SS` also detects tininess after rounding);
+  - a float-to-integer conversion that saturates (x86 returns `0x80…0`);
+  - `FMAX`, `FMIN`, `FMAXNM`, `FMINNM` with a NaN operand or zeros of both signs. x86's `MAXSS` / `MINSS` return the second operand then, even for a signalling NaN (`maxss(SNaN, 5.0)` is 5.0, where ARM returns a quiet NaN and raises `IOC`), so a NaN check on the result is not enough. Their check looks at the operands: an unordered compare, or both operand orders compared bitwise (`max(a, b) != max(b, a)` catches a NaN and zeros of different signs; two identical NaNs give a NaN result, which the result check catches);
   - `FRECPE`, `FRSQRTE` and the other estimates, and half-precision conversions, always use the helpers.
 - Flush-to-zero: in the fast path, writing `FPCR` also sets MXCSR's DAZ and FTZ from `FPCR.FZ`. DAZ reads denormal operands as zero of the same sign, as ARM does (also in compares and conversions). FTZ flushes results that are tiny after rounding; ARM flushes those tiny before rounding, which also takes in results that round up to the smallest normal, hence that one check. The exact helpers, the interpreter and `strict_fp` run with DAZ and FTZ off, so the slow path switches them off around its call, and the interpreter does while it runs.
 - Values are bit-exact for every `FPCR`: the rounding mode comes from MXCSR, which follows `FPCR` at run time, and the `DN` / `FZ` cases the host gets wrong go to the exact helper. Integer saturation sets `QC` exactly.
@@ -143,7 +147,7 @@ The exact model below is what the interpreter and the slow path implement. Lifte
 ## The game executable
 
 - The lifted C of every module of a game links with the runtime and the port's hooks into one executable ([01](01-build-and-toolchain.md)). Module addresses are fixed, so the lifter knows them all.
-- Imports between modules are resolved at lift time the way `rtld` resolves them at run time (its lookup order, the same fixed addresses): a call through a PLT stub to a function another module defines becomes a direct C call. `rtld` still performs the relocations in guest memory, so data pointers and the GOT hold what the game expects.
+- Imports between modules are resolved at lift time the way `rtld` resolves them at run time (its lookup order, the same fixed addresses): a call through a PLT stub to a function another module defines becomes a direct C call. A port's takeover takes precedence: a symbol it names resolves to the takeover, not to any module's export, and the function's own address maps to it too (direct calls inside its module, dispatch). `rtld` still performs the relocations in guest memory, so data pointers and the GOT hold what the game expects.
 - One sorted table of (guest address, host function) covers all modules; the lifter also writes a table from host code ranges back to guest functions, which crash reports and profilers use.
 
 ## Dispatch
@@ -151,7 +155,7 @@ The exact model below is what the interpreter and the slow path implement. Lifte
 `rt_call` / `rt_jump` map a guest address to a host function (and pass `ret` on):
 
 1. A per-thread direct-mapped cache (4,096 entries, keyed by address bits).
-2. On a miss, binary search in the module's sorted table.
+2. On a miss, binary search in the executable's sorted table.
 3. Not found: the interpreter.
 
 Calls into guest code from the runtime (a thread's entry, host callbacks into the game) set `X30` and `ret` to a runtime-owned guest address, so the function's `RET` returns to the host.

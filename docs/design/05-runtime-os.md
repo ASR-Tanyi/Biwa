@@ -39,7 +39,7 @@ Mapping without page aliasing:
 ## Loader and boot
 
 1. Read `manifest.json`, `npdm.json` and the port's runtime settings (built into the executable).
-2. Map each module from `modules/<name>.bin` at its address: `.text` and `.rodata` read-only, `.data` and `.bss` read-write. Guest code is never executed from these pages; they exist for data reads, the interpreter and the unwinder. The build IDs must match the ones the executable was lifted from; otherwise Biwa stops and says which module changed.
+2. Map each module from `modules/<name>.bin` at its address. The build IDs must match the ones the executable was lifted from; otherwise Biwa stops and says which module changed. The port's patches are then written into the image, as they were before lifting, so the interpreter, `--interp` and `--compare` run the words the lifted code was made from. Only then do `.text` and `.rodata` become read-only; `.data` and `.bss` stay read-write. Guest code is never executed from these pages; they exist for data reads, the interpreter and the unwinder.
 3. Register the executable's function table with dispatch. Code it does not cover runs on the interpreter.
 4. Create the main thread with the NPDM's priority, stack size and ideal core; `x0` = 0, `x1` = the main thread's handle; entry = `rtld`'s entry. `rtld` (recompiled) performs the relocations and starts the SDK and `main`.
 

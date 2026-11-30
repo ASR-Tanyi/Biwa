@@ -53,9 +53,9 @@ Ports live in their own repositories, since each names a game. This repository h
 | `entries` | Function entries the analysis misses ([04](04-cpu-recompiler.md)) |
 | `ignored` | Data inside `.text`, never decoded |
 | `jump_tables` | Tables the backward slice misses: the `BR`, the table, its entry size and signedness, the base label and shift, the number of entries |
-| `takeovers` | Guest functions replaced by a hook function, by dynamic symbol or by module and offset ([05](05-runtime-os.md)) |
+| `takeovers` | Guest functions replaced by a hook function, by dynamic symbol or by module and offset ([05](05-runtime-os.md)); a symbol's takeover comes before every module's export of it |
 | `hooks` | Hook functions called with the CPU state before the instruction at a guest address |
-| `patches` | Instruction words replaced before lifting (a frame-rate limit, a resolution) |
+| `patches` | Instruction words replaced before lifting, and in guest memory at start (a frame-rate limit, a resolution) |
 | `nros` | NROs in the RomFS, lifted ahead of time |
 | `accept` | Service commands this game may have answered with success, each one logged when it happens |
 | `runtime` | `core_model` and `safepoints` ([05](05-runtime-os.md)), `strict_fp` ([04](04-cpu-recompiler.md)); the NVN API version ([06](06-gpu-nvn-vulkan.md)) and system version to report; an optional shader discovery plugin ([07](07-shaders.md)) |
