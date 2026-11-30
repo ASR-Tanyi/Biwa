@@ -499,15 +499,14 @@ static inline uint64_t sem_sign_extend(uint64_t value, unsigned bits) {
     return ((value & ((sign << 1) - 1)) ^ sign) - sign;
 }
 
-/* STR, LDR and their byte, halfword and signed forms on Xt / Wt (any addressing mode). `size` is
-   log2 of the access in bytes; `opc` as encoded: 0 store, 1 load, 2 load sign-extended to 64 bits,
-   3 load sign-extended to 32 bits. */
-static inline void sem_ldst(BiwaCpu* cpu, unsigned size, unsigned opc, unsigned t, uint64_t address) {
+/* An address: base + offset (an immediate, or an extended and scaled index), modulo 2^64. */
+static inline uint64_t sem_address(uint64_t base, uint64_t offset) { return base + offset; }
+
+/* LDR and its byte, halfword and signed forms on Xt / Wt: the value at `address`. `size` is log2
+   of the access in bytes; `opc` as encoded: 1 zero-extended, 2 sign-extended to 64 bits, 3
+   sign-extended to 32 bits. */
+static inline uint64_t sem_load(uint64_t address, unsigned size, unsigned opc) {
     const unsigned bytes = 1u << size;
-    if (opc == 0) {
-        sem_write(address, bytes, sem_x(cpu, t));
-        return;
-    }
     uint64_t value = sem_read(address, bytes);
     if (opc >= 2 && size < 3) {
         value = sem_sign_extend(value, 8 * bytes);
@@ -515,8 +514,11 @@ static inline void sem_ldst(BiwaCpu* cpu, unsigned size, unsigned opc, unsigned 
             value = (uint32_t)value;
         }
     }
-    sem_set_x(cpu, t, value);
+    return value;
 }
+
+/* STR and its byte and halfword forms: the low 1 << size bytes of `value`. */
+static inline void sem_store(uint64_t address, unsigned size, uint64_t value) { sem_write(address, 1u << size, value); }
 
 /* STR and LDR (SIMD&FP) of Bt, Ht, St, Dt or Qt (`scale` 0..4); loads clear the rest of the
    register. */
@@ -530,26 +532,6 @@ static inline void sem_ldst_v(BiwaCpu* cpu, unsigned scale, bool load, unsigned 
     } else {
         sem_copy_out(address, cpu->v[t], bytes);
     }
-}
-
-/* STP, LDP, STNP, LDNP (`size` 2 for W, 3 for X) and LDPSW (`sign`). */
-static inline void sem_ldst_pair(BiwaCpu* cpu, unsigned size, bool load, bool sign, unsigned t, unsigned t2,
-                                 uint64_t address) {
-    const unsigned bytes = 1u << size;
-    if (!load) {
-        sem_write(address, bytes, sem_x(cpu, t));
-        sem_write(address + bytes, bytes, sem_x(cpu, t2));
-        return;
-    }
-    uint64_t first = sem_read(address, bytes);
-    uint64_t second = sem_read(address + bytes, bytes);
-    if (sign) {
-        first = sem_sign_extend(first, 32);
-        second = sem_sign_extend(second, 32);
-    }
-    /* Rt is written last: LDP with Rt == Rt2 is CONSTRAINED UNPREDICTABLE, and this matches Unicorn. */
-    sem_set_x(cpu, t2, second);
-    sem_set_x(cpu, t, first);
 }
 
 /* STP, LDP, STNP, LDNP (SIMD&FP) of St, Dt or Qt (`scale` 2..4). */

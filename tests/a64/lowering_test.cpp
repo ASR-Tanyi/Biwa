@@ -48,6 +48,29 @@ TEST(A64LoweringTest, WritesTheOperationsAsC) {
               "c->nzcv = sem_nz(true, sem_logical(true, 3, false, c->x[1], c->x[2]));\n");  // ands x0, x1, x2
 }
 
+TEST(A64LoweringTest, WritesLoadsAndStoresAsC) {
+    EXPECT_EQ(AsC(0xF9400020), "c->x[0] = sem_load(c->x[1], 3, 1);\n");                   // ldr x0, [x1]
+    EXPECT_EQ(AsC(0xF9400820), "c->x[0] = sem_load(sem_address(c->x[1], 16), 3, 1);\n");  // ldr x0, [x1, #16]
+    EXPECT_EQ(AsC(0x39000420), "sem_store(sem_address(c->x[1], 1), 0, c->x[0]);\n");      // strb w0, [x1, #1]
+    EXPECT_EQ(AsC(0x18000040, 0x1000), "c->x[0] = sem_load(4104, 2, 1);\n");              // ldr w0, .+8
+    EXPECT_EQ(
+        AsC(0xB8A27820),
+        "c->x[0] = sem_load(sem_address(c->x[1], sem_extend(c->x[2], 3, 2)), 2, 2);\n");  // ldrsw x0, [x1, x2, lsl #2]
+    EXPECT_EQ(AsC(0xA9BF7BFD),
+              "sem_store(sem_address(c->sp, -16), 3, c->x[29]);\n"
+              "sem_store(sem_address(c->sp, -8), 3, c->x[30]);\n"
+              "c->sp = sem_address(c->sp, -16);\n");  // stp x29, x30, [sp, #-16]!
+    EXPECT_EQ(AsC(0xA8C17BFD),
+              "c->x[30] = sem_load(sem_address(c->sp, 8), 3, 1);\n"
+              "c->x[29] = sem_load(c->sp, 3, 1);\n"
+              "c->sp = sem_address(c->sp, 16);\n");  // ldp x29, x30, [sp], #16
+    EXPECT_EQ(AsC(0xA9410C42),
+              "c->x[3] = sem_load(sem_address(c->x[2], 24), 3, 1);\n"
+              "c->x[2] = sem_load(sem_address(c->x[2], 16), 3, 1);\n");  // ldp x2, x3, [x2, #16]
+    EXPECT_EQ(AsC(0xF9800020), "");                                      // prfm pldl1keep, [x1]
+    EXPECT_EQ(AsC(0xF8800420), std::nullopt);  // the prefetch slot of a post-indexed load: unallocated
+}
+
 TEST(A64LoweringTest, ReadsSourcesBeforeAnInstructionChangesThem) {
     // adds x1, x1, #2: the flags need the old x1.
     EXPECT_EQ(AsC(0xB1000821),
@@ -61,14 +84,23 @@ TEST(A64LoweringTest, ReadsSourcesBeforeAnInstructionChangesThem) {
     EXPECT_EQ(AsC(0xBA020020),
               "c->x[0] = sem_adc(true, false, c->x[1], c->x[2], c->nzcv);\n"
               "c->nzcv = sem_adc_flags(true, false, c->x[1], c->x[2], c->nzcv);\n");
+    // ldr x1, [x1], #8 (CONSTRAINED UNPREDICTABLE): the load and the writeback both read the old x1,
+    // and the writeback is written last.
+    EXPECT_EQ(AsC(0xF8408421),
+              "{\n"
+              "    const uint64_t t0 = sem_load(c->x[1], 3, 1);\n"
+              "    const uint64_t t1 = sem_address(c->x[1], 8);\n"
+              "    c->x[1] = t0;\n"
+              "    c->x[1] = t1;\n"
+              "}\n");
     // movk x3, #1: reads and writes x3 in one assignment.
     EXPECT_EQ(AsC(0xF2800023), "c->x[3] = sem_movk(true, c->x[3], 0, 1);\n");
 }
 
 TEST(A64LoweringTest, RejectsReservedFieldsAndLeavesOtherGroups) {
     biwa::a64::CallWriter writer;
-    EXPECT_EQ(biwa::a64::Lower(writer, Op::ADD_imm, 0x91800000, 0), Lowered::kUndefined);  // shift 2
-    EXPECT_EQ(biwa::a64::Lower(writer, Op::STRx_LDRx_imm_2, 0xF9400020, 0), Lowered::kOther);
+    EXPECT_EQ(biwa::a64::Lower(writer, Op::ADD_imm, 0x91800000, 0), Lowered::kUndefined);       // shift 2
+    EXPECT_EQ(biwa::a64::Lower(writer, Op::LDR_imm_fpsimd_2, 0xFD400020, 0), Lowered::kOther);  // ldr d0, [x1]
     writer.Commit();
     EXPECT_EQ(writer.text, "");
 }
@@ -105,7 +137,7 @@ TEST(A64LoweringTest, EveryFormReadsBeforeItWrites) {
         }
         lowered_forms += lowered ? 1 : 0;
     }
-    EXPECT_EQ(lowered_forms, 74u);
+    EXPECT_EQ(lowered_forms, 95u);
 }
 
 }  // namespace
