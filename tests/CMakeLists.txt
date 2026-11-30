@@ -21,7 +21,8 @@ biwa_add_test(core_test
 target_compile_definitions(core_test PRIVATE BIWA_TEST_PROJECT_VERSION="${PROJECT_VERSION}")
 
 biwa_add_test(a64_test
-    SOURCES a64/capstone_test.cpp a64/decoder_test.cpp a64/interpreter_test.cpp a64/sem_c_test.c a64/sweep.cpp
+    SOURCES a64/capstone_test.cpp a64/decoder_test.cpp a64/interpreter_test.cpp a64/lowering_test.cpp a64/sem_c_test.c
+            a64/sweep.cpp
     DEPS a64)
 target_link_libraries(a64_test PRIVATE capstone_static)
 

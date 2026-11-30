@@ -377,6 +377,12 @@ static inline void sem_ccmp(BiwaCpu* cpu, bool sf, bool sub, unsigned n, uint64_
     }
 }
 
+/* CCMN, CCMP (register): the operand is Xm (Wm). */
+static inline void sem_ccmp_reg(BiwaCpu* cpu, bool sf, bool sub, unsigned n, unsigned m, unsigned cond,
+                                unsigned flags) {
+    sem_ccmp(cpu, sf, sub, n, sem_x(cpu, m), cond, flags);
+}
+
 /* CSEL (op 0), CSINC (1), CSINV (2), CSNEG (3). */
 static inline void sem_csel(BiwaCpu* cpu, bool sf, unsigned op, unsigned d, unsigned n, unsigned m, unsigned cond) {
     uint64_t result = sem_x(cpu, n);

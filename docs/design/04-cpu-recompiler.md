@@ -43,6 +43,7 @@ flowchart LR
 
 - For each decoded form, one **lowering** function reads its operand fields, rejects reserved values (an undefined instruction, as on hardware) and names the semantic call with its arguments. It is written once, against a backend: the interpreter's backend makes the call; the emitter's backend writes the same call as C.
 - So the interpreter and lifted code cannot disagree on operands or on what is undefined either, and the Unicorn tests of the interpreter cover the emitter's decoding too.
+- `biwa/a64/lowering.h`: `Lower(backend, op, word, pc)` calls `backend.Call(semantic, args...)` with decode-time constants only (register numbers, immediates, flags; a PC-relative value is computed from `pc`). The interpreter's backend makes the call on the CPU state; `CallWriter` writes `name(c, args...);`. Groups move onto it one at a time; forms not moved yet return "other" and the interpreter runs them as before.
 
 ### CPU state
 
