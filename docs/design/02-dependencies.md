@@ -23,6 +23,7 @@
 | Boost (Container, Intrusive) | Used by the ported shader recompiler; may be replaced with std / own containers during the port | BSL-1.0 |
 | libopus | `hwopus` (Opus decoding service) | BSD-3-Clause |
 | libvpx | VP9 movies, for games that decode VP9 through a path Biwa implements ([08](08-audio-input-media.md)) | BSD-3-Clause |
+| Capstone (AArch64 only) | Disassembly in the `biwa` command (`biwa lift --explain`) and in test failures. The runtime and game executables never link it: their reports give instruction words, which `biwa lift --explain` disassembles | BSD-3-Clause |
 
 Windows itself provides the window, XInput, Raw Input, WASAPI and the Vulkan loader (installed with the GPU driver). No SDL: Biwa targets Windows only, so the platform layer is a thin Win32 layer with no third-party code.
 
@@ -42,7 +43,6 @@ Ported files keep their copyright and SPDX lines. `third_party/yuzu/UPSTREAM.md`
 |---|---|---|
 | GoogleTest | Unit tests | BSD-3-Clause |
 | Unicorn | Reference CPU for lifter and interpreter tests | GPL-2.0 |
-| Capstone | Disassembly in test failures, logs and `biwa lift --explain` | BSD-3-Clause |
 | SPIRV-Tools | `spirv-val` on every SPIR-V the recompiler emits in tests | Apache-2.0 |
 | glslang | Build tool: compiles Biwa's own GLSL (blits, ASTC decoder) to SPIR-V; also writes test shaders | BSD-3-Clause and others (Khronos) |
 | Wine | Running the cross-built Windows tests on Linux | LGPL-2.1-or-later |

@@ -116,7 +116,7 @@ Generated code is C17 compiled with `-fno-strict-aliasing`, so guest memory acce
 
 The exact model below is what the interpreter and the slow path implement. Lifted code takes a fast path first.
 
-- The rounding mode follows `FPCR`: writing `FPCR` sets the rounding field of the thread's MXCSR. The host's FTZ and DAZ stay off.
+- The rounding mode follows `FPCR`: writing `FPCR` sets the rounding field of the thread's MXCSR. In this exact model the host's FTZ and DAZ stay off (the fast path below turns them on with `FPCR.FZ`).
 - The host computes; the helpers make the result ARM's. NaN operands are handled before the host sees them (the first signalling NaN, else the first quiet one; `FPCR.DN`); an invalid operation's NaN becomes ARM's default NaN (x86's is negative); fused multiply-add uses FMA3, never a separate multiply and add.
 - Flush-to-zero is done by the helpers: a denormal operand reads as zero and raises `IDC`; a tiny result becomes zero and raises `UFC` alone (x86 would add `IXC`). ARM detects tininess before rounding, x86 after: a result that rounded to the smallest normal is recomputed rounding towards zero to tell, which costs nothing on other results. With `FZ` set, the helpers save and restore MXCSR's flags around each operation to tell its own flags apart.
 - `FPSR`'s cumulative flags: those the host raises gather in MXCSR and are folded into `FPSR` when it is read and when guest code stops; those only the helpers know go to `FPSR` directly. The runtime saves the guest's MXCSR and restores the host's when it leaves guest code (an SVC, a host callback).
@@ -128,10 +128,12 @@ The exact model below is what the interpreter and the slow path implement. Lifte
 
 - Lifted code computes FP and SIMD with the host's scalar and vector instructions directly, then makes a cheap check (a vector compare and a mask test). Only when the check fires does it call the exact helper, out of line, on the original operands:
   - a NaN in the result (ARM's NaN propagation and default NaN differ from x86's);
-  - with `FPCR.FZ` set, a denormal operand or a result that is denormal or the smallest normal (ARM flushes, and detects tininess before rounding);
+  - with `FPCR.FZ` set, a result that is the smallest normal, positive or negative (below);
   - a float-to-integer conversion that saturates (x86 returns `0x80…0`), `FMAX` / `FMIN` with a NaN or with zeros of both signs;
-  - `FRECPE`, `FRSQRTE` and the other estimates always use the helpers: they are ARM's own tables.
-- Values are bit-exact for every `FPCR`: the rounding mode comes from MXCSR, which follows `FPCR` at run time, and `DN` / `FZ` cases go to the exact helper. Integer saturation sets `QC` exactly.
+  - `FRECPE`, `FRSQRTE` and the other estimates, and half-precision conversions, always use the helpers.
+- Flush-to-zero: in the fast path, writing `FPCR` also sets MXCSR's DAZ and FTZ from `FPCR.FZ`. DAZ reads denormal operands as zero of the same sign, as ARM does (also in compares and conversions). FTZ flushes results that are tiny after rounding; ARM flushes those tiny before rounding, which also takes in results that round up to the smallest normal, hence that one check. The exact helpers, the interpreter and `strict_fp` run with DAZ and FTZ off, so the slow path switches them off around its call, and the interpreter does while it runs.
+- Values are bit-exact for every `FPCR`: the rounding mode comes from MXCSR, which follows `FPCR` at run time, and the `DN` / `FZ` cases the host gets wrong go to the exact helper. Integer saturation sets `QC` exactly.
+- The emitter computes into a temporary and writes `Vd` only after the check, so the slow path still has the original operands when `Vd` is also a source.
 - The fast path is compiled without `FENV_ACCESS`, so Clang may vectorise and schedule it. Two consequences:
   - An `FPCR` write is a barrier: live registers are written back to `c` before the runtime call that sets MXCSR and read again after it, so no operation moves across it. Clang may fold constant expressions assuming round-to-nearest; guest code rarely computes on two constants.
   - `FPSR`'s cumulative flags are best effort: they come from MXCSR's view (no `IDC`; x86's rules for `UFC` and `IXC`), and an operation whose result is never used may not run at all.
@@ -173,7 +175,11 @@ C++ exceptions, `longjmp`, and fibers resume at a guest address with a guest `SP
 
 - The guest's own unwinder (recompiled with the SDK) still does the work: it reads `.eh_frame`, finds the landing pad, restores registers and branches there. The final branch (`BR`, or `RET` through the restored `X30`, as LLVM's unwinder and `longjmp` do) arrives at `rt_jump`: a `BR` always does, and a `RET` does because its target is not `ret`.
 - The lifter knows every landing pad (from each FDE's LSDA) and every `setjmp` return site. In a function that contains one, calls go through `rt_guarded_call(c, target, next)`, a small C++ wrapper with a `try` / `catch` that records the guest `SP` of the call.
-- `rt_jump` throws a host `GuestResume{sp, pc}` exception when a guarded call with that `SP` is on the host stack, and dispatches otherwise. Host unwinding removes the C frames in between (generated C is compiled with `-fexceptions`, and every x64 Windows function has unwind data). The guarded call returns the resume address (0 for a normal return), and its function jumps to that landing pad's label: the same C frame, its locals intact, and no host stack growth when a loop throws and catches again.
+- `rt_jump` looks the target up in the table of resume sites (landing pads and `setjmp` return sites) first, before any dispatch:
+  - A resume site with a guarded call of that `SP` on the host stack: it throws a host `GuestResume{sp, pc}` exception. Host unwinding removes the C frames in between (generated C is compiled with `-fexceptions`, and every x64 Windows function has unwind data). The guarded call returns the resume address (0 for a normal return), and its function jumps to that landing pad's label: the same C frame, its locals intact, and no host stack growth when a loop throws and catches again.
+  - A resume site without such a call: a stop with a report. A resume never falls into the interpreter silently, on top of host frames that should have been unwound.
+  - Anything else: ordinary dispatch. A guarded call's `SP` alone does not decide it, since a tail call through `BR` can run with the same `SP`.
+- When the interpreter runs a function and makes calls, its frame counts as a guarded call, so a resume into interpreted code unwinds to the interpreter's loop, which continues at the resume address.
 - Cost: only functions with landing pads or `setjmp` sites pay for the guarded calls; every `RET` pays one compare.
 - A homebrew test that throws across three frames, and one that `longjmp`s, are among the first CPU tests.
 
