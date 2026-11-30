@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstring>
 #include <map>
@@ -565,7 +566,10 @@ Function Build(const Code& code, std::uint64_t entry, const std::map<std::uint64
     while (!work.empty() && seen.size() < kMaxInstructions) {
         std::uint64_t at = work.back();
         work.pop_back();
-        std::array<std::optional<std::uint64_t>, 32> pages{};  // ADRP results along this run
+        // ADRP results along this run, for X0..X30, until something may write their register;
+        // `tracked` has a bit for each page held.
+        std::array<std::uint64_t, 31> pages{};
+        std::uint32_t tracked = 0;
         while (!seen.contains(at)) {
             const std::uint32_t word = code.Word(at);
             const std::optional<Op> op = a64::Decode(word);
@@ -573,16 +577,24 @@ Function Build(const Code& code, std::uint64_t entry, const std::map<std::uint64
             if (op == Op::ADR) {
                 discover(at + SignExtend((((word >> 5) & 0x7FFFF) << 2) | ((word >> 29) & 3), 21),
                          EntrySource::kAddress, at);
-            } else if (op == Op::ADRP) {
+            } else if (op == Op::ADD_imm && (word >> 31) != 0) {
+                const unsigned n = (word >> 5) & 31;  // 31 is SP
+                if (n != 31 && (tracked & (1u << n)) != 0) {
+                    const std::uint64_t imm = std::uint64_t{(word >> 10) & 0xFFF} << (((word >> 22) & 1) * 12);
+                    discover(pages[n] + imm, EntrySource::kAddress, at);
+                }
+            }
+            const Insn insn{.at = at, .word = word, .op = op};
+            for (std::uint32_t held = tracked; held != 0; held &= held - 1) {
+                const auto r = static_cast<unsigned>(std::countr_zero(held));
+                if (MayWrite(insn, r)) {
+                    tracked &= ~(1u << r);  // a call, a load, a move, ...: the page is gone
+                }
+            }
+            if (op == Op::ADRP && (word & 31) != 31) {
                 const std::uint64_t page = (((word >> 5) & 0x7FFFF) << 2) | ((word >> 29) & 3);
                 pages[word & 31] = (at & ~std::uint64_t{0xFFF}) + (SignExtend(page, 21) << 12);
-            } else if (op == Op::ADD_imm && (word >> 31) != 0) {
-                const std::optional<std::uint64_t> page = pages[(word >> 5) & 31];
-                if (page) {
-                    const std::uint64_t imm = std::uint64_t{(word >> 10) & 0xFFF} << (((word >> 22) & 1) * 12);
-                    discover(*page + imm, EntrySource::kAddress, at);
-                }
-                pages[word & 31].reset();
+                tracked |= 1u << (word & 31);
             }
             if (instruction.flow == Flow::kIndirect) {
                 if (const std::optional<std::uint64_t> slot = MatchPlt(code, at)) {

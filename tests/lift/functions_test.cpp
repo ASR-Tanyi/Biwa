@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <utility>
@@ -95,6 +96,26 @@ TEST(FunctionsTest, AddressConstantsInsideAnFdeAreNotEntries) {
     const biwa::lift::Analysis analysis = biwa::lift::Analyze(module, Seeds());
     ASSERT_EQ(analysis.entries.size(), 5u);  // 0xA4 is no longer found, and 0x14 is no entry
     EXPECT_EQ(analysis.entries[1].address, 0x40u);
+}
+
+// ADRP + ADD finds an address only while the ADRP's register still holds the page: a move, a load
+// or a call (X0..X18) in between ends it; a callee-saved register keeps it across a call.
+TEST(FunctionsTest, ForgetsAPageWhenItsRegisterMayChange) {
+    const auto finds_0x90 = [](std::uint32_t adrp, std::uint32_t between, std::uint32_t add) {
+        Module module = TestModule();
+        for (const auto& [at, word] : {std::pair{0x14u, adrp}, {0x18u, between}, {0x1Cu, add}}) {
+            std::memcpy(&module.image[at], &word, 4);
+        }
+        const biwa::lift::Analysis analysis = biwa::lift::Analyze(module, Seeds());
+        return std::ranges::any_of(analysis.entries, [](const Entry& entry) { return entry.address == 0x90; });
+    };
+    const std::uint32_t adrp_x1 = 0x90000001;                     // adrp x1, 0
+    const std::uint32_t add_x1 = 0x91024022;                      // add x2, x1, #0x90
+    EXPECT_TRUE(finds_0x90(adrp_x1, 0xD503201F, add_x1));         // nop
+    EXPECT_FALSE(finds_0x90(adrp_x1, 0xD2820001, add_x1));        // mov x1, #0x1000
+    EXPECT_FALSE(finds_0x90(adrp_x1, 0xF9400421, add_x1));        // ldr x1, [x1, #8]
+    EXPECT_FALSE(finds_0x90(adrp_x1, 0x9400000A, add_x1));        // bl f1
+    EXPECT_TRUE(finds_0x90(0x90000013, 0x9400000A, 0x91024262));  // adrp x19, 0; bl f1; add x2, x19, #0x90
 }
 
 // An entry inside an FDE (here one a profile lists) gets a function of its own, but branches to
