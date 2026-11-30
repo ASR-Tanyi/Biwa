@@ -52,7 +52,7 @@ NVN calls made directly by test code render synthetic scenes on lavapipe, compar
 | Stops | Unimplemented SVC, service command or NVN function: one line naming it, the guest caller, a guest backtrace (frame pointer chain, symbolised from module symbols and the lifter's function table) |
 | Crash reports | Host exceptions go through the vectored exception handler: host PC → guest function (lifter's table), guest registers, backtrace, the last SVCs and IPC calls |
 | `--trace=svc,ipc,nvn,thread` | Every call of the chosen kinds, with arguments and results, one per line in a fixed format so two runs (or a run and another implementation's log, converted) can be compared with a diff |
-| `biwa lift --explain <addr>` | How an address was found, its function, blocks and disassembly |
+| `biwa lift --explain <module>:<offset> <work>` | How an address was found, its functions, their blocks, and the code of its block |
 | `--interp=<module or range>` | Run chosen code on the interpreter instead of its compiled version, to bisect lifter bugs |
 | `--compare=<range>` | Run a function both ways from the same state and report the first difference |
 | RenderDoc | GPU captures (F12 starts a capture through RenderDoc's in-app API when RenderDoc is attached) |

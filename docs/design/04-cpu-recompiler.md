@@ -83,7 +83,7 @@ Then recursive descent builds each function's control-flow graph:
 - `RET` returns. Code shared by two functions is emitted in both.
 - The port's patches are applied to the image before analysis, and its ignored ranges (data inside `.text`) are never decoded.
 
-`biwa lift --explain <address>` prints how an address was found, its function, blocks and disassembly.
+`biwa lift <work>` lists, for each module, the functions and blocks found, the indirect branches left, and the entries set aside. `biwa lift --explain <module>:<offset> <work>` prints how that address was found, the functions it belongs to with their blocks, and the code of its block (disassembled with Capstone).
 
 ## Generated C
 
