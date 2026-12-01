@@ -578,26 +578,6 @@ static inline uint64_t sem_load(uint64_t address, unsigned size, unsigned opc) {
 /* STR and its byte and halfword forms: the low 1 << size bytes of `value`. */
 static inline void sem_store(uint64_t address, unsigned size, uint64_t value) { sem_write(address, 1u << size, value); }
 
-/* STR and LDR (SIMD&FP) of Bt, Ht, St, Dt or Qt (`scale` 0..4); loads clear the rest of the
-   register. */
-static inline void sem_ldst_v(BiwaCpu* cpu, unsigned scale, bool load, unsigned t, uint64_t address) {
-    const unsigned bytes = 1u << scale;
-    if (load) {
-        for (unsigned i = bytes; i < 16; ++i) {
-            cpu->v[t][i] = 0;
-        }
-        sem_copy_in(cpu->v[t], address, bytes);
-    } else {
-        sem_copy_out(address, cpu->v[t], bytes);
-    }
-}
-
-/* STP, LDP, STNP, LDNP (SIMD&FP) of St, Dt or Qt (`scale` 2..4). */
-static inline void sem_ldst_pair_v(BiwaCpu* cpu, unsigned scale, bool load, unsigned t, unsigned t2, uint64_t address) {
-    sem_ldst_v(cpu, scale, load, t, address);
-    sem_ldst_v(cpu, scale, load, t2, address + (1u << scale));
-}
-
 /* LD1-LD4 and ST1-ST4 (multiple structures): `rpt` groups of `selem` registers from Vt (wrapping
    at 31), elements of 1 << size bytes interleaved across each group's registers. 64-bit loads (q
    false) clear the upper halves. Returns the bytes transferred. */
@@ -666,10 +646,12 @@ static inline uint64_t sem_ld_replicate(BiwaCpu* cpu, bool q, unsigned scale, un
 
 /* CBZ / CBNZ and TBZ / TBNZ conditions (the branch itself is the caller's: a goto in generated
    code, a pc update in the interpreter). */
-static inline bool sem_is_zero(const BiwaCpu* cpu, bool sf, unsigned t) { return sem_width(sf, sem_x(cpu, t)) == 0; }
+/* CBZ (nonzero false) and CBNZ: whether the branch is taken. */
+static inline bool sem_cbz(bool sf, bool nonzero, uint64_t value) { return (sem_width(sf, value) != 0) == nonzero; }
 
-static inline bool sem_bit_is_zero(const BiwaCpu* cpu, unsigned t, unsigned bit) {
-    return ((sem_x(cpu, t) >> bit) & 1) == 0;
+/* TBZ (nonzero false) and TBNZ: whether the branch on bit `bit` of `value` is taken. */
+static inline bool sem_tbz(bool nonzero, uint64_t value, unsigned bit) {
+    return ((value >> bit) & 1) == (nonzero ? 1u : 0u);
 }
 
 /* DMB and DSB: a host fence as strong as CRm asks (loads, stores, or everything). ISB needs none. */
@@ -703,9 +685,9 @@ static inline void sem_dc_zva(uint64_t address) {
 
 /* ---- Exclusives, load-acquire and store-release ---- */
 
-/* These accesses need their natural alignment (the whole pair for LDXP / STXP); the caller checks
-   it and raises an alignment fault otherwise, as the A57 does. */
-static inline bool sem_is_aligned(uint64_t address, unsigned bytes) { return (address & (bytes - 1)) == 0; }
+/* These accesses need their natural alignment (the whole pair for LDXP / STXP): misaligned, they
+   raise an alignment fault, as the A57 does. */
+static inline bool sem_misaligned(uint64_t address, unsigned bytes) { return (address & (bytes - 1)) != 0; }
 
 /* A single-copy atomic load of 1, 2, 4 or 8 bytes with acquire order. */
 static inline uint64_t sem_read_acquire(uint64_t address, unsigned bytes) {
@@ -800,69 +782,48 @@ static inline bool sem_monitor_take(BiwaCpu* cpu, uint64_t address, unsigned byt
     return marked;
 }
 
-/* LDXR / LDAXR: load 1 << size bytes into Rt and mark them exclusive. Both have acquire order
-   (stronger than LDXR needs). */
-static inline void sem_ldxr(BiwaCpu* cpu, unsigned size, unsigned t, uint64_t address) {
-    const unsigned bytes = 1u << size;
+/* LDXR / LDAXR, and LDXP / LDAXP of two W registers (`bytes` 8: one access): the value, loaded with
+   acquire order (stronger than LDXR needs) and marked exclusive. */
+static inline uint64_t sem_load_exclusive(BiwaCpu* cpu, uint64_t address, unsigned bytes) {
     const uint64_t value = sem_read_acquire(address, bytes);
     sem_monitor_set(cpu, address, bytes, value, 0);
-    sem_set_x(cpu, t, value);
+    return value;
 }
 
-/* LDXP / LDAXP: two W (size 2, one 8-byte access) or two X (size 3, two accesses; see
-   sem_read16_acquire), marked as one exclusive pair. */
-static inline void sem_ldxp(BiwaCpu* cpu, unsigned size, unsigned t, unsigned t2, uint64_t address) {
+/* LDXP / LDAXP of two X registers: two acquire loads (see sem_read16_acquire), marked as one
+   exclusive pair. Returns the low doubleword; sem_exclusive_high then gives the high one. */
+static inline uint64_t sem_load_exclusive_pair(BiwaCpu* cpu, uint64_t address) {
     uint64_t lo = 0;
     uint64_t hi = 0;
-    if (size == 2) {
-        const uint64_t value = sem_read_acquire(address, 8);
-        sem_monitor_set(cpu, address, 8, value, 0);
-        lo = (uint32_t)value;
-        hi = value >> 32;
-    } else {
-        sem_read16_acquire(address, &lo, &hi);
-        sem_monitor_set(cpu, address, 16, lo, hi);
-    }
-    sem_set_x(cpu, t, lo);
-    sem_set_x(cpu, t2, hi);
+    sem_read16_acquire(address, &lo, &hi);
+    sem_monitor_set(cpu, address, 16, lo, hi);
+    return lo;
 }
 
-/* STXR / STLXR: store Rt only if the monitor still marks this address and size and memory still
-   holds what the load-exclusive read (a compare-and-swap, so another thread's store in between
-   makes it fail). Ws = 0 when stored, 1 otherwise. */
-static inline void sem_stxr(BiwaCpu* cpu, unsigned size, unsigned s, unsigned t, uint64_t address) {
-    const unsigned bytes = 1u << size;
+static inline uint64_t sem_exclusive_high(const BiwaCpu* cpu) { return cpu->excl.hi; }
+
+/* Two W registers as the doubleword STXP stores: `lo` at the lower address. */
+static inline uint64_t sem_join32(uint64_t lo, uint64_t hi) { return (hi << 32) | (uint32_t)lo; }
+
+/* STXR / STLXR, and STXP / STLXP of two W registers (`bytes` 8, joined by sem_join32): the status,
+   0 when stored. It stores only if the monitor still marks these bytes and memory still holds the
+   value loaded (a compare-and-swap); the monitor is cleared either way. */
+static inline uint64_t sem_store_exclusive(BiwaCpu* cpu, uint64_t address, unsigned bytes, uint64_t value) {
     const uint64_t expected = cpu->excl.lo;
-    const bool stored = sem_monitor_take(cpu, address, bytes) && sem_cas(address, bytes, expected, sem_x(cpu, t));
-    sem_set_x(cpu, s, stored ? 0 : 1);
+    const bool stored = sem_monitor_take(cpu, address, bytes) && sem_cas(address, bytes, expected, value);
+    return stored ? 0 : 1;
 }
 
-/* STXP / STLXP: as STXR for the pair Rt (lower address), Rt2. */
-static inline void sem_stxp(BiwaCpu* cpu, unsigned size, unsigned s, unsigned t, unsigned t2, uint64_t address) {
+/* STXP / STLXP of two X registers: as sem_store_exclusive for the pair, `lo` at the lower address. */
+static inline uint64_t sem_store_exclusive_pair(BiwaCpu* cpu, uint64_t address, uint64_t lo, uint64_t hi) {
     const uint64_t expected_lo = cpu->excl.lo;
     const uint64_t expected_hi = cpu->excl.hi;
-    bool stored = false;
-    if (sem_monitor_take(cpu, address, 2u << size)) {
-        if (size == 2) {
-            const uint64_t pair = (sem_x(cpu, t2) << 32) | (uint32_t)sem_x(cpu, t);
-            stored = sem_cas(address, 8, expected_lo, pair);
-        } else {
-            stored = sem_cas16(address, expected_lo, expected_hi, sem_x(cpu, t), sem_x(cpu, t2));
-        }
-    }
-    sem_set_x(cpu, s, stored ? 0 : 1);
+    const bool stored = sem_monitor_take(cpu, address, 16) && sem_cas16(address, expected_lo, expected_hi, lo, hi);
+    return stored ? 0 : 1;
 }
 
+/* CLREX, and the return from an SVC: the monitor forgets its address. */
 static inline void sem_clrex(BiwaCpu* cpu) { cpu->excl.valid = 0; }
-
-/* LDAR and STLR of 1 << size bytes. */
-static inline void sem_ldar(BiwaCpu* cpu, unsigned size, unsigned t, uint64_t address) {
-    sem_set_x(cpu, t, sem_read_acquire(address, 1u << size));
-}
-
-static inline void sem_stlr(const BiwaCpu* cpu, unsigned size, unsigned t, uint64_t address) {
-    sem_write_release(address, 1u << size, sem_x(cpu, t));
-}
 
 /* ---- Floating point: environment, moves and compares ---- */
 
@@ -1585,6 +1546,27 @@ static inline SemVec sem_vread(const BiwaCpu* cpu, unsigned n) {
         v.b[i] = cpu->v[n][i];
     }
     return v;
+}
+
+/* Vn as a value, and Vd written whole: the register operations of lowered forms. */
+static inline SemVec sem_v(const BiwaCpu* cpu, unsigned n) { return sem_vread(cpu, n); }
+static inline void sem_set_v(BiwaCpu* cpu, unsigned d, SemVec v) {
+    for (unsigned i = 0; i < 16; ++i) {
+        cpu->v[d][i] = v.b[i];
+    }
+}
+
+/* LDR (SIMD&FP) of Bt, Ht, St, Dt or Qt (`scale` 0..4): the bytes at `address`, the rest of the
+   register clear. */
+static inline SemVec sem_load_vector(uint64_t address, unsigned scale) {
+    SemVec v = {{0}};
+    sem_copy_in(v.b, address, 1u << scale);
+    return v;
+}
+
+/* STR (SIMD&FP): the low 1 << scale bytes of `v`. */
+static inline void sem_store_vector(uint64_t address, unsigned scale, SemVec v) {
+    sem_copy_out(address, v.b, 1u << scale);
 }
 
 /* Writes Vd: all 128 bits, or with q false the low 64 and zeros above. */

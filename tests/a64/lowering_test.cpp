@@ -49,36 +49,40 @@ TEST(A64LoweringTest, WritesTheOperationsAsC) {
 }
 
 TEST(A64LoweringTest, WritesLoadsAndStoresAsC) {
-    EXPECT_EQ(AsC(0xF9400020), "c->x[0] = sem_load(c->x[1], 3, 1);\n");                   // ldr x0, [x1]
-    EXPECT_EQ(AsC(0xF9400820), "c->x[0] = sem_load(sem_address(c->x[1], 16), 3, 1);\n");  // ldr x0, [x1, #16]
-    EXPECT_EQ(AsC(0x39000420), "sem_store(sem_address(c->x[1], 1), 0, c->x[0]);\n");      // strb w0, [x1, #1]
-    EXPECT_EQ(AsC(0x18000040, 0x1000), "c->x[0] = sem_load(4104, 2, 1);\n");              // ldr w0, .+8
-    EXPECT_EQ(
-        AsC(0xB8A27820),
-        "c->x[0] = sem_load(sem_address(c->x[1], sem_extend(c->x[2], 3, 2)), 2, 2);\n");  // ldrsw x0, [x1, x2, lsl #2]
+    // An access is a statement of its own, its value a temporary, in the order the instruction makes them.
+    EXPECT_EQ(AsC(0xF9400020), "const uint64_t t0 = sem_load(c->x[1], 3, 1);\nc->x[0] = t0;\n");  // ldr x0, [x1]
+    EXPECT_EQ(AsC(0xF9400820),
+              "const uint64_t t0 = sem_load(sem_address(c->x[1], 16), 3, 1);\nc->x[0] = t0;\n");  // ldr x0, [x1, #16]
+    EXPECT_EQ(AsC(0x39000420), "sem_store(sem_address(c->x[1], 1), 0, c->x[0]);\n");              // strb w0, [x1, #1]
+    EXPECT_EQ(AsC(0x18000040, 0x1000), "const uint64_t t0 = sem_load(4104, 2, 1);\nc->x[0] = t0;\n");  // ldr w0, .+8
+    EXPECT_EQ(AsC(0xB8A27820),
+              "const uint64_t t0 = sem_load(sem_address(c->x[1], sem_extend(c->x[2], 3, 2)), 2, 2);\n"
+              "c->x[0] = t0;\n");  // ldrsw x0, [x1, x2, lsl #2]
     EXPECT_EQ(AsC(0xA9BF7BFD),
               "sem_store(sem_address(c->sp, -16), 3, c->x[29]);\n"
               "sem_store(sem_address(c->sp, -8), 3, c->x[30]);\n"
               "c->sp = sem_address(c->sp, -16);\n");  // stp x29, x30, [sp, #-16]!
     EXPECT_EQ(AsC(0xA8C17BFD),
-              "c->x[30] = sem_load(sem_address(c->sp, 8), 3, 1);\n"
-              "c->x[29] = sem_load(c->sp, 3, 1);\n"
+              "const uint64_t t0 = sem_load(c->sp, 3, 1);\n"
+              "const uint64_t t1 = sem_load(sem_address(c->sp, 8), 3, 1);\n"
+              "c->x[30] = t1;\n"
+              "c->x[29] = t0;\n"
               "c->sp = sem_address(c->sp, 16);\n");  // ldp x29, x30, [sp], #16
-    EXPECT_EQ(AsC(0xA9410C42),
-              "c->x[3] = sem_load(sem_address(c->x[2], 24), 3, 1);\n"
-              "c->x[2] = sem_load(sem_address(c->x[2], 16), 3, 1);\n");  // ldp x2, x3, [x2, #16]
-    EXPECT_EQ(AsC(0xF9800020), "");                                      // prfm pldl1keep, [x1]
-    EXPECT_EQ(AsC(0xF8800420), std::nullopt);  // the prefetch slot of a post-indexed load: unallocated
+    EXPECT_EQ(AsC(0xF9800020), "");                  // prfm pldl1keep, [x1]
+    EXPECT_EQ(AsC(0xF8800420), std::nullopt);        // the prefetch slot of a post-indexed load: unallocated
 }
 
 // A load into XZR still accesses memory (and faults where the console would).
 TEST(A64LoweringTest, KeepsLoadsIntoXzr) {
-    EXPECT_EQ(AsC(0xF940003F), "(void)sem_load(c->x[1], 3, 1);\n");  // ldr xzr, [x1]
+    EXPECT_EQ(AsC(0xF940003F), "const uint64_t t0 = sem_load(c->x[1], 3, 1);\n(void)t0;\n");  // ldr xzr, [x1]
     EXPECT_EQ(AsC(0xA9407C3F),
-              "(void)sem_load(sem_address(c->x[1], 8), 3, 1);\n"
-              "(void)sem_load(c->x[1], 3, 1);\n");  // ldp xzr, xzr, [x1]
+              "const uint64_t t0 = sem_load(c->x[1], 3, 1);\n"
+              "const uint64_t t1 = sem_load(sem_address(c->x[1], 8), 3, 1);\n"
+              "(void)t1;\n"
+              "(void)t0;\n");  // ldp xzr, xzr, [x1]
     EXPECT_EQ(AsC(0xF840843F),
-              "(void)sem_load(c->x[1], 3, 1);\n"
+              "const uint64_t t0 = sem_load(c->x[1], 3, 1);\n"
+              "(void)t0;\n"
               "c->x[1] = sem_address(c->x[1], 8);\n");  // ldr xzr, [x1], #8
     EXPECT_EQ(AsC(0x8B02003F), "");                     // add xzr, x1, x2: nothing to do
 }
@@ -86,33 +90,114 @@ TEST(A64LoweringTest, KeepsLoadsIntoXzr) {
 TEST(A64LoweringTest, ReadsSourcesBeforeAnInstructionChangesThem) {
     // adds x1, x1, #2: the flags need the old x1.
     EXPECT_EQ(AsC(0xB1000821),
-              "{\n"
-              "    const uint64_t t0 = sem_addsub(true, false, c->x[1], 2);\n"
-              "    const uint32_t t1 = sem_addsub_flags(true, false, c->x[1], 2);\n"
-              "    c->x[1] = t0;\n"
-              "    c->nzcv = t1;\n"
-              "}\n");
+              "const uint64_t t0 = sem_addsub(true, false, c->x[1], 2);\n"
+              "const uint32_t t1 = sem_addsub_flags(true, false, c->x[1], 2);\n"
+              "c->x[1] = t0;\n"
+              "c->nzcv = t1;\n");
     // adcs x0, x1, x2: the flags are written last, so reading the old flags needs no temporary.
     EXPECT_EQ(AsC(0xBA020020),
               "c->x[0] = sem_adc(true, false, c->x[1], c->x[2], c->nzcv);\n"
               "c->nzcv = sem_adc_flags(true, false, c->x[1], c->x[2], c->nzcv);\n");
-    // ldr x1, [x1], #8 (CONSTRAINED UNPREDICTABLE): the load and the writeback both read the old x1,
-    // and the writeback is written last.
+    // ldr x1, [x1], #8 (CONSTRAINED UNPREDICTABLE): the writeback reads the old x1 and is written last.
     EXPECT_EQ(AsC(0xF8408421),
-              "{\n"
-              "    const uint64_t t0 = sem_load(c->x[1], 3, 1);\n"
-              "    const uint64_t t1 = sem_address(c->x[1], 8);\n"
-              "    c->x[1] = t0;\n"
-              "    c->x[1] = t1;\n"
-              "}\n");
+              "const uint64_t t0 = sem_load(c->x[1], 3, 1);\n"
+              "const uint64_t t1 = sem_address(c->x[1], 8);\n"
+              "c->x[1] = t0;\n"
+              "c->x[1] = t1;\n");
     // movk x3, #1: reads and writes x3 in one assignment.
     EXPECT_EQ(AsC(0xF2800023), "c->x[3] = sem_movk(true, c->x[3], 0, 1);\n");
 }
 
+TEST(A64LoweringTest, WritesBranchesAsC) {
+    EXPECT_EQ(AsC(0x14000010, 0x1000), "BIWA_JUMP(0x1040ull);\n");                               // b .+0x40
+    EXPECT_EQ(AsC(0x94000400, 0x1004), "c->x[30] = 4104;\nBIWA_CALL(0x2004ull, 0x1008ull);\n");  // bl .+0x1000
+    EXPECT_EQ(AsC(0x54FFFFC1, 0x1008),
+              "if (sem_condition_holds(c->nzcv, 1)) BIWA_JUMP(0x1000ull);\n");  // b.ne .-8
+    EXPECT_EQ(AsC(0x5400004E, 0x100C), "BIWA_JUMP(0x1014ull);\n");              // b.al .+8
+    EXPECT_EQ(AsC(0xB4000080, 0x1010),
+              "if (sem_cbz(true, false, c->x[0])) BIWA_JUMP(0x1020ull);\n");  // cbz x0, .+16
+    EXPECT_EQ(AsC(0x35000083, 0x1014),
+              "if (sem_cbz(false, true, c->x[3])) BIWA_JUMP(0x1024ull);\n");  // cbnz w3, .+16
+    EXPECT_EQ(AsC(0xB6080045, 0x1018),
+              "if (sem_tbz(false, c->x[5], 33)) BIWA_JUMP(0x1020ull);\n");  // tbz x5, #33, .+8
+    EXPECT_EQ(AsC(0x37180045, 0x101C),
+              "if (sem_tbz(true, c->x[5], 3)) BIWA_JUMP(0x1024ull);\n");  // tbnz w5, #3, .+8
+    EXPECT_EQ(AsC(0xD61F0100), "BIWA_JUMP_INDIRECT(c->x[8]);\n");         // br x8
+    EXPECT_EQ(AsC(0xD63F0100, 0x1024),
+              "c->x[30] = 4136;\nBIWA_CALL_INDIRECT(c->x[8], 0x1028ull);\n");  // blr x8
+    EXPECT_EQ(AsC(0xD63F03C0, 0x1028),
+              "const uint64_t t0 = c->x[30];\n"
+              "c->x[30] = 4140;\n"
+              "BIWA_CALL_INDIRECT(t0, 0x102cull);\n");       // blr x30: the target is the old x30
+    EXPECT_EQ(AsC(0xD65F03C0), "BIWA_RETURN(c->x[30]);\n");  // ret
+}
+
+TEST(A64LoweringTest, WritesExclusivesAsC) {
+    EXPECT_EQ(AsC(0x885F7C20),
+              "if (sem_misaligned(c->x[1], 4)) BIWA_ALIGNMENT_FAULT();\n"
+              "const uint64_t t0 = sem_load_exclusive(c, c->x[1], 4);\n"
+              "c->x[0] = t0;\n");  // ldxr w0, [x1]
+    EXPECT_EQ(AsC(0xC87F8C82),
+              "if (sem_misaligned(c->x[4], 16)) BIWA_ALIGNMENT_FAULT();\n"
+              "const uint64_t t0 = sem_load_exclusive_pair(c, c->x[4]);\n"
+              "const uint64_t t1 = sem_exclusive_high(c);\n"
+              "c->x[2] = t0;\n"
+              "c->x[3] = t1;\n");  // ldaxp x2, x3, [x4]
+    EXPECT_EQ(AsC(0x887F0C82),
+              "if (sem_misaligned(c->x[4], 8)) BIWA_ALIGNMENT_FAULT();\n"
+              "const uint64_t t0 = sem_load_exclusive(c, c->x[4], 8);\n"
+              "c->x[2] = sem_extend(t0, 2, 0);\n"
+              "c->x[3] = sem_shift(true, t0, 1, 32);\n");  // ldxp w2, w3, [x4]
+    EXPECT_EQ(AsC(0xC8057C20),
+              "if (sem_misaligned(c->x[1], 8)) BIWA_ALIGNMENT_FAULT();\n"
+              "const uint64_t t0 = sem_store_exclusive(c, c->x[1], 8, c->x[0]);\n"
+              "c->x[5] = t0;\n");  // stxr w5, x0, [x1]
+    EXPECT_EQ(AsC(0xC8258C82),
+              "if (sem_misaligned(c->x[4], 16)) BIWA_ALIGNMENT_FAULT();\n"
+              "const uint64_t t0 = sem_store_exclusive_pair(c, c->x[4], c->x[2], c->x[3]);\n"
+              "c->x[5] = t0;\n");  // stlxp w5, x2, x3, [x4]
+    EXPECT_EQ(AsC(0x88250C82),
+              "if (sem_misaligned(c->x[4], 8)) BIWA_ALIGNMENT_FAULT();\n"
+              "const uint64_t t0 = sem_store_exclusive(c, c->x[4], 8, sem_join32(c->x[2], c->x[3]));\n"
+              "c->x[5] = t0;\n");  // stxp w5, w2, w3, [x4]
+    EXPECT_EQ(AsC(0xC8DFFFE0),
+              "if (sem_misaligned(c->sp, 8)) BIWA_ALIGNMENT_FAULT();\n"
+              "const uint64_t t0 = sem_read_acquire(c->sp, 8);\n"
+              "c->x[0] = t0;\n");  // ldar x0, [sp]
+    EXPECT_EQ(AsC(0x889FFC20),
+              "if (sem_misaligned(c->x[1], 4)) BIWA_ALIGNMENT_FAULT();\n"
+              "sem_write_release(c->x[1], 4, c->x[0]);\n");  // stlr w0, [x1]
+}
+
+TEST(A64LoweringTest, WritesVectorLoadsAndStoresAsC) {
+    EXPECT_EQ(AsC(0x3DC00020),
+              "const SemVec t0 = sem_load_vector(c->x[1], 4);\nsem_set_v(c, 0, t0);\n");  // ldr q0, [x1]
+    EXPECT_EQ(AsC(0xFD000441),
+              "sem_store_vector(sem_address(c->x[2], 8), 3, sem_v(c, 1));\n");  // str d1, [x2, #8]
+    EXPECT_EQ(AsC(0xBC404462),
+              "const SemVec t0 = sem_load_vector(c->x[3], 2);\n"
+              "sem_set_v(c, 2, t0);\n"
+              "c->x[3] = sem_address(c->x[3], 4);\n");  // ldr s2, [x3], #4
+    EXPECT_EQ(AsC(0xAD4107E0),
+              "const SemVec t0 = sem_load_vector(sem_address(c->sp, 32), 4);\n"
+              "const SemVec t1 = sem_load_vector(sem_address(c->sp, 48), 4);\n"
+              "sem_set_v(c, 0, t0);\n"
+              "sem_set_v(c, 1, t1);\n");  // ldp q0, q1, [sp, #32]
+    EXPECT_EQ(AsC(0x6DBF0C02),
+              "sem_store_vector(sem_address(c->x[0], -16), 3, sem_v(c, 2));\n"
+              "sem_store_vector(sem_address(c->x[0], -8), 3, sem_v(c, 3));\n"
+              "c->x[0] = sem_address(c->x[0], -16);\n");  // stp d2, d3, [x0, #-16]!
+    EXPECT_EQ(AsC(0x3CE27824),
+              "const SemVec t0 = sem_load_vector(sem_address(c->x[1], sem_extend(c->x[2], 3, 4)), 4);\n"
+              "sem_set_v(c, 4, t0);\n");  // ldr q4, [x1, x2, lsl #4]
+    EXPECT_EQ(AsC(0x9C000085, 0x1068),
+              "const SemVec t0 = sem_load_vector(4216, 4);\nsem_set_v(c, 5, t0);\n");  // ldr q5, .+16
+}
+
 TEST(A64LoweringTest, RejectsReservedFieldsAndLeavesOtherGroups) {
     biwa::a64::CallWriter writer;
-    EXPECT_EQ(biwa::a64::Lower(writer, Op::ADD_imm, 0x91800000, 0), Lowered::kUndefined);       // shift 2
-    EXPECT_EQ(biwa::a64::Lower(writer, Op::LDR_imm_fpsimd_2, 0xFD400020, 0), Lowered::kOther);  // ldr d0, [x1]
+    EXPECT_EQ(biwa::a64::Lower(writer, Op::ADD_imm, 0x91800000, 0), Lowered::kUndefined);  // shift 2
+    EXPECT_EQ(biwa::a64::Lower(writer, Op::LDx_mult_1, 0x4C407000, 0), Lowered::kOther);   // ld1 {v0.16b}, [x0]
     writer.Commit();
     EXPECT_EQ(writer.text, "");
 }
@@ -149,7 +234,7 @@ TEST(A64LoweringTest, EveryFormReadsBeforeItWrites) {
         }
         lowered_forms += lowered ? 1 : 0;
     }
-    EXPECT_EQ(lowered_forms, 95u);
+    EXPECT_EQ(lowered_forms, 126u);
 }
 
 }  // namespace

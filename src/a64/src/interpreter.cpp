@@ -13,11 +13,6 @@
 namespace biwa::a64 {
 namespace {
 
-std::int64_t SignExtend(std::uint64_t value, unsigned bits) {
-    const std::uint64_t sign = std::uint64_t{1} << (bits - 1);
-    return static_cast<std::int64_t>((value ^ sign) - sign);
-}
-
 // The decoded fields of `word`, read with the positions of `form` (alias forms such as ASR or
 // SXTB share them with their general form).
 struct Fields {
@@ -28,92 +23,7 @@ struct Fields {
 
 // ---- Loads and stores ----
 
-// SIMD&FP loads and stores; the general-register forms are lowered (biwa/a64/lowering.h).
-
-// The base register (SP for 31), then the access at base + offset (or at base when post-indexed),
-// then the writeback. With writeback and Rt == Rn the result is CONSTRAINED UNPREDICTABLE; doing
-// the access first and the writeback last matches Unicorn.
-template <typename Access>
-StepResult Indexed(BiwaCpu& cpu, std::uint32_t n, std::int64_t offset, bool writeback, bool postindex, Access access) {
-    const std::uint64_t base = sem_xsp(&cpu, n);
-    const std::uint64_t address = postindex ? base : base + static_cast<std::uint64_t>(offset);
-    const StepResult result = access(address);
-    if (result == StepResult::kOk && writeback) {
-        sem_set_xsp(&cpu, n, base + static_cast<std::uint64_t>(offset));
-    }
-    return result;
-}
-
-// LDR (literal, SIMD&FP).
-StepResult LoadLiteral(BiwaCpu& cpu, Op op, std::uint32_t word) {
-    const Fields f{op, word};
-    const std::uint64_t address = cpu.pc + static_cast<std::uint64_t>(SignExtend(f('i'), 19) * 4);
-    const std::uint32_t opc = word >> 30;
-    if (opc == 3) {
-        return StepResult::kUndefined;
-    }
-    sem_ldst_v(&cpu, opc + 2, true, f('t'), address);
-    return StepResult::kOk;
-}
-
-// STP, LDP, STNP, LDNP on SIMD&FP registers.
-StepResult LoadStorePair(BiwaCpu& cpu, Op op, std::uint32_t word) {
-    const Fields f{op, word};
-    const bool no_allocate = op == Op::STNP_LDNP_fpsimd;
-    const std::uint32_t opc = word >> 30;
-    const bool load = ((word >> 22) & 1) != 0;
-    // Index mode in bits 24..23: 1 post-index, 2 signed offset, 3 pre-index (0 is no-allocate).
-    const std::uint32_t mode = (word >> 23) & 3;
-    if (opc == 3) {
-        return StepResult::kUndefined;
-    }
-    const std::uint32_t t = f('t');
-    const std::uint32_t t2 = f('u');
-    const std::uint32_t scale = opc + 2;
-    const std::int64_t offset = SignExtend(f('i'), 7) * (std::int64_t{1} << scale);
-    const bool writeback = !no_allocate && mode != 2;
-    const bool postindex = !no_allocate && mode == 1;
-    return Indexed(cpu, f('n'), offset, writeback, postindex, [&](std::uint64_t address) {
-        sem_ldst_pair_v(&cpu, scale, load, t, t2, address);
-        return StepResult::kOk;
-    });
-}
-
-// The SIMD&FP register size: opc bit 1 joined to size, 0 (B) to 4 (Q).
-std::uint32_t VectorScale(std::uint32_t word) { return (((word >> 23) & 1) << 2) | (word >> 30); }
-
-// STR / LDR (and STUR / LDUR) on one SIMD&FP register with an immediate: `scaled` for the unsigned
-// 12-bit offset, otherwise a signed 9-bit one, pre- or post-indexed when `writeback`.
-StepResult LoadStoreImmediate(BiwaCpu& cpu, Op op, std::uint32_t word, bool scaled, bool writeback) {
-    const Fields f{op, word};
-    const std::uint32_t size = VectorScale(word);
-    if (size > 4) {
-        return StepResult::kUndefined;
-    }
-    const std::int64_t offset =
-        scaled ? static_cast<std::int64_t>(std::uint64_t{f('i')} << size) : SignExtend(f('i'), 9);
-    const bool postindex = writeback && ((word >> 11) & 1) == 0;
-    const std::uint32_t t = f('t');
-    return Indexed(cpu, f('n'), offset, writeback, postindex, [&](std::uint64_t address) {
-        sem_ldst_v(&cpu, size, ((word >> 22) & 1) != 0, t, address);
-        return StepResult::kOk;
-    });
-}
-
-// STR / LDR (register offset, SIMD&FP): Rm extended by option (UXTW, LSL, SXTW, SXTX) and scaled
-// when S is set.
-StepResult LoadStoreRegisterOffset(BiwaCpu& cpu, Op op, std::uint32_t word) {
-    const Fields f{op, word};
-    const std::uint32_t size = VectorScale(word);
-    const std::uint32_t option = f('x');
-    if ((option & 2) == 0 || size > 4) {
-        return StepResult::kUndefined;
-    }
-    const std::uint64_t index = sem_extend(sem_x(&cpu, f('m')), option, f('S') != 0 ? size : 0);
-    const std::uint64_t address = sem_xsp(&cpu, f('n')) + index;
-    sem_ldst_v(&cpu, size, ((word >> 22) & 1) != 0, f('t'), address);
-    return StepResult::kOk;
-}
+// The structure loads and stores; the other forms are lowered (biwa/a64/lowering.h).
 
 // The post-index writeback of the structure forms: Xm, or the bytes transferred when Rm is 31.
 void StructureWriteback(BiwaCpu& cpu, std::uint32_t word, std::uint64_t base, std::uint64_t bytes) {
@@ -213,23 +123,6 @@ StepResult LoadStoreSingle(BiwaCpu& cpu, std::uint32_t word) {
 
 StepResult LoadStore(BiwaCpu& cpu, Op op, std::uint32_t word) {
     switch (op) {
-        case Op::LDR_lit_fpsimd:
-            return LoadLiteral(cpu, op, word);
-        case Op::STNP_LDNP_fpsimd:
-        case Op::STP_LDP_fpsimd:
-            return LoadStorePair(cpu, op, word);
-        case Op::STUR_fpsimd:
-        case Op::LDUR_fpsimd:
-            return LoadStoreImmediate(cpu, op, word, false, false);
-        case Op::STR_imm_fpsimd_1:
-        case Op::LDR_imm_fpsimd_1:
-            return LoadStoreImmediate(cpu, op, word, false, true);
-        case Op::STR_imm_fpsimd_2:
-        case Op::LDR_imm_fpsimd_2:
-            return LoadStoreImmediate(cpu, op, word, true, false);
-        case Op::STR_reg_fpsimd:
-        case Op::LDR_reg_fpsimd:
-            return LoadStoreRegisterOffset(cpu, op, word);
         case Op::STx_mult_1:
         case Op::STx_mult_2:
         case Op::LDx_mult_1:
@@ -266,48 +159,6 @@ StepResult LoadStore(BiwaCpu& cpu, Op op, std::uint32_t word) {
 }
 
 // ---- Branches and system ----
-
-// B, BL, B.cond, CBZ, CBNZ, TBZ, TBNZ, BR, BLR, RET: sets pc and `branched` when the branch is
-// taken; a branch not taken leaves pc to Step.
-StepResult Branch(BiwaCpu& cpu, Op op, std::uint32_t word, bool& branched) {
-    const Fields f{op, word};
-    std::uint64_t target = 0;
-    bool taken = true;
-    switch (op) {
-        case Op::B_uncond:
-        case Op::BL:
-            target = cpu.pc + static_cast<std::uint64_t>(SignExtend(f('i'), 26) * 4);
-            if (op == Op::BL) {
-                cpu.x[30] = cpu.pc + 4;
-            }
-            break;
-        case Op::B_cond:
-            target = cpu.pc + static_cast<std::uint64_t>(SignExtend(f('i'), 19) * 4);
-            taken = sem_condition_holds(cpu.nzcv, f('c'));
-            break;
-        case Op::CBZ:
-        case Op::CBNZ:
-            target = cpu.pc + static_cast<std::uint64_t>(SignExtend(f('i'), 19) * 4);
-            taken = sem_is_zero(&cpu, f('z') != 0, f('t')) == (op == Op::CBZ);
-            break;
-        case Op::TBZ:
-        case Op::TBNZ:
-            target = cpu.pc + static_cast<std::uint64_t>(SignExtend(f('i'), 14) * 4);
-            taken = sem_bit_is_zero(&cpu, f('t'), f('b')) == (op == Op::TBZ);
-            break;
-        default:  // BR, BLR, RET: Rn is read before BLR writes the link register
-            target = sem_x(&cpu, f('n'));
-            if (op == Op::BLR) {
-                cpu.x[30] = cpu.pc + 4;
-            }
-            break;
-    }
-    if (taken) {
-        cpu.pc = target;
-        branched = true;
-    }
-    return StepResult::kOk;
-}
 
 // The system register an MRS or MSR names: op0 (2 or 3), op1, CRn, CRm, op2 packed as in the
 // instruction (bits 19..5).
@@ -395,43 +246,6 @@ StepResult SystemRegisterAccess(BiwaCpu& cpu, std::uint32_t word, bool read) {
 }
 
 // ---- Exclusives, load-acquire and store-release ----
-
-StepResult Exclusive(BiwaCpu& cpu, Op op, std::uint32_t word) {
-    const std::uint32_t size = word >> 30;  // pairs: 2 + sz
-    const std::uint32_t s = (word >> 16) & 31;
-    const std::uint32_t t2 = (word >> 10) & 31;
-    const std::uint32_t t = word & 31;
-    const std::uint64_t address = sem_xsp(&cpu, (word >> 5) & 31);
-    const bool pair = op == Op::LDXP || op == Op::LDAXP || op == Op::STXP || op == Op::STLXP;
-    if (!sem_is_aligned(address, pair ? 2u << size : 1u << size)) {
-        return StepResult::kAlignmentFault;
-    }
-    switch (op) {
-        case Op::LDXR:
-        case Op::LDAXR:
-            sem_ldxr(&cpu, size, t, address);
-            break;
-        case Op::LDXP:
-        case Op::LDAXP:
-            sem_ldxp(&cpu, size, t, t2, address);
-            break;
-        case Op::STXR:
-        case Op::STLXR:
-            sem_stxr(&cpu, size, s, t, address);
-            break;
-        case Op::STXP:
-        case Op::STLXP:
-            sem_stxp(&cpu, size, s, t, t2, address);
-            break;
-        case Op::LDAR:
-            sem_ldar(&cpu, size, t, address);
-            break;
-        default:  // STLR
-            sem_stlr(&cpu, size, t, address);
-            break;
-    }
-    return StepResult::kOk;
-}
 
 // ---- Floating point ----
 
@@ -1936,17 +1750,6 @@ StepResult System(BiwaCpu& cpu, Op op, std::uint32_t word) {
         case Op::CLREX:
             sem_clrex(&cpu);
             return StepResult::kOk;
-        case Op::LDXR:
-        case Op::LDAXR:
-        case Op::LDXP:
-        case Op::LDAXP:
-        case Op::STXR:
-        case Op::STLXR:
-        case Op::STXP:
-        case Op::STLXP:
-        case Op::LDAR:
-        case Op::STLR:
-            return Exclusive(cpu, op, word);
         case Op::LDLAR:  // ARMv8.1 (limited ordering regions)
         case Op::STLLR:
             return StepResult::kUndefined;
@@ -2034,27 +1837,17 @@ StepResult Execute(BiwaCpu& cpu, Op op, std::uint32_t word, bool& branched) {
     CpuBackend backend{&cpu};
     switch (Lower(backend, op, word, cpu.pc)) {
         case Lowered::kDone:
+            if (backend.trapped) {
+                return StepResult::kAlignmentFault;  // the only trap so far
+            }
+            branched = backend.branched;
             return StepResult::kOk;
         case Lowered::kUndefined:
             return StepResult::kUndefined;
         case Lowered::kOther:
             break;
     }
-    switch (op) {
-        case Op::B_uncond:
-        case Op::BL:
-        case Op::B_cond:
-        case Op::CBZ:
-        case Op::CBNZ:
-        case Op::TBZ:
-        case Op::TBNZ:
-        case Op::BR:
-        case Op::BLR:
-        case Op::RET:
-            return Branch(cpu, op, word, branched);
-        default:
-            return System(cpu, op, word);
-    }
+    return System(cpu, op, word);
 }
 
 // The host's FP environment, saved while guest code runs on this thread and restored after.

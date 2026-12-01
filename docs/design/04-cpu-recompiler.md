@@ -43,9 +43,14 @@ flowchart LR
 
 - For each decoded form, one **lowering** function reads its operand fields, rejects reserved values (an undefined instruction, as on hardware) and names the semantic call with its arguments. It is written once, against a backend: the interpreter's backend makes the call; the emitter's backend writes the same call as C.
 - So the interpreter and lifted code cannot disagree on operands or on what is undefined either, and the Unicorn tests of the interpreter cover the emitter's decoding too.
-- `biwa/a64/lowering.h`: `Lower(backend, op, word, pc)` describes a form with typed operations: register reads (`ReadX`, `ReadXsp`, `ReadFlags`; vector registers to come), calls of value-level cores on those values and on decode-time constants (immediates, field values; a PC-relative value is computed from `pc`), loads (`Load`: made even when the value goes unused, as for a load into XZR), calls made for their effect (`Do`: stores), and register writes (`WriteX`, `WriteXsp`, `WriteFlags`). No form both loads and stores, so the C may load where it writes the register.
+- `biwa/a64/lowering.h`: `Lower(backend, op, word, pc)` describes a form with typed operations:
+  - register reads (`ReadX`, `ReadXsp`, `ReadFlags`, `ReadV`) and writes (`WriteX`, `WriteXsp`, `WriteFlags`, `WriteV`);
+  - calls of value-level cores on those values and on decode-time constants (immediates, field values; a PC-relative value is computed from `pc`): `Call` for a value alone;
+  - `Access` for a value from guest memory or the exclusive monitor (loads, a store-exclusive's status), made exactly once and in order, even when the value goes unused (a load into XZR); `Do` for an effect alone (stores); `kState` passes the CPU state to the cores that keep the monitor;
+  - `TrapIf` for a guest exception raised by the operands (an unaligned exclusive access): nothing after it happens;
+  - branches, the instruction's last operation: `Jump`, `JumpIf`, `JumpIndirect`, `CallDirect`, `CallIndirect`, `Return`, so the emitter knows a call from a jump and a return from both.
 - Every read comes before the first write, so an instruction whose destination is also a source reads the old value in every backend. Flags are their own core call (`sem_addsub_flags` beside `sem_addsub`), so phase 2 can leave it out where nothing reads them.
-- The interpreter's backend reads and writes `BiwaCpu`. `CallWriter` writes phase 1's C: `c->x[0] = sem_addsub(true, false, c->x[1], 16);`. Phase 2's backend writes the same calls on C locals, with no change to the lowering.
+- The interpreter's backend reads and writes `BiwaCpu`. `CallWriter` writes phase 1's C one instruction at a time: `c->x[0] = sem_addsub(true, false, c->x[1], 16);`, an access as `const uint64_t t0 = sem_load(c->x[1], 3, 1);` before the writes, branches and traps as macros (`BIWA_CALL(0x2004ull, 0x1008ull);`) that the emitter, or a test, defines. Phase 2's backend writes the same calls on C locals, with no change to the lowering.
 - Groups move onto it one at a time; forms not moved yet return "other" and the interpreter runs them as before.
 
 ### CPU state

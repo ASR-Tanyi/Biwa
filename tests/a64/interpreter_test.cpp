@@ -5,12 +5,14 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cfenv>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <thread>
 #include <vector>
 
@@ -253,6 +255,14 @@ TEST(A64InterpreterTest, RunsExclusivesAndOrderedAccesses) {
     cpu.x[2] = 0x4444;
     ASSERT_EQ(Step(cpu, 0xC89FFD42), StepResult::kOk);  // stlr x2, [x10]
     EXPECT_EQ(memory[0], 0x4444u);
+    const BiwaCpu before = cpu;
+    EXPECT_EQ(Step(cpu, 0xC85F7D60), StepResult::kAlignmentFault);  // ldxr x0, [x11] (unaligned)
+    EXPECT_EQ(Step(cpu, 0xC8017D62), StepResult::kAlignmentFault);  // stxr w1, x2, [x11] (unaligned)
+    // Nothing happened: registers, pc and the monitor as before.
+    EXPECT_TRUE(std::equal(std::begin(cpu.x), std::end(cpu.x), std::begin(before.x)));
+    EXPECT_EQ(cpu.pc, before.pc);
+    EXPECT_EQ(cpu.excl.valid, before.excl.valid);
+    EXPECT_EQ(cpu.excl.addr, before.excl.addr);
     ASSERT_EQ(Step(cpu, 0xC85FFD40), StepResult::kOk);  // ldaxr x0, [x10]
     ASSERT_EQ(Step(cpu, 0xD5033F5F), StepResult::kOk);  // clrex
     ASSERT_EQ(Step(cpu, 0xC801FD42), StepResult::kOk);  // stlxr w1, x2, [x10]
