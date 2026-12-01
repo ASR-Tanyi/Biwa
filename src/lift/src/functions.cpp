@@ -577,11 +577,11 @@ Function Build(const Code& code, std::uint64_t entry, const std::map<std::uint64
             if (op == Op::ADR) {
                 discover(at + SignExtend((((word >> 5) & 0x7FFFF) << 2) | ((word >> 29) & 3), 21),
                          EntrySource::kAddress, at);
-            } else if (op == Op::ADD_imm && (word >> 31) != 0) {
+            } else if (op == Op::ADD_imm && (word >> 31) != 0 && ((word >> 22) & 1) == 0) {
+                // ADD Xd, Xn, #:lo12:symbol (64-bit, no LSL #12) on a page: an address constant.
                 const unsigned n = (word >> 5) & 31;  // 31 is SP
                 if (n != 31 && (tracked & (1u << n)) != 0) {
-                    const std::uint64_t imm = std::uint64_t{(word >> 10) & 0xFFF} << (((word >> 22) & 1) * 12);
-                    discover(pages[n] + imm, EntrySource::kAddress, at);
+                    discover(pages[n] + ((word >> 10) & 0xFFF), EntrySource::kAddress, at);
                 }
             }
             const Insn insn{.at = at, .word = word, .op = op};

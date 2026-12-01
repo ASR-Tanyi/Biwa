@@ -116,6 +116,27 @@ TEST(FunctionsTest, ForgetsAPageWhenItsRegisterMayChange) {
     EXPECT_FALSE(finds_0x90(adrp_x1, 0xF9400421, add_x1));        // ldr x1, [x1, #8]
     EXPECT_FALSE(finds_0x90(adrp_x1, 0x9400000A, add_x1));        // bl f1
     EXPECT_TRUE(finds_0x90(0x90000013, 0x9400000A, 0x91024262));  // adrp x19, 0; bl f1; add x2, x19, #0x90
+    // Neither ADRP to XZR nor an ADD from SP pairs a page.
+    EXPECT_FALSE(finds_0x90(0x9000001F, 0xD503201F, 0x910243E2));  // adrp xzr, 0; nop; add x2, sp, #0x90
+}
+
+// Only ADD #:lo12: (no LSL #12) after ADRP makes an address constant: offset arithmetic on the page
+// does not.
+TEST(FunctionsTest, PairsAPageOnlyWithAnUnshiftedAdd) {
+    const auto finds_0x1000 = [](std::uint32_t adrp, std::uint32_t add) {
+        Module module = TestModule();
+        module.image.resize(0x2000);
+        module.text = {0, 0x2000};
+        const std::uint32_t ret = 0xD65F03C0;
+        std::memcpy(&module.image[0x1000], &ret, 4);
+        for (const auto& [at, word] : {std::pair{0x14u, adrp}, {0x18u, add}}) {
+            std::memcpy(&module.image[at], &word, 4);
+        }
+        const biwa::lift::Analysis analysis = biwa::lift::Analyze(module, Seeds());
+        return std::ranges::any_of(analysis.entries, [](const Entry& entry) { return entry.address == 0x1000; });
+    };
+    EXPECT_FALSE(finds_0x1000(0x90000001, 0x91400422));  // adrp x1, 0; add x2, x1, #1, lsl #12
+    EXPECT_TRUE(finds_0x1000(0xB0000001, 0x91000022));   // adrp x1, 0x1000; add x2, x1, #0
 }
 
 // An entry inside an FDE (here one a profile lists) gets a function of its own, but branches to
