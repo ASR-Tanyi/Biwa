@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+// Lifted code against the interpreter (docs/design/09-testing-and-debugging.md): every lowered form,
+// written as C by CallWriter and built with the flags of lifted code (lowered_cases.c), runs from
+// the same random states as the interpreter's Step; registers, flags, FP control registers, the
+// exclusive monitor, memory and the outcome must match.
+
+#include <gtest/gtest.h>
+#include <sys/mman.h>
+
+#include <algorithm>
+#include <array>
+#include <cfenv>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <format>
+#include <functional>
+#include <optional>
+#include <random>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "a64/cpu_state.h"
+#include "a64/lowered_cases.h"
+#include "biwa/a64/a64_sem.h"
+#include "biwa/a64/decoder.h"
+#include "biwa/a64/interpreter.h"
+
+namespace {
+
+using biwa::a64::Op;
+using biwa::a64::StepResult;
+
+constexpr int kStatesPerCase = 6;
+// Every store lands within this distance of the middle of the memory (bases are set near it).
+constexpr std::uint64_t kWindow = 0x10000;
+
+// The memory the cases expect, at its fixed address, filled with random bytes.
+class GuestMemory {
+   public:
+    GuestMemory() {
+        void* p = mmap(reinterpret_cast<void*>(BIWA_CASE_MEMORY), BIWA_CASE_MEMORY_SIZE, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        if (p == reinterpret_cast<void*>(BIWA_CASE_MEMORY)) {
+            data_ = static_cast<std::uint8_t*>(p);
+            std::mt19937_64 rng(std::hash<std::string_view>{}("GuestMemory"));
+            for (std::size_t i = 0; i < BIWA_CASE_MEMORY_SIZE; i += 8) {
+                const std::uint64_t value = rng();
+                std::memcpy(data_ + i, &value, 8);
+            }
+        } else if (p != MAP_FAILED) {
+            munmap(p, BIWA_CASE_MEMORY_SIZE);
+        }
+    }
+    ~GuestMemory() {
+        if (data_ != nullptr) {
+            munmap(data_, BIWA_CASE_MEMORY_SIZE);
+        }
+    }
+    GuestMemory(const GuestMemory&) = delete;
+    GuestMemory& operator=(const GuestMemory&) = delete;
+
+    [[nodiscard]] bool Mapped() const { return data_ != nullptr; }
+    static std::uint64_t Middle() { return BIWA_CASE_MEMORY + BIWA_CASE_MEMORY_SIZE / 2; }
+    // The bytes stores may change.
+    [[nodiscard]] std::span<std::uint8_t> Window() const {
+        return {data_ + BIWA_CASE_MEMORY_SIZE / 2 - kWindow, 2 * kWindow};
+    }
+
+   private:
+    std::uint8_t* data_ = nullptr;
+};
+
+bool HasField(Op op, char letter) { return biwa::a64::Info(op).pattern.contains(letter); }
+
+// The outcome as the case functions report it.
+int Outcome(StepResult result) {
+    switch (result) {
+        case StepResult::kOk:
+            return BIWA_CASE_OK;
+        case StepResult::kAlignmentFault:
+            return BIWA_CASE_ALIGNMENT_FAULT;
+        case StepResult::kSupervisorCall:
+            return BIWA_CASE_SUPERVISOR_CALL;
+        case StepResult::kBreakpoint:
+            return BIWA_CASE_BREAKPOINT;
+        default:
+            return -1;
+    }
+}
+
+// Whether `op` adds Xm to its base address (so Xm must be a small index, not an address).
+bool IndexesWithRm(Op op) {
+    return op == Op::STRx_reg || op == Op::LDRx_reg || op == Op::STR_reg_fpsimd || op == Op::LDR_reg_fpsimd;
+}
+
+// A random state for `word`: the base register near the middle of the memory (aligned to 16 every
+// other time, for exclusives), an index register small, and the exclusive monitor sometimes on the
+// address with the value memory holds. nullopt when Rm would index from an address.
+std::optional<BiwaCpu> StateFor(Op op, std::uint32_t word, std::uint64_t pc, std::mt19937_64& rng) {
+    biwa::test::CpuState state = biwa::test::RandomState(rng);
+    state.pc = pc;
+    const std::uint64_t base = GuestMemory::Middle() - 0x4000 + rng() % 0x8000;
+    const std::uint64_t address = rng() % 2 == 0 ? base & ~std::uint64_t{15} : base;
+    state.sp = address & ~std::uint64_t{15};
+    const char address_letter = op == Op::DC_ZVA ? 't' : 'n';
+    std::uint32_t n = 31;
+    if (HasField(op, address_letter)) {
+        n = biwa::a64::Field(op, word, address_letter);
+        if (n != 31) {
+            state.x[n] = address;
+        }
+    }
+    if (IndexesWithRm(op)) {
+        const std::uint32_t m = biwa::a64::Field(op, word, 'm');
+        if (m == n && m != 31) {
+            return std::nullopt;
+        }
+        if (m != 31) {
+            state.x[m] = rng() % 0x2000;  // small either way: zero- or sign-extended, W or X
+        }
+    }
+    BiwaCpu cpu = biwa::test::ToBiwa(state);
+    if (rng() % 2 == 0) {
+        const std::uint64_t at = n == 31 ? state.sp : state.x[n];
+        cpu.excl.valid = 1;
+        cpu.excl.addr = at;
+        cpu.excl.size = static_cast<std::uint8_t>(1u << (rng() % 5));
+        cpu.excl.lo = sem_read(at, 8);
+        cpu.excl.hi = sem_read(at + 8, 8);
+    }
+    return cpu;
+}
+
+// The differences between two runs, one per line; empty when they agree.
+std::string Differences(const BiwaCpu& interpreted, const BiwaCpu& lifted) {
+    std::string out = biwa::test::Diff(biwa::test::FromBiwa(interpreted), biwa::test::FromBiwa(lifted));
+    const auto field = [&](const char* name, std::uint64_t a, std::uint64_t b) {
+        if (a != b) {
+            out += std::format("{}: {:#x} != {:#x}\n", name, a, b);
+        }
+    };
+    field("monitor valid", interpreted.excl.valid, lifted.excl.valid);
+    if (interpreted.excl.valid != 0 && lifted.excl.valid != 0) {
+        field("monitor address", interpreted.excl.addr, lifted.excl.addr);
+        field("monitor size", interpreted.excl.size, lifted.excl.size);
+        field("monitor low", interpreted.excl.lo, lifted.excl.lo);
+        field("monitor high", interpreted.excl.hi, lifted.excl.hi);
+    }
+    return out;
+}
+
+// One run with the host's FP environment as guest code sees it, and the host's own restored after.
+template <class Run>
+auto Guarded(BiwaCpu& cpu, Run run) {
+    std::fenv_t host{};
+    std::fegetenv(&host);
+    sem_fp_enter(&cpu);
+    const auto result = run();
+    sem_fp_fold(&cpu);
+    std::fesetenv(&host);
+    return result;
+}
+
+TEST(A64DifferentialTest, LiftedCodeMatchesTheInterpreter) {
+    const GuestMemory memory;
+    ASSERT_TRUE(memory.Mapped()) << std::format("cannot map the cases' memory at {:#x}", BIWA_CASE_MEMORY);
+    ASSERT_GT(biwa_lowered_case_count, 1000u);
+    std::mt19937_64 rng(std::hash<std::string>{}("LiftedCodeMatchesTheInterpreter"));
+    const std::span<std::uint8_t> window = memory.Window();
+    std::vector<std::uint8_t> before(window.size());
+    std::vector<std::uint8_t> interpreted_memory(window.size());
+    std::size_t runs = 0;
+    std::size_t failures = 0;
+    for (unsigned i = 0; i < biwa_lowered_case_count && failures < 20; ++i) {
+        const BiwaLoweredCase& lowered = biwa_lowered_cases[i];
+        const Op op = biwa::a64::Decode(lowered.word).value_or(Op::NOP);
+        ASSERT_EQ(biwa::a64::Decode(lowered.word), op);
+        for (int k = 0; k < kStatesPerCase; ++k) {
+            const std::optional<BiwaCpu> start = StateFor(op, lowered.word, lowered.pc, rng);
+            if (!start) {
+                continue;
+            }
+            std::ranges::copy(window, before.begin());
+            BiwaCpu interpreted = *start;
+            const int interpreted_outcome =
+                Outcome(Guarded(interpreted, [&] { return biwa::a64::Step(interpreted, lowered.word); }));
+            std::ranges::copy(window, interpreted_memory.begin());
+            std::ranges::copy(before, window.begin());
+            BiwaCpu lifted = *start;
+            const int lifted_outcome = Guarded(lifted, [&] { return lowered.run(&lifted); });
+            ++runs;
+            const std::string differences = Differences(interpreted, lifted);
+            const bool same_memory = std::ranges::equal(window, interpreted_memory);
+            if (interpreted_outcome != lifted_outcome || !differences.empty() || !same_memory) {
+                ++failures;
+                ADD_FAILURE() << std::format("{} {:08x} at {:#x}: outcome {} / {}{}\n{}", biwa::a64::Info(op).id,
+                                             lowered.word, lowered.pc, interpreted_outcome, lifted_outcome,
+                                             same_memory ? "" : ", memory differs", differences);
+            }
+        }
+    }
+    EXPECT_GT(runs, std::size_t{biwa_lowered_case_count} * 4);
+}
+
+}  // namespace

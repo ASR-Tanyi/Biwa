@@ -35,6 +35,27 @@ if(BIWA_UNICORN)
     target_link_libraries(a64_unicorn_test PRIVATE unicorn)
 endif()
 
+if(NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Lifted code against the interpreter: a64_lowered_gen writes every lowered form as C, built
+    # with the flags of lifted code (docs/design/01-build-and-toolchain.md), at the fixed guest
+    # address the cases expect (Linux mmap).
+    add_executable(a64_lowered_gen a64/lowered_gen.cpp)
+    target_include_directories(a64_lowered_gen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(a64_lowered_gen PRIVATE biwa::a64)
+    biwa_warnings(a64_lowered_gen)
+    set(lowered_cases ${CMAKE_CURRENT_BINARY_DIR}/lowered_cases.c)
+    add_custom_command(OUTPUT ${lowered_cases}
+        COMMAND a64_lowered_gen ${lowered_cases}
+        DEPENDS a64_lowered_gen
+        COMMENT "Writing the lowered forms as C"
+        VERBATIM)
+    set_source_files_properties(${lowered_cases} PROPERTIES
+        COMPILE_OPTIONS "-O2;-march=x86-64-v3;-fno-strict-aliasing;-fexceptions;-w")
+    biwa_add_test(a64_differential_test
+        SOURCES a64/differential_test.cpp a64/cpu_state.cpp ${lowered_cases}
+        DEPS a64)
+endif()
+
 # The full 2^32 comparison with Capstone; run by hand (it takes minutes).
 add_executable(a64_sweep a64/sweep_main.cpp a64/sweep.cpp)
 target_include_directories(a64_sweep PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
