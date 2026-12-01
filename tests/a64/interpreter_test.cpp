@@ -9,6 +9,7 @@
 #include <array>
 #include <bit>
 #include <cfenv>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -593,12 +594,21 @@ TEST(A64InterpreterTest, RunsCrypto) {
 
 TEST(A64InterpreterTest, RejectsWhatItCannotRun) {
     BiwaCpu cpu = Cpu();
-    EXPECT_EQ(Step(cpu, 0x91800000), StepResult::kUndefined);       // add with a reserved shift
-    EXPECT_EQ(Step(cpu, 0x8BC20020), StepResult::kUndefined);       // add (shifted) with ror
-    EXPECT_EQ(Step(cpu, 0x5AC00C20), StepResult::kUndefined);       // rev with the 64-bit opc on w
-    EXPECT_EQ(Step(cpu, 0x00000000), StepResult::kUndefined);       // udf
-    EXPECT_EQ(Step(cpu, 0xD53BE020), StepResult::kNotImplemented);  // mrs x0, cntpct_el0: from the runtime
+    EXPECT_EQ(Step(cpu, 0x91800000), StepResult::kUndefined);  // add with a reserved shift
+    EXPECT_EQ(Step(cpu, 0x8BC20020), StepResult::kUndefined);  // add (shifted) with ror
+    EXPECT_EQ(Step(cpu, 0x5AC00C20), StepResult::kUndefined);  // rev with the 64-bit opc on w
+    EXPECT_EQ(Step(cpu, 0x00000000), StepResult::kUndefined);  // udf
     EXPECT_EQ(cpu.pc, 0x1000u);
+}
+
+// The system counter ticks at 19.2 MHz from the host's steady clock until the runtime supplies it.
+TEST(A64InterpreterTest, ReadsTheSystemCounter) {
+    BiwaCpu cpu = Cpu();
+    ASSERT_EQ(Step(cpu, 0xD53BE020), StepResult::kOk);  // mrs x0, cntpct_el0
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    ASSERT_EQ(Step(cpu, 0xD53BE041), StepResult::kOk);  // mrs x1, cntvct_el0
+    EXPECT_GT(cpu.x[0], 0u);
+    EXPECT_GE(cpu.x[1] - cpu.x[0], 2 * 19200u);  // 2 ms at least
 }
 
 // The guest address of a program's instruction at `index`.

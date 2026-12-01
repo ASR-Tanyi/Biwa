@@ -11,6 +11,7 @@
 #define BIWA_A64_SEM_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "biwa/a64/cpu.h"
@@ -578,70 +579,6 @@ static inline uint64_t sem_load(uint64_t address, unsigned size, unsigned opc) {
 /* STR and its byte and halfword forms: the low 1 << size bytes of `value`. */
 static inline void sem_store(uint64_t address, unsigned size, uint64_t value) { sem_write(address, 1u << size, value); }
 
-/* LD1-LD4 and ST1-ST4 (multiple structures): `rpt` groups of `selem` registers from Vt (wrapping
-   at 31), elements of 1 << size bytes interleaved across each group's registers. 64-bit loads (q
-   false) clear the upper halves. Returns the bytes transferred. */
-static inline uint64_t sem_ldst_multiple(BiwaCpu* cpu, bool load, bool q, unsigned size, unsigned rpt, unsigned selem,
-                                         unsigned t, uint64_t address) {
-    const unsigned ebytes = 1u << size;
-    const unsigned elements = (q ? 16u : 8u) / ebytes;
-    uint64_t offset = 0;
-    if (load && !q) {
-        for (unsigned r = 0; r < rpt * selem; ++r) {
-            for (unsigned i = 8; i < 16; ++i) {
-                cpu->v[(t + r) % 32][i] = 0;
-            }
-        }
-    }
-    for (unsigned r = 0; r < rpt; ++r) {
-        for (unsigned e = 0; e < elements; ++e) {
-            for (unsigned s = 0; s < selem; ++s) {
-                uint8_t* lane = &cpu->v[(t + r + s) % 32][(uint64_t)e * ebytes];
-                if (load) {
-                    sem_copy_in(lane, address + offset, ebytes);
-                } else {
-                    sem_copy_out(address + offset, lane, ebytes);
-                }
-                offset += ebytes;
-            }
-        }
-    }
-    return offset;
-}
-
-/* LD1-LD4 and ST1-ST4 (single structure): element `index` (1 << scale bytes) of `selem`
-   consecutive registers from Vt; the other elements stay. Returns the bytes transferred. */
-static inline uint64_t sem_ldst_single(BiwaCpu* cpu, bool load, unsigned scale, unsigned selem, unsigned index,
-                                       unsigned t, uint64_t address) {
-    const unsigned ebytes = 1u << scale;
-    for (unsigned s = 0; s < selem; ++s) {
-        uint8_t* lane = &cpu->v[(t + s) % 32][(uint64_t)index * ebytes];
-        if (load) {
-            sem_copy_in(lane, address + (uint64_t)s * ebytes, ebytes);
-        } else {
-            sem_copy_out(address + (uint64_t)s * ebytes, lane, ebytes);
-        }
-    }
-    return (uint64_t)selem * ebytes;
-}
-
-/* LD1R-LD4R: one element (1 << scale bytes) per register, copied to all of its elements (the low
-   64 bits only when q is false; the rest is cleared). Returns the bytes transferred. */
-static inline uint64_t sem_ld_replicate(BiwaCpu* cpu, bool q, unsigned scale, unsigned selem, unsigned t,
-                                        uint64_t address) {
-    const unsigned ebytes = 1u << scale;
-    const unsigned bytes = q ? 16u : 8u;
-    for (unsigned s = 0; s < selem; ++s) {
-        uint8_t element[8] = {0};
-        sem_copy_in(element, address + (uint64_t)s * ebytes, ebytes);
-        uint8_t* reg = cpu->v[(t + s) % 32];
-        for (unsigned i = 0; i < 16; ++i) {
-            reg[i] = i < bytes ? element[i % ebytes] : 0;
-        }
-    }
-    return (uint64_t)selem * ebytes;
-}
-
 /* ---- Branches and system ---- */
 
 /* CBZ / CBNZ and TBZ / TBNZ conditions (the branch itself is the caller's: a goto in generated
@@ -912,6 +849,25 @@ static inline void sem_fp_fold(BiwaCpu* cpu) {
     cpu->fpsr |= sem_host_flags();
     sem_host_clear_flags();
 }
+
+/* MRS / MSR of the FP control registers in the exact model (the interpreter, strict_fp). MSR FPCR
+   keeps the writable bits and moves the host's rounding mode with them; MRS FPSR folds the flags
+   the host raised first; MSR FPSR clears them. */
+static inline void sem_set_fpcr(BiwaCpu* cpu, uint64_t value) {
+    cpu->fpcr = (uint32_t)value & SEM_FPCR_MASK;
+    sem_host_set_rounding(cpu->fpcr);
+}
+static inline uint64_t sem_get_fpsr(BiwaCpu* cpu) {
+    sem_fp_fold(cpu);
+    return cpu->fpsr;
+}
+static inline void sem_set_fpsr(BiwaCpu* cpu, uint64_t value) {
+    cpu->fpsr = (uint32_t)value & SEM_FPSR_MASK;
+    sem_host_clear_flags();
+}
+
+/* MSR NZCV: the flag bits of a register. */
+static inline uint32_t sem_nzcv_bits(uint64_t value) { return (uint32_t)value & 0xF0000000u; }
 
 /* FP registers: the low `bytes` of Vn; writes clear the rest of the register. */
 static inline uint64_t sem_v_get(const BiwaCpu* cpu, unsigned n, unsigned bytes) {
@@ -1567,6 +1523,100 @@ static inline SemVec sem_load_vector(uint64_t address, unsigned scale) {
 /* STR (SIMD&FP): the low 1 << scale bytes of `v`. */
 static inline void sem_store_vector(uint64_t address, unsigned scale, SemVec v) {
     sem_copy_out(address, v.b, 1u << scale);
+}
+
+/* Up to four vector registers, Vt and the ones after it, for the structure loads and stores. */
+typedef struct SemVec4 {
+    SemVec v[4];
+} SemVec4;
+
+static inline SemVec sem_vzero(void) {
+    const SemVec zero = {{0}};
+    return zero;
+}
+static inline SemVec4 sem_vec4(SemVec a, SemVec b, SemVec c, SemVec d) {
+    SemVec4 r;
+    r.v[0] = a;
+    r.v[1] = b;
+    r.v[2] = c;
+    r.v[3] = d;
+    return r;
+}
+static inline SemVec sem_vec4_get(SemVec4 regs, unsigned i) { return regs.v[i & 3]; }
+
+/* LD1-LD4 (multiple structures): `rpt` groups of `selem` registers, elements of 1 << size bytes
+   interleaved across each group's registers, in memory order. Register k of the result is the
+   k-th from Vt; 64-bit loads (q false) clear the upper halves. */
+static inline SemVec4 sem_load_multiple(uint64_t address, bool q, unsigned size, unsigned rpt, unsigned selem) {
+    const unsigned ebytes = 1u << size;
+    const unsigned elements = (q ? 16u : 8u) / ebytes;
+    SemVec4 regs;
+    for (unsigned k = 0; k < 4; ++k) {
+        regs.v[k] = sem_vzero();
+    }
+    uint64_t offset = 0;
+    for (unsigned r = 0; r < rpt; ++r) {
+        for (unsigned e = 0; e < elements; ++e) {
+            for (unsigned s = 0; s < selem; ++s) {
+                sem_copy_in(&regs.v[(r + s) & 3].b[(size_t)e * ebytes], address + offset, ebytes);
+                offset += ebytes;
+            }
+        }
+    }
+    return regs;
+}
+
+/* ST1-ST4 (multiple structures): as sem_load_multiple, from `regs`. */
+static inline void sem_store_multiple(uint64_t address, bool q, unsigned size, unsigned rpt, unsigned selem,
+                                      SemVec4 regs) {
+    const unsigned ebytes = 1u << size;
+    const unsigned elements = (q ? 16u : 8u) / ebytes;
+    uint64_t offset = 0;
+    for (unsigned r = 0; r < rpt; ++r) {
+        for (unsigned e = 0; e < elements; ++e) {
+            for (unsigned s = 0; s < selem; ++s) {
+                sem_copy_out(address + offset, &regs.v[(r + s) & 3].b[(size_t)e * ebytes], ebytes);
+                offset += ebytes;
+            }
+        }
+    }
+}
+
+/* LD1-LD4 (single structure): element `index` (1 << scale bytes) of the first `selem` registers
+   of `regs` from memory; every other element stays as it was. */
+static inline SemVec4 sem_load_single(uint64_t address, unsigned scale, unsigned selem, unsigned index, SemVec4 regs) {
+    const unsigned ebytes = 1u << scale;
+    for (unsigned s = 0; s < selem; ++s) {
+        sem_copy_in(&regs.v[s & 3].b[(size_t)index * ebytes], address + (uint64_t)s * ebytes, ebytes);
+    }
+    return regs;
+}
+
+/* ST1-ST4 (single structure): element `index` of the first `selem` registers of `regs`. */
+static inline void sem_store_single(uint64_t address, unsigned scale, unsigned selem, unsigned index, SemVec4 regs) {
+    const unsigned ebytes = 1u << scale;
+    for (unsigned s = 0; s < selem; ++s) {
+        sem_copy_out(address + (uint64_t)s * ebytes, &regs.v[s & 3].b[(size_t)index * ebytes], ebytes);
+    }
+}
+
+/* LD1R-LD4R: one element (1 << scale bytes) per register, copied to all of its elements (the low
+   64 bits only when q is false; the rest is cleared). */
+static inline SemVec4 sem_load_replicate(uint64_t address, bool q, unsigned scale, unsigned selem) {
+    const unsigned ebytes = 1u << scale;
+    const unsigned bytes = q ? 16u : 8u;
+    SemVec4 regs;
+    for (unsigned s = 0; s < 4; ++s) {
+        regs.v[s] = sem_vzero();
+        if (s < selem) {
+            uint8_t element[8] = {0};
+            sem_copy_in(element, address + (uint64_t)s * ebytes, ebytes);
+            for (unsigned i = 0; i < bytes; ++i) {
+                regs.v[s].b[i] = element[i % ebytes];
+            }
+        }
+    }
+    return regs;
 }
 
 /* Writes Vd: all 128 bits, or with q false the low 64 and zeros above. */

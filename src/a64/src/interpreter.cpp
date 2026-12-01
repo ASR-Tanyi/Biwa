@@ -4,6 +4,7 @@
 #include "biwa/a64/interpreter.h"
 
 #include <cfenv>
+#include <chrono>
 #include <optional>
 
 #include "biwa/a64/a64_sem.h"
@@ -20,232 +21,6 @@ struct Fields {
     std::uint32_t word;
     [[nodiscard]] std::uint32_t operator()(char letter) const { return Field(form, word, letter); }
 };
-
-// ---- Loads and stores ----
-
-// The structure loads and stores; the other forms are lowered (biwa/a64/lowering.h).
-
-// The post-index writeback of the structure forms: Xm, or the bytes transferred when Rm is 31.
-void StructureWriteback(BiwaCpu& cpu, std::uint32_t word, std::uint64_t base, std::uint64_t bytes) {
-    if (((word >> 23) & 1) == 0) {
-        return;
-    }
-    const std::uint32_t m = (word >> 16) & 31;
-    sem_set_xsp(&cpu, word >> 5 & 31, base + (m == 31 ? bytes : sem_x(&cpu, m)));
-}
-
-// LD1-LD4 / ST1-ST4 (multiple structures).
-StepResult LoadStoreMultiple(BiwaCpu& cpu, std::uint32_t word) {
-    const bool q = ((word >> 30) & 1) != 0;
-    const bool load = ((word >> 22) & 1) != 0;
-    const std::uint32_t size = (word >> 10) & 3;
-    unsigned rpt = 1;
-    unsigned selem = 1;
-    switch ((word >> 12) & 15) {
-        case 0:  // LD4 / ST4
-            selem = 4;
-            break;
-        case 2:  // LD1 / ST1, four registers
-            rpt = 4;
-            break;
-        case 4:  // LD3 / ST3
-            selem = 3;
-            break;
-        case 6:  // LD1 / ST1, three registers
-            rpt = 3;
-            break;
-        case 7:  // LD1 / ST1, one register
-            break;
-        case 8:  // LD2 / ST2
-            selem = 2;
-            break;
-        case 10:  // LD1 / ST1, two registers
-            rpt = 2;
-            break;
-        default:
-            return StepResult::kUndefined;
-    }
-    if (size == 3 && !q && selem != 1) {
-        return StepResult::kUndefined;  // 1D arrangements only for LD1 / ST1
-    }
-    const std::uint64_t base = sem_xsp(&cpu, (word >> 5) & 31);
-    const std::uint64_t bytes = sem_ldst_multiple(&cpu, load, q, size, rpt, selem, word & 31, base);
-    StructureWriteback(cpu, word, base, bytes);
-    return StepResult::kOk;
-}
-
-// LD1-LD4 / ST1-ST4 (single structure) and LD1R-LD4R.
-StepResult LoadStoreSingle(BiwaCpu& cpu, std::uint32_t word) {
-    const std::uint32_t q = (word >> 30) & 1;
-    const bool load = ((word >> 22) & 1) != 0;
-    const std::uint32_t r = (word >> 21) & 1;
-    const std::uint32_t opcode = (word >> 13) & 7;
-    const std::uint32_t s = (word >> 12) & 1;
-    const std::uint32_t size = (word >> 10) & 3;
-    const unsigned selem = (((opcode & 1) << 1) | r) + 1;
-    std::uint32_t scale = opcode >> 1;
-    std::uint32_t index = 0;
-    const std::uint64_t base = sem_xsp(&cpu, (word >> 5) & 31);
-    switch (scale) {
-        case 3: {
-            if (!load || s != 0) {
-                return StepResult::kUndefined;
-            }
-            const std::uint64_t bytes = sem_ld_replicate(&cpu, q != 0, size, selem, word & 31, base);
-            StructureWriteback(cpu, word, base, bytes);
-            return StepResult::kOk;
-        }
-        case 0:
-            index = (q << 3) | (s << 2) | size;
-            break;
-        case 1:
-            if ((size & 1) != 0) {
-                return StepResult::kUndefined;
-            }
-            index = (q << 2) | (s << 1) | (size >> 1);
-            break;
-        default:
-            if ((size & 2) != 0 || (size == 1 && s != 0)) {
-                return StepResult::kUndefined;
-            }
-            if (size == 0) {
-                index = (q << 1) | s;
-            } else {
-                index = q;
-                scale = 3;
-            }
-            break;
-    }
-    const std::uint64_t bytes = sem_ldst_single(&cpu, load, scale, selem, index, word & 31, base);
-    StructureWriteback(cpu, word, base, bytes);
-    return StepResult::kOk;
-}
-
-StepResult LoadStore(BiwaCpu& cpu, Op op, std::uint32_t word) {
-    switch (op) {
-        case Op::STx_mult_1:
-        case Op::STx_mult_2:
-        case Op::LDx_mult_1:
-        case Op::LDx_mult_2:
-            return LoadStoreMultiple(cpu, word);
-        case Op::ST1_sngl_1:
-        case Op::ST1_sngl_2:
-        case Op::ST2_sngl_1:
-        case Op::ST2_sngl_2:
-        case Op::ST3_sngl_1:
-        case Op::ST3_sngl_2:
-        case Op::ST4_sngl_1:
-        case Op::ST4_sngl_2:
-        case Op::LD1_sngl_1:
-        case Op::LD1_sngl_2:
-        case Op::LD2_sngl_1:
-        case Op::LD2_sngl_2:
-        case Op::LD3_sngl_1:
-        case Op::LD3_sngl_2:
-        case Op::LD4_sngl_1:
-        case Op::LD4_sngl_2:
-        case Op::LD1R_1:
-        case Op::LD1R_2:
-        case Op::LD2R_1:
-        case Op::LD2R_2:
-        case Op::LD3R_1:
-        case Op::LD3R_2:
-        case Op::LD4R_1:
-        case Op::LD4R_2:
-            return LoadStoreSingle(cpu, word);
-        default:
-            return StepResult::kNotImplemented;
-    }
-}
-
-// ---- Branches and system ----
-
-// The system register an MRS or MSR names: op0 (2 or 3), op1, CRn, CRm, op2 packed as in the
-// instruction (bits 19..5).
-constexpr std::uint32_t SystemRegister(std::uint32_t op0, std::uint32_t op1, std::uint32_t crn, std::uint32_t crm,
-                                       std::uint32_t op2) {
-    return ((op0 & 1) << 14) | (op1 << 11) | (crn << 7) | (crm << 3) | op2;
-}
-
-constexpr std::uint32_t kCtrEl0 = SystemRegister(3, 3, 0, 0, 1);
-constexpr std::uint32_t kDczidEl0 = SystemRegister(3, 3, 0, 0, 7);
-constexpr std::uint32_t kNzcv = SystemRegister(3, 3, 4, 2, 0);
-constexpr std::uint32_t kFpcr = SystemRegister(3, 3, 4, 4, 0);
-constexpr std::uint32_t kFpsr = SystemRegister(3, 3, 4, 4, 1);
-constexpr std::uint32_t kPmuserenrEl0 = SystemRegister(3, 3, 9, 14, 0);
-constexpr std::uint32_t kTpidrEl0 = SystemRegister(3, 3, 13, 0, 2);
-constexpr std::uint32_t kTpidrroEl0 = SystemRegister(3, 3, 13, 0, 3);
-constexpr std::uint32_t kCntfrqEl0 = SystemRegister(3, 3, 14, 0, 0);
-constexpr std::uint32_t kCntpctEl0 = SystemRegister(3, 3, 14, 0, 1);
-constexpr std::uint32_t kCntvctEl0 = SystemRegister(3, 3, 14, 0, 2);
-
-// MRS and MSR (register) on the registers EL0 may use; anything else is undefined at EL0.
-StepResult SystemRegisterAccess(BiwaCpu& cpu, std::uint32_t word, bool read) {
-    const std::uint32_t reg = (word >> 5) & 0x7FFF;
-    const std::uint32_t t = word & 31;
-    if (read) {
-        std::uint64_t value = 0;
-        switch (reg) {
-            case kCtrEl0:
-                value = SEM_CTR_EL0;
-                break;
-            case kDczidEl0:
-                value = SEM_DCZID_EL0;
-                break;
-            case kNzcv:
-                value = cpu.nzcv;
-                break;
-            case kFpcr:
-                value = cpu.fpcr;
-                break;
-            case kFpsr:
-                sem_fp_fold(&cpu);
-                value = cpu.fpsr;
-                break;
-            case kPmuserenrEl0:
-                value = 0;  // no performance monitor access from EL0
-                break;
-            case kTpidrEl0:
-                value = cpu.tpidr_el0;
-                break;
-            case kTpidrroEl0:
-                value = cpu.tpidrro_el0;
-                break;
-            case kCntfrqEl0:
-                value = SEM_CNTFRQ_EL0;
-                break;
-            case kCntpctEl0:
-            case kCntvctEl0:
-                return StepResult::kNotImplemented;  // the counter comes from the runtime
-            default:
-                return StepResult::kUndefined;
-        }
-        sem_set_x(&cpu, t, value);
-        return StepResult::kOk;
-    }
-    const std::uint64_t value = sem_x(&cpu, t);
-    switch (reg) {
-        case kNzcv:
-            cpu.nzcv = static_cast<std::uint32_t>(value) & 0xF0000000;
-            break;
-        case kFpcr:
-            cpu.fpcr = static_cast<std::uint32_t>(value) & SEM_FPCR_MASK;
-            sem_host_set_rounding(cpu.fpcr);
-            break;
-        case kFpsr:
-            cpu.fpsr = static_cast<std::uint32_t>(value) & SEM_FPSR_MASK;
-            sem_host_clear_flags();
-            break;
-        case kTpidrEl0:
-            cpu.tpidr_el0 = value;
-            break;
-        default:
-            return StepResult::kUndefined;
-    }
-    return StepResult::kOk;
-}
-
-// ---- Exclusives, load-acquire and store-release ----
 
 // ---- Floating point ----
 
@@ -1727,56 +1502,6 @@ StepResult Simd(BiwaCpu& cpu, Op op, std::uint32_t word) {
 
 StepResult System(BiwaCpu& cpu, Op op, std::uint32_t word) {
     switch (op) {
-        case Op::SVC:
-            sem_clrex(&cpu);  // the kernel's return clears the exclusive monitor
-            cpu.pc += 4;
-            return StepResult::kSupervisorCall;
-        case Op::BRK:
-            return StepResult::kBreakpoint;
-        case Op::HINT:  // every hint Biwa does not name is a NOP on ARMv8.0 (PAC, BTI, ESB, ...)
-        case Op::NOP:
-        case Op::YIELD:
-        case Op::WFE:
-        case Op::WFI:
-        case Op::SEV:
-        case Op::SEVL:
-            return StepResult::kOk;
-        case Op::DSB:
-        case Op::DMB:
-            sem_barrier((word >> 8) & 15);
-            return StepResult::kOk;
-        case Op::ISB:
-            return StepResult::kOk;
-        case Op::CLREX:
-            sem_clrex(&cpu);
-            return StepResult::kOk;
-        case Op::LDLAR:  // ARMv8.1 (limited ordering regions)
-        case Op::STLLR:
-            return StepResult::kUndefined;
-        case Op::MRS:
-            return SystemRegisterAccess(cpu, word, true);
-        case Op::MSR_reg:
-            return SystemRegisterAccess(cpu, word, false);
-        case Op::DC_ZVA:
-            sem_dc_zva(sem_x(&cpu, word & 31));
-            return StepResult::kOk;
-        case Op::DC_CVAC:  // cache maintenance by address: nothing to do on the host
-        case Op::DC_CVAU:
-        case Op::DC_CIVAC:
-        case Op::IC_IVAU:
-            return StepResult::kOk;
-        case Op::DC_IVAC:  // EL1 only
-        case Op::DC_ISW:
-        case Op::DC_CSW:
-        case Op::DC_CISW:
-        case Op::IC_IALLU:
-        case Op::IC_IALLUIS:
-        case Op::DC_CVAP:  // ARMv8.2
-        case Op::CFINV:    // ARMv8.4 and later
-        case Op::RMIF:
-        case Op::XAFlag:
-        case Op::AXFlag:
-            return StepResult::kUndefined;
         case Op::FMOV_float:
         case Op::FABS_float:
         case Op::FNEG_float:
@@ -1826,10 +1551,8 @@ StepResult System(BiwaCpu& cpu, Op op, std::uint32_t word) {
         case Op::FCVTZS_float_int:
         case Op::FCVTZU_float_int:
             return FloatingPoint(cpu, op, word);
-        default: {
-            const StepResult result = LoadStore(cpu, op, word);
-            return result == StepResult::kNotImplemented ? Simd(cpu, op, word) : result;
-        }
+        default:
+            return Simd(cpu, op, word);
     }
 }
 
@@ -1837,8 +1560,12 @@ StepResult Execute(BiwaCpu& cpu, Op op, std::uint32_t word, bool& branched) {
     CpuBackend backend{&cpu};
     switch (Lower(backend, op, word, cpu.pc)) {
         case Lowered::kDone:
-            if (backend.trapped) {
-                return StepResult::kAlignmentFault;  // the only trap so far
+            if (backend.trapped) {  // pc stays at the instruction
+                return backend.trap == Trap::kBreakpoint ? StepResult::kBreakpoint : StepResult::kAlignmentFault;
+            }
+            if (backend.supervisor) {
+                cpu.pc += 4;  // the kernel returns to the next instruction
+                return StepResult::kSupervisorCall;
             }
             branched = backend.branched;
             return StepResult::kOk;
@@ -1863,6 +1590,13 @@ class HostFpEnvironment {
 };
 
 }  // namespace
+
+std::uint64_t HostCounter() {
+    // 19.2 MHz is 12 ticks every 625 ns.
+    const auto ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch());
+    return static_cast<std::uint64_t>(static_cast<unsigned __int128>(ns.count()) * 12 / 625);
+}
 
 StepResult Step(BiwaCpu& cpu, std::uint32_t word) {
     const std::optional<Op> op = Decode(word);

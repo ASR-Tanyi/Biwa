@@ -44,6 +44,9 @@
 //     void CallDirect(std::uint64_t target, std::uint64_t next);  // BL (after X30 is written)
 //     void CallIndirect(Value target, std::uint64_t next);        // BLR (likewise)
 //     void Return(Value target);                          // RET
+//     void SupervisorCall(unsigned imm);  // SVC: the kernel runs, then the next instruction
+//     void Raise(Trap trap);              // BRK
+//     Value ReadSystem(SystemRegister r); void WriteSystem(SystemRegister r, Value value);
 //     void Commit();                // the end of the instruction
 // A call's arguments are values, decode-time constants (register-independent: immediates, field
 // values), or kState, the CPU state for cores that keep state beside the registers (the
@@ -66,10 +69,27 @@ struct Semantic {
 struct State {};
 inline constexpr State kState{};
 
-// A guest exception an instruction raises from its operands.
+// A guest exception an instruction raises.
 enum class Trap : std::uint8_t {
-    kAlignment,  // an exclusive or ordered access that is not naturally aligned
+    kAlignment,   // an exclusive or ordered access that is not naturally aligned
+    kBreakpoint,  // BRK
 };
+
+// The system registers EL0 code reads and writes with their own backend operations: the FP control
+// registers need the host's FP state kept in step (MSR FPCR is a barrier for FP code around it,
+// MRS FPSR folds the flags the host raised, MSR FPSR clears them), the counter comes from the
+// runtime, and the thread pointers live beside the registers.
+enum class SystemRegister : std::uint8_t {
+    kFpcr,
+    kFpsr,
+    kTpidr,    // TPIDR_EL0 (read and write)
+    kTpidrro,  // TPIDRRO_EL0 (read only at EL0)
+    kCounter,  // CNTPCT_EL0 and CNTVCT_EL0 (no virtual offset under Horizon)
+};
+
+// The host's steady clock in ticks of the console's 19.2 MHz system counter, for the interpreter
+// until the runtime supplies its own.
+std::uint64_t HostCounter();
 
 enum class Lowered : std::uint8_t {
     kDone,       // the backend got the instruction's operations
@@ -82,13 +102,16 @@ struct CpuBackend {
     struct Value {
         std::uint64_t bits;
     };
-    struct Vector {
-        SemVec bits;
+    template <class T>
+    struct Typed {
+        T bits;
     };
+    using Vector = Typed<SemVec>;
 
     BiwaCpu* cpu;
-    bool branched = false;  // a branch set pc
-    bool trapped = false;   // TrapIf raised `trap`; nothing after it happened
+    bool branched = false;    // a branch set pc
+    bool trapped = false;     // `trap` was raised; nothing after it happened
+    bool supervisor = false;  // an SVC ended the instruction
     Trap trap = Trap::kAlignment;
 
     static Value Const(std::uint64_t value) { return Value{value}; }
@@ -99,10 +122,10 @@ struct CpuBackend {
 
     template <class R, class... Params, class... Args>
     auto Call(Semantic<R (*)(Params...)> semantic, Args... args) {
-        if constexpr (std::is_same_v<R, SemVec>) {
-            return Vector{semantic.fn(static_cast<Params>(Unwrap(args))...)};
-        } else {
+        if constexpr (std::is_integral_v<R>) {
             return Value{static_cast<std::uint64_t>(semantic.fn(static_cast<Params>(Unwrap(args))...))};
+        } else {
+            return Typed<R>{semantic.fn(static_cast<Params>(Unwrap(args))...)};
         }
     }
 
@@ -123,9 +146,46 @@ struct CpuBackend {
     }
 
     void TrapIf(Value condition, Trap raised) {
-        if (!trapped && condition.bits != 0) {
+        if (condition.bits != 0) {
+            Raise(raised);
+        }
+    }
+    void Raise(Trap raised) {
+        if (!trapped) {
             trapped = true;
             trap = raised;
+        }
+    }
+    void SupervisorCall(unsigned /*imm*/) { supervisor = true; }
+
+    [[nodiscard]] Value ReadSystem(SystemRegister r) const {
+        switch (r) {
+            case SystemRegister::kFpcr:
+                return Value{cpu->fpcr};
+            case SystemRegister::kFpsr:
+                return Value{sem_get_fpsr(cpu)};
+            case SystemRegister::kTpidr:
+                return Value{cpu->tpidr_el0};
+            case SystemRegister::kTpidrro:
+                return Value{cpu->tpidrro_el0};
+            default:
+                return Value{HostCounter()};
+        }
+    }
+    void WriteSystem(SystemRegister r, Value value) const {
+        if (trapped) {
+            return;
+        }
+        switch (r) {
+            case SystemRegister::kFpcr:
+                sem_set_fpcr(cpu, value.bits);
+                break;
+            case SystemRegister::kFpsr:
+                sem_set_fpsr(cpu, value.bits);
+                break;
+            default:  // TPIDR_EL0, the only other one EL0 writes
+                cpu->tpidr_el0 = value.bits;
+                break;
         }
     }
 
@@ -167,7 +227,10 @@ struct CpuBackend {
 
    private:
     static std::uint64_t Unwrap(Value value) { return value.bits; }
-    static SemVec Unwrap(const Vector& value) { return value.bits; }
+    template <class T>
+    static T Unwrap(const Typed<T>& value) {
+        return value.bits;
+    }
     [[nodiscard]] BiwaCpu* Unwrap(State /*state*/) const { return cpu; }
     template <class T>
     static T Unwrap(T constant) {
@@ -183,11 +246,21 @@ struct CpuBackend {
 // first. Branches and traps are written as macros (BIWA_JUMP, BIWA_CALL, BIWA_RETURN,
 // BIWA_ALIGNMENT_FAULT, ...) that the emitter, or a test, defines.
 struct CallWriter {
+    // Registers: Xn is n, then SP, NZCV, V0..V31, FPCR, FPSR, TPIDR_EL0; kNone for no register.
+    static constexpr unsigned kSp = 31;
+    static constexpr unsigned kFlags = 32;
+    static constexpr unsigned kV0 = 33;
+    static constexpr unsigned kFpcr = 65;
+    static constexpr unsigned kFpsr = 66;
+    static constexpr unsigned kTpidr = 67;
+    static constexpr unsigned kRegisters = 68;
+    static constexpr unsigned kNone = kRegisters;
+
     struct Value {
         std::string text;
-        std::string_view type;    // its C type
-        std::bitset<65> reads{};  // the registers it reads (see Register)
-        bool access = false;      // it holds what an access gave
+        std::string_view type;            // its C type
+        std::bitset<kRegisters> reads{};  // the registers it reads (see kSp ...)
+        bool access = false;              // it holds what an access gave
     };
     using Vector = Value;
 
@@ -216,10 +289,7 @@ struct CallWriter {
 
     template <class R, class... Params, class... Args>
     Value Access(Semantic<R (*)(Params...)> semantic, const Args&... args) {
-        const Value call = Call(semantic, args...);
-        Value temporary{std::format("t{}", temporaries_++), call.type, {}, true};
-        text += std::format("const {} {} = {};\n", call.type, temporary.text, call.text);
-        return temporary;
+        return Statement(Call(semantic, args...));
     }
 
     template <class... Params, class... Args>
@@ -268,11 +338,43 @@ struct CallWriter {
         Branch("BIWA_CALL_INDIRECT(", std::format(", {});", Hex(next)), std::move(target));
     }
     void Return(Value target) { Branch("BIWA_RETURN(", ");", std::move(target)); }
+    void SupervisorCall(unsigned imm) { Branch("BIWA_SVC(", ");", Value{Literal(imm), "uint64_t"}); }
+    void Raise(Trap trap) { text += trap == Trap::kBreakpoint ? "BIWA_BREAKPOINT();\n" : "BIWA_ALIGNMENT_FAULT();\n"; }
+
+    // FPSR and the counter are read once, in order (MRS FPSR folds the host's flags first); FPCR
+    // and FPSR are written through the emitter's own operations.
+    Value ReadSystem(SystemRegister r) {
+        switch (r) {
+            case SystemRegister::kFpcr:
+                return Read("c->fpcr", "uint64_t", kFpcr);
+            case SystemRegister::kFpsr:
+                return Statement(Read("BIWA_READ_FPSR()", "uint64_t", kFpsr));
+            case SystemRegister::kTpidr:
+                return Read("c->tpidr_el0", "uint64_t", kTpidr);
+            case SystemRegister::kTpidrro:
+                return Value{"c->tpidrro_el0", "uint64_t"};
+            default:
+                return Statement(Value{"BIWA_READ_CNTPCT()", "uint64_t"});
+        }
+    }
+    void WriteSystem(SystemRegister r, Value value) {
+        switch (r) {
+            case SystemRegister::kFpcr:
+                Write("BIWA_WRITE_FPCR(", ");", kFpcr, std::move(value));
+                break;
+            case SystemRegister::kFpsr:
+                Write("BIWA_WRITE_FPSR(", ");", kFpsr, std::move(value));
+                break;
+            default:
+                Write("c->tpidr_el0 = ", ";", kTpidr, std::move(value));
+                break;
+        }
+    }
 
     void Commit() {
         // Temporaries first when a value reads a register an earlier write changes.
         bool overlap = false;
-        std::bitset<65> written;
+        std::bitset<kRegisters> written;
         for (const Pending& write : pending_) {
             overlap = overlap || (write.value.reads & written).any();
             if (write.reg != kNone) {
@@ -312,12 +414,6 @@ struct CallWriter {
     static std::string Hex(std::uint64_t value) { return std::format("{:#x}ull", value); }
 
    private:
-    // Register: Xn is n, then SP, NZCV and V0..V31; kNone for no register.
-    static constexpr unsigned kSp = 31;
-    static constexpr unsigned kFlags = 32;
-    static constexpr unsigned kV0 = 33;
-    static constexpr unsigned kNone = 65;
-
     struct Pending {
         std::string before;  // the C around the value
         std::string after;
@@ -326,7 +422,7 @@ struct CallWriter {
     };
 
     std::vector<Pending> pending_;
-    std::bitset<65> written_;
+    std::bitset<kRegisters> written_;
     unsigned temporaries_ = 0;  // unique in the whole text
 
     Value Read(std::string expression, std::string_view type, unsigned reg) {
@@ -345,6 +441,12 @@ struct CallWriter {
     }
     void Branch(std::string before, std::string after, Value value) {
         Write(std::move(before), std::move(after), kNone, std::move(value));
+    }
+    // A value computed once, here, into a temporary.
+    Value Statement(const Value& value) {
+        Value temporary{std::format("t{}", temporaries_++), value.type, {}, true};
+        text += std::format("const {} {} = {};\n", value.type, temporary.text, value.text);
+        return temporary;
     }
 
     static std::string Argument(const Value& value, Value& call) {
@@ -366,6 +468,8 @@ struct CallWriter {
             return "uint32_t";
         } else if constexpr (std::is_same_v<T, SemVec>) {
             return "SemVec";
+        } else if constexpr (std::is_same_v<T, SemVec4>) {
+            return "SemVec4";
         } else {
             static_assert(std::is_same_v<T, std::uint64_t>);
             return "uint64_t";
@@ -1087,9 +1191,314 @@ Lowered VectorPair(B& b, Op op, std::uint32_t word) {
     return Lowered::kDone;
 }
 
+// ---- System ----
+
+// The system register an MRS or MSR names: op0 (2 or 3), op1, CRn, CRm, op2, packed as in bits
+// 19..5 of the instruction.
+constexpr std::uint32_t SystemRegisterId(std::uint32_t op0, std::uint32_t op1, std::uint32_t crn, std::uint32_t crm,
+                                         std::uint32_t op2) {
+    return ((op0 & 1) << 14) | (op1 << 11) | (crn << 7) | (crm << 3) | op2;
+}
+
+// MRS and MSR (register) of the registers EL0 may use; anything else is undefined at EL0.
+template <class B>
+Lowered SystemRegisterAccess(B& b, std::uint32_t word, bool read) {
+    const std::uint32_t reg = (word >> 5) & 0x7FFF;
+    const unsigned t = word & 31;
+    if (read) {
+        switch (reg) {
+            case SystemRegisterId(3, 3, 0, 0, 1):  // CTR_EL0
+                b.WriteX(t, b.Const(SEM_CTR_EL0));
+                break;
+            case SystemRegisterId(3, 3, 0, 0, 7):  // DCZID_EL0
+                b.WriteX(t, b.Const(SEM_DCZID_EL0));
+                break;
+            case SystemRegisterId(3, 3, 4, 2, 0):  // NZCV
+                b.WriteX(t, b.ReadFlags());
+                break;
+            case SystemRegisterId(3, 3, 4, 4, 0):  // FPCR
+                b.WriteX(t, b.ReadSystem(SystemRegister::kFpcr));
+                break;
+            case SystemRegisterId(3, 3, 4, 4, 1):  // FPSR
+                b.WriteX(t, b.ReadSystem(SystemRegister::kFpsr));
+                break;
+            case SystemRegisterId(3, 3, 9, 14, 0):  // PMUSERENR_EL0: no performance monitors at EL0
+                b.WriteX(t, b.Const(0));
+                break;
+            case SystemRegisterId(3, 3, 13, 0, 2):  // TPIDR_EL0
+                b.WriteX(t, b.ReadSystem(SystemRegister::kTpidr));
+                break;
+            case SystemRegisterId(3, 3, 13, 0, 3):  // TPIDRRO_EL0
+                b.WriteX(t, b.ReadSystem(SystemRegister::kTpidrro));
+                break;
+            case SystemRegisterId(3, 3, 14, 0, 0):  // CNTFRQ_EL0
+                b.WriteX(t, b.Const(SEM_CNTFRQ_EL0));
+                break;
+            case SystemRegisterId(3, 3, 14, 0, 1):  // CNTPCT_EL0
+            case SystemRegisterId(3, 3, 14, 0, 2):  // CNTVCT_EL0
+                b.WriteX(t, b.ReadSystem(SystemRegister::kCounter));
+                break;
+            default:
+                return Lowered::kUndefined;
+        }
+        return Lowered::kDone;
+    }
+    switch (reg) {
+        case SystemRegisterId(3, 3, 4, 2, 0):  // NZCV
+            b.WriteFlags(b.Call(BIWA_SEM(sem_nzcv_bits), b.ReadX(t)));
+            break;
+        case SystemRegisterId(3, 3, 4, 4, 0):  // FPCR
+            b.WriteSystem(SystemRegister::kFpcr, b.ReadX(t));
+            break;
+        case SystemRegisterId(3, 3, 4, 4, 1):  // FPSR
+            b.WriteSystem(SystemRegister::kFpsr, b.ReadX(t));
+            break;
+        case SystemRegisterId(3, 3, 13, 0, 2):  // TPIDR_EL0
+            b.WriteSystem(SystemRegister::kTpidr, b.ReadX(t));
+            break;
+        default:
+            return Lowered::kUndefined;
+    }
+    return Lowered::kDone;
+}
+
+// SVC, BRK, hints, barriers, CLREX, MRS / MSR, DC ZVA and the cache maintenance EL0 may do.
+template <class B>
+Lowered System(B& b, Op op, std::uint32_t word) {
+    switch (op) {
+        case Op::SVC:
+            b.Do(BIWA_SEM(sem_clrex), kState);  // the kernel's return clears the exclusive monitor
+            b.SupervisorCall((word >> 5) & 0xFFFF);
+            return Lowered::kDone;
+        case Op::BRK:
+            b.Raise(Trap::kBreakpoint);
+            return Lowered::kDone;
+        case Op::DSB:
+        case Op::DMB:
+            b.Do(BIWA_SEM(sem_barrier), (word >> 8) & 15u);
+            return Lowered::kDone;
+        case Op::CLREX:
+            b.Do(BIWA_SEM(sem_clrex), kState);
+            return Lowered::kDone;
+        case Op::MRS:
+            return SystemRegisterAccess(b, word, true);
+        case Op::MSR_reg:
+            return SystemRegisterAccess(b, word, false);
+        case Op::DC_ZVA:
+            b.Do(BIWA_SEM(sem_dc_zva), b.ReadX(word & 31));
+            return Lowered::kDone;
+        case Op::HINT:  // every hint Biwa does not name is a NOP on ARMv8.0 (PAC, BTI, ESB, ...)
+        case Op::NOP:
+        case Op::YIELD:
+        case Op::WFE:
+        case Op::WFI:
+        case Op::SEV:
+        case Op::SEVL:
+        case Op::ISB:
+        case Op::DC_CVAC:  // cache maintenance by address: nothing to do on the host
+        case Op::DC_CVAU:
+        case Op::DC_CIVAC:
+        case Op::IC_IVAU:
+            return Lowered::kDone;
+        case Op::LDLAR:  // ARMv8.1 (limited ordering regions)
+        case Op::STLLR:
+        case Op::DC_IVAC:  // EL1 only
+        case Op::DC_ISW:
+        case Op::DC_CSW:
+        case Op::DC_CISW:
+        case Op::IC_IALLU:
+        case Op::IC_IALLUIS:
+        case Op::DC_CVAP:  // ARMv8.2
+        case Op::CFINV:    // ARMv8.4 and later
+        case Op::RMIF:
+        case Op::XAFlag:
+        case Op::AXFlag:
+            return Lowered::kUndefined;
+        default:
+            return Lowered::kOther;
+    }
+}
+
+// ---- Structure loads and stores ----
+
+// Vt and the registers after it, `count` in all, wrapping from V31 to V0, as one value (the
+// slots past `count` zero).
+template <class B>
+auto ReadStructure(B& b, unsigned t, unsigned count) {
+    const auto reg = [&](unsigned i) { return i < count ? b.ReadV((t + i) % 32) : b.Call(BIWA_SEM(sem_vzero)); };
+    const auto v0 = reg(0);
+    const auto v1 = reg(1);
+    const auto v2 = reg(2);
+    const auto v3 = reg(3);
+    return b.Call(BIWA_SEM(sem_vec4), v0, v1, v2, v3);
+}
+
+// Writes the first `count` registers of `regs` to Vt and the registers after it, wrapping.
+template <class B, class Regs>
+void WriteStructure(B& b, unsigned t, unsigned count, const Regs& regs) {
+    for (unsigned i = 0; i < count; ++i) {
+        b.WriteV((t + i) % 32, b.Call(BIWA_SEM(sem_vec4_get), regs, i));
+    }
+}
+
+// The post-index step of a structure form: Xm, read before anything is written (Rm may be Rn),
+// or the bytes transferred when Rm is 31.
+template <class B>
+typename B::Value StructureStep(B& b, std::uint32_t word, std::uint64_t bytes) {
+    const unsigned m = (word >> 16) & 31;
+    return m == 31 ? b.Const(bytes) : b.ReadX(m);
+}
+
+// LD1-LD4 / ST1-ST4 (multiple structures): the registers are overwritten whole (upper halves
+// cleared for 64-bit arrangements).
+template <class B>
+Lowered StructureMultiple(B& b, std::uint32_t word) {
+    const bool q = ((word >> 30) & 1) != 0;
+    const bool load = ((word >> 22) & 1) != 0;
+    const unsigned size = (word >> 10) & 3;
+    unsigned rpt = 1;
+    unsigned selem = 1;
+    switch ((word >> 12) & 15) {
+        case 0:  // LD4 / ST4
+            selem = 4;
+            break;
+        case 2:  // LD1 / ST1, four registers
+            rpt = 4;
+            break;
+        case 4:  // LD3 / ST3
+            selem = 3;
+            break;
+        case 6:  // LD1 / ST1, three registers
+            rpt = 3;
+            break;
+        case 7:  // LD1 / ST1, one register
+            break;
+        case 8:  // LD2 / ST2
+            selem = 2;
+            break;
+        case 10:  // LD1 / ST1, two registers
+            rpt = 2;
+            break;
+        default:
+            return Lowered::kUndefined;
+    }
+    if (size == 3 && !q && selem != 1) {
+        return Lowered::kUndefined;  // 1D arrangements only for LD1 / ST1
+    }
+    const unsigned t = word & 31;
+    const unsigned n = (word >> 5) & 31;
+    const unsigned count = rpt * selem;
+    const bool post = ((word >> 23) & 1) != 0;
+    const auto base = b.ReadXsp(n);
+    const auto step = post ? StructureStep(b, word, std::uint64_t{count} * (q ? 16 : 8)) : b.Const(0);
+    if (load) {
+        WriteStructure(b, t, count, b.Access(BIWA_SEM(sem_load_multiple), base, q, size, rpt, selem));
+    } else {
+        b.Do(BIWA_SEM(sem_store_multiple), base, q, size, rpt, selem, ReadStructure(b, t, count));
+    }
+    if (post) {
+        b.WriteXsp(n, b.Call(BIWA_SEM(sem_address), base, step));
+    }
+    return Lowered::kDone;
+}
+
+// LD1-LD4 / ST1-ST4 (single structure): one element of each register; a load reads the registers
+// first and keeps their other elements. LD1R-LD4R overwrite the registers whole.
+template <class B>
+Lowered StructureSingle(B& b, std::uint32_t word) {
+    const unsigned q = (word >> 30) & 1;
+    const bool load = ((word >> 22) & 1) != 0;
+    const unsigned r = (word >> 21) & 1;
+    const unsigned opcode = (word >> 13) & 7;
+    const unsigned s = (word >> 12) & 1;
+    const unsigned size = (word >> 10) & 3;
+    const unsigned selem = (((opcode & 1) << 1) | r) + 1;
+    unsigned scale = opcode >> 1;
+    unsigned index = 0;
+    bool replicate = false;
+    switch (scale) {
+        case 3:
+            if (!load || s != 0) {
+                return Lowered::kUndefined;
+            }
+            replicate = true;
+            scale = size;
+            break;
+        case 0:
+            index = (q << 3) | (s << 2) | size;
+            break;
+        case 1:
+            if ((size & 1) != 0) {
+                return Lowered::kUndefined;
+            }
+            index = (q << 2) | (s << 1) | (size >> 1);
+            break;
+        default:
+            if ((size & 2) != 0 || (size == 1 && s != 0)) {
+                return Lowered::kUndefined;
+            }
+            if (size == 0) {
+                index = (q << 1) | s;
+            } else {
+                index = q;
+                scale = 3;
+            }
+            break;
+    }
+    const unsigned t = word & 31;
+    const unsigned n = (word >> 5) & 31;
+    const bool post = ((word >> 23) & 1) != 0;
+    const auto base = b.ReadXsp(n);
+    const auto step = post ? StructureStep(b, word, std::uint64_t{selem} << scale) : b.Const(0);
+    if (replicate) {
+        WriteStructure(b, t, selem, b.Access(BIWA_SEM(sem_load_replicate), base, q != 0, scale, selem));
+    } else {
+        const auto regs = ReadStructure(b, t, selem);
+        if (load) {
+            WriteStructure(b, t, selem, b.Access(BIWA_SEM(sem_load_single), base, scale, selem, index, regs));
+        } else {
+            b.Do(BIWA_SEM(sem_store_single), base, scale, selem, index, regs);
+        }
+    }
+    if (post) {
+        b.WriteXsp(n, b.Call(BIWA_SEM(sem_address), base, step));
+    }
+    return Lowered::kDone;
+}
+
 template <class B>
 Lowered LowerForm(B& b, Op op, std::uint32_t word, std::uint64_t pc) {
     switch (op) {
+        case Op::STx_mult_1:
+        case Op::STx_mult_2:
+        case Op::LDx_mult_1:
+        case Op::LDx_mult_2:
+            return StructureMultiple(b, word);
+        case Op::ST1_sngl_1:
+        case Op::ST1_sngl_2:
+        case Op::ST2_sngl_1:
+        case Op::ST2_sngl_2:
+        case Op::ST3_sngl_1:
+        case Op::ST3_sngl_2:
+        case Op::ST4_sngl_1:
+        case Op::ST4_sngl_2:
+        case Op::LD1_sngl_1:
+        case Op::LD1_sngl_2:
+        case Op::LD2_sngl_1:
+        case Op::LD2_sngl_2:
+        case Op::LD3_sngl_1:
+        case Op::LD3_sngl_2:
+        case Op::LD4_sngl_1:
+        case Op::LD4_sngl_2:
+        case Op::LD1R_1:
+        case Op::LD1R_2:
+        case Op::LD2R_1:
+        case Op::LD2R_2:
+        case Op::LD3R_1:
+        case Op::LD3R_2:
+        case Op::LD4R_1:
+        case Op::LD4R_2:
+            return StructureSingle(b, word);
         case Op::B_uncond:
         case Op::BL:
         case Op::B_cond:
@@ -1246,7 +1655,7 @@ Lowered LowerForm(B& b, Op op, std::uint32_t word, std::uint64_t pc) {
         case Op::UMULH:
             return ThreeSource(b, op, word);
         default:
-            return Lowered::kOther;
+            return System(b, op, word);
     }
 }
 

@@ -194,10 +194,63 @@ TEST(A64LoweringTest, WritesVectorLoadsAndStoresAsC) {
               "const SemVec t0 = sem_load_vector(4216, 4);\nsem_set_v(c, 5, t0);\n");  // ldr q5, .+16
 }
 
+TEST(A64LoweringTest, WritesSystemInstructionsAsC) {
+    EXPECT_EQ(AsC(0xD4000421), "sem_clrex(c);\nBIWA_SVC(33);\n");  // svc #0x21: the monitor is cleared first
+    EXPECT_EQ(AsC(0xD4200020), "BIWA_BREAKPOINT();\n");            // brk #1
+    EXPECT_EQ(AsC(0xD5033BBF), "sem_barrier(11);\n");              // dmb ish
+    EXPECT_EQ(AsC(0xD5033F5F), "sem_clrex(c);\n");                 // clrex
+    EXPECT_EQ(AsC(0xD50B7426), "sem_dc_zva(c->x[6]);\n");          // dc zva, x6
+    // The FP control registers and the counter through the emitter's own operations.
+    EXPECT_EQ(AsC(0xD53B4420), "const uint64_t t0 = BIWA_READ_FPSR();\nc->x[0] = t0;\n");    // mrs x0, fpsr
+    EXPECT_EQ(AsC(0xD53B443F), "const uint64_t t0 = BIWA_READ_FPSR();\n(void)t0;\n");        // mrs xzr, fpsr
+    EXPECT_EQ(AsC(0xD51B4401), "BIWA_WRITE_FPCR(c->x[1]);\n");                               // msr fpcr, x1
+    EXPECT_EQ(AsC(0xD51B443F), "BIWA_WRITE_FPSR(0);\n");                                     // msr fpsr, xzr
+    EXPECT_EQ(AsC(0xD53BE041), "const uint64_t t0 = BIWA_READ_CNTPCT();\nc->x[1] = t0;\n");  // mrs x1, cntvct_el0
+    EXPECT_EQ(AsC(0xD53BD062), "c->x[2] = c->tpidrro_el0;\n");                               // mrs x2, tpidrro_el0
+    EXPECT_EQ(AsC(0xD51BD043), "c->tpidr_el0 = c->x[3];\n");                                 // msr tpidr_el0, x3
+    EXPECT_EQ(AsC(0xD51B4204), "c->nzcv = sem_nzcv_bits(c->x[4]);\n");                       // msr nzcv, x4
+    EXPECT_EQ(AsC(0xD53B4205), "c->x[5] = c->nzcv;\n");                                      // mrs x5, nzcv
+}
+
+TEST(A64LoweringTest, WritesStructureLoadsAndStoresAsC) {
+    // Multiple structures overwrite whole registers, wrapping from V31 to V0.
+    EXPECT_EQ(AsC(0x4CDF085E),
+              "const SemVec4 t0 = sem_load_multiple(c->x[2], true, 2, 1, 4);\n"
+              "sem_set_v(c, 30, sem_vec4_get(t0, 0));\n"
+              "sem_set_v(c, 31, sem_vec4_get(t0, 1));\n"
+              "sem_set_v(c, 0, sem_vec4_get(t0, 2));\n"
+              "sem_set_v(c, 1, sem_vec4_get(t0, 3));\n"
+              "c->x[2] = sem_address(c->x[2], 64);\n");  // ld4 {v30.4s-v1.4s}, [x2], #64
+    EXPECT_EQ(
+        AsC(0x0C858082),
+        "sem_store_multiple(c->x[4], false, 0, 1, 2, sem_vec4(sem_v(c, 2), sem_v(c, 3), sem_vzero(), sem_vzero()));\n"
+        "c->x[4] = sem_address(c->x[4], c->x[5]);\n");  // st2 {v2.8b, v3.8b}, [x4], x5
+    EXPECT_EQ(AsC(0x0C407020),
+              "const SemVec4 t0 = sem_load_multiple(c->x[1], false, 0, 1, 1);\n"
+              "sem_set_v(c, 0, sem_vec4_get(t0, 0));\n");  // ld1 {v0.8b}, [x1]: upper half cleared
+    // A single structure reads its registers and keeps their other elements; the post-index step
+    // reads the old x3 although it is also the base.
+    EXPECT_EQ(AsC(0x4DC38461),
+              "const SemVec4 t0 = sem_load_single(c->x[3], 3, 1, 1, sem_vec4(sem_v(c, 1), sem_vzero(), sem_vzero(), "
+              "sem_vzero()));\n"
+              "sem_set_v(c, 1, sem_vec4_get(t0, 0));\n"
+              "c->x[3] = sem_address(c->x[3], c->x[3]);\n");  // ld1 {v1.d}[1], [x3], x3
+    EXPECT_EQ(
+        AsC(0x4D008007),
+        "sem_store_single(c->x[0], 2, 1, 2, sem_vec4(sem_v(c, 7), sem_vzero(), sem_vzero(), sem_vzero()));\n");  // st1
+                                                                                                                 // {v7.s}[2],
+                                                                                                                 // [x0]
+    EXPECT_EQ(AsC(0x4D40E7E4),
+              "const SemVec4 t0 = sem_load_replicate(c->sp, true, 1, 3);\n"
+              "sem_set_v(c, 4, sem_vec4_get(t0, 0));\n"
+              "sem_set_v(c, 5, sem_vec4_get(t0, 1));\n"
+              "sem_set_v(c, 6, sem_vec4_get(t0, 2));\n");  // ld3r {v4.8h-v6.8h}, [sp]
+}
+
 TEST(A64LoweringTest, RejectsReservedFieldsAndLeavesOtherGroups) {
     biwa::a64::CallWriter writer;
     EXPECT_EQ(biwa::a64::Lower(writer, Op::ADD_imm, 0x91800000, 0), Lowered::kUndefined);  // shift 2
-    EXPECT_EQ(biwa::a64::Lower(writer, Op::LDx_mult_1, 0x4C407000, 0), Lowered::kOther);   // ld1 {v0.16b}, [x0]
+    EXPECT_EQ(biwa::a64::Lower(writer, Op::FADD_float, 0x1E222820, 0), Lowered::kOther);   // fadd s0, s1, s2
     writer.Commit();
     EXPECT_EQ(writer.text, "");
 }
@@ -234,7 +287,7 @@ TEST(A64LoweringTest, EveryFormReadsBeforeItWrites) {
         }
         lowered_forms += lowered ? 1 : 0;
     }
-    EXPECT_EQ(lowered_forms, 126u);
+    EXPECT_EQ(lowered_forms, 172u);
 }
 
 }  // namespace
