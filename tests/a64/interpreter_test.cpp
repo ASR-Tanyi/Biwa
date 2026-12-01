@@ -8,6 +8,7 @@
 #include <array>
 #include <bit>
 #include <cfenv>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <thread>
@@ -712,5 +713,29 @@ TEST(A64InterpreterRunTest, KeepsTheGuestFpEnvironmentApart) {
 }
 
 TEST(A64InterpreterTest, TheSemanticsCompileAsC) { EXPECT_EQ(biwa_test_sem_in_c(), 0); }
+
+// Guest accesses of every size at every alignment: unaligned ones are allowed, as for normal memory
+// on the console (and the linux-asan preset checks them with UBSan's alignment check).
+TEST(A64InterpreterTest, AccessesMemoryAtAnyAlignment) {
+    alignas(16) std::array<std::uint8_t, 64> memory{};
+    for (std::size_t i = 0; i < memory.size(); ++i) {
+        memory[i] = static_cast<std::uint8_t>(i * 7 + 1);
+    }
+    const auto at = [&](std::size_t offset) { return reinterpret_cast<std::uintptr_t>(memory.data() + offset); };
+    for (std::size_t offset = 0; offset < 16; ++offset) {
+        for (const unsigned bytes : {1u, 2u, 4u, 8u}) {
+            std::uint64_t expected = 0;
+            std::memcpy(&expected, memory.data() + offset, bytes);
+            EXPECT_EQ(sem_read(at(offset), bytes), expected) << offset << " " << bytes;
+            sem_write(at(offset + 32), bytes, expected);
+            EXPECT_EQ(std::memcmp(memory.data() + offset + 32, memory.data() + offset, bytes), 0);
+        }
+        std::array<std::uint8_t, 16> q{};
+        sem_copy_in(q.data(), at(offset), 16);  // LDR Q: one 16-byte access
+        EXPECT_EQ(std::memcmp(q.data(), memory.data() + offset, 16), 0) << offset;
+        sem_copy_out(at(offset + 32), q.data(), 16);
+        EXPECT_EQ(std::memcmp(memory.data() + offset + 32, q.data(), 16), 0) << offset;
+    }
+}
 
 }  // namespace

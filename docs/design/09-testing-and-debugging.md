@@ -36,6 +36,8 @@ Small AArch64 programs in `tests/guest/`, assembled and linked with the same LLV
 
 They are written from scratch for Biwa and contain no Nintendo code.
 
+Under `linux-tsan`, the guest's own synchronisation is invisible to ThreadSanitizer: lifted code reads and writes guest memory with plain volatile accesses, so a spin loop on a flag another thread sets, correct on the console, is reported as a data race. The guest programs that share memory between threads either run outside that preset or, when they get there, through a TSan-only build of the accessors with relaxed atomics (aligned accesses only; unaligned ones stay volatile).
+
 ### Runtime and services ([05](05-runtime-os.md))
 
 Unit tests for the HIPC / CMIF parser and builder, each service's commands with hand-built messages, the RomFS reader on built images, save data commits.

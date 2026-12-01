@@ -201,6 +201,7 @@ C++ exceptions, `longjmp`, and fibers resume at a guest address with a guest `SP
 1. Correct first: registers in the struct, flags always computed, every indirect branch through dispatch. From the start: `restrict` state, direct calls between modules, and the FP fast path (it bounds code size as much as it saves time).
 2. Registers in locals, flag liveness: measured on real games before and after.
 3. Guided by profiles on real hardware: hottest functions at `-O3`, hand-written semantic fast paths, possibly per-module LTO.
+4. Guest accesses are volatile (above). Each is still one `mov`, but the compiler can no longer merge, forward or remove them: a store to `[sp, #off]` and its reload stay two memory accesses. Profiles decide whether some may be relaxed, for example stack accesses the function never lets escape; until then correctness comes first.
 
 Compile time matters: a large game's main module can turn into hundreds of megabytes of x64 code, so chunked parallel builds and per-chunk caching ([01](01-build-and-toolchain.md)) are part of the design from the start.
 
