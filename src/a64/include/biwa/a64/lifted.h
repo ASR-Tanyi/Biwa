@@ -57,9 +57,10 @@ extern const int biwa_strict_fp; /* the port's strict_fp: lifted code uses the e
 
 /* Why lifted code stops: rt_trap's `kind`. */
 enum {
-    BIWA_TRAP_BREAKPOINT = 1, /* BRK */
-    BIWA_TRAP_UNDEFINED = 2,  /* a word that is not an instruction the A57 runs */
-    BIWA_TRAP_ALIGNMENT = 3,  /* an exclusive or ordered access that is not naturally aligned */
+    BIWA_TRAP_BREAKPOINT = 1,   /* BRK */
+    BIWA_TRAP_UNDEFINED = 2,    /* a word that is not an instruction the A57 runs */
+    BIWA_TRAP_ALIGNMENT = 3,    /* an exclusive or ordered access that is not naturally aligned */
+    BIWA_TRAP_PC_ALIGNMENT = 4, /* a branch to an address that is not a multiple of 4 (the runtime's) */
 };
 
 /* The runtime's side. */

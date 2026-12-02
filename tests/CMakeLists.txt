@@ -77,6 +77,10 @@ if(NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     biwa_add_test(lift_emit_test
         SOURCES lift/emit_e2e_test.cpp lift/emit_program.cpp ${emitted}
         DEPS lift)
+    # The runtime's dispatch with the same lifted code.
+    biwa_add_test(rt_lifted_test
+        SOURCES rt/lifted_test.cpp lift/emit_program.cpp ${emitted}
+        DEPS lift rt)
 endif()
 
 # The full 2^32 comparison with Capstone; run by hand (it takes minutes).
@@ -92,6 +96,8 @@ biwa_add_test(lift_test
     SOURCES lift/emit_program.cpp lift/emit_test.cpp lift/entries_test.cpp lift/functions_test.cpp
             lift/link_test.cpp lift/module_test.cpp lift/port_test.cpp
     DEPS lift)
+
+biwa_add_test(rt_test SOURCES rt/dispatch_test.cpp DEPS rt)
 
 biwa_add_test(nx_test
     SOURCES nx/bucket_tree_test.cpp nx/compressed_test.cpp nx/content_test.cpp nx/crypto_test.cpp

@@ -164,11 +164,13 @@ The exact model below is what the interpreter and the slow path implement. Lifte
 
 ## Dispatch
 
-`rt_call` / `rt_jump` map a guest address to a host function (and pass `ret` on):
+`rt_call` / `rt_jump` map a guest address to a host function (and pass `ret` on) (`biwa/rt/dispatch.h`):
 
-1. A per-thread direct-mapped cache (4,096 entries, keyed by address bits).
+1. A per-thread direct-mapped cache (4,096 entries, keyed by address bits; misses are cached too, and every cache starts again when the code changes).
 2. On a miss, binary search in the executable's sorted table.
 3. Not found: the interpreter.
+
+The interpreter, started at an address with no function, runs until the code returns to the `ret` it was given. A branch it takes to a lifted function calls that function with `X30` as its return address, as a call would have, and continues where the function returns; the port's hooks run before their instructions here too. Lifted code and the interpreter each have their FP environment (the fast path's or the exact one, and the exact one), and the flags raised so far are folded into `FPSR` at every handover. Traps, and SVCs while no kernel handles them, unwind to whoever started the guest code as a `GuestStop`.
 
 Calls into guest code from the runtime (a thread's entry, host callbacks into the game) set `X30` and `ret` to a runtime-owned guest address, so the function's `RET` returns to the host.
 
