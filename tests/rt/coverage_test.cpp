@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <fstream>
+#include <thread>
 #include <vector>
 
 #include "biwa/core/file.h"
@@ -28,6 +29,28 @@ TEST(CoverageTest, RecordsEachStartOnce) {
     EXPECT_EQ(biwa::rt::InterpreterStarts(), (std::vector<std::uint64_t>{0x1000, 0x2000}));
     biwa::rt::ClearInterpreterStarts();
     EXPECT_TRUE(biwa::rt::InterpreterStarts().empty());
+}
+
+// Threads that start the interpreter at the same addresses at once: each address is kept once.
+TEST(CoverageTest, RecordsFromManyThreadsAtOnce) {
+    biwa::rt::ClearInterpreterStarts();
+    std::vector<std::thread> threads;
+    threads.reserve(8);
+    for (int t = 0; t < 8; ++t) {
+        threads.emplace_back([] {
+            for (std::uint64_t i = 0; i < 1000; ++i) {
+                biwa::rt::RecordInterpreterStart(0x10'0000'0000 + (4 * i));
+            }
+        });
+    }
+    for (std::thread& thread : threads) {
+        thread.join();
+    }
+    const std::vector<std::uint64_t> starts = biwa::rt::InterpreterStarts();
+    EXPECT_EQ(starts.size(), 1000U);
+    EXPECT_EQ(starts.front(), 0x10'0000'0000U);
+    EXPECT_EQ(starts.back(), 0x10'0000'0000U + (std::uint64_t{4} * 999));
+    biwa::rt::ClearInterpreterStarts();
 }
 
 TEST(CoverageTest, WritesOffsetsPerModuleKeepingEarlierOnes) {
