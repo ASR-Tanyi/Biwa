@@ -227,8 +227,17 @@ TEST(A64DifferentialTest, LiftedCodeMatchesTheInterpreter) {
                            memory.All().begin() + static_cast<std::ptrdiff_t>(high)));
 }
 
+// FPSR in the fast path: its cumulative IEEE flags (IOC, DZC, OFC, UFC, IXC, IDC) are best effort,
+// so they are taken from the interpreter's; QC and the rest must match.
+std::uint32_t BestEffortFlagsAsInterpreted(std::uint32_t lifted, std::uint32_t interpreted) {
+    constexpr std::uint32_t kIeeeFlags =
+        SEM_FPSR_IOC | SEM_FPSR_DZC | SEM_FPSR_OFC | SEM_FPSR_UFC | SEM_FPSR_IXC | SEM_FPSR_IDC;
+    static_assert(kIeeeFlags == 0x9F);
+    return (lifted & ~kIeeeFlags) | (interpreted & kIeeeFlags);
+}
+
 // Runs each sequence from random states, instruction by instruction in the interpreter and as one
-// block lifted; with the fast path, FPSR is left out of the comparison (best effort there).
+// block lifted; with the fast path, FPSR's IEEE flags are left out of the comparison.
 void CheckSequences(std::span<const BiwaLoweredSequence> sequences, bool fast, std::string_view seed) {
     std::mt19937_64 rng(std::hash<std::string_view>{}(seed));
     std::size_t failures = 0;
@@ -251,7 +260,7 @@ void CheckSequences(std::span<const BiwaLoweredSequence> sequences, bool fast, s
             BiwaCpu lifted = start;
             const int lifted_outcome = Guarded(lifted, [&] { return sequence.run(&lifted); }, fast);
             if (fast) {
-                lifted.fpsr = interpreted.fpsr;
+                lifted.fpsr = BestEffortFlagsAsInterpreted(lifted.fpsr, interpreted.fpsr);
             }
             const std::string differences = Differences(interpreted, lifted);
             if (interpreted_outcome != lifted_outcome || !differences.empty()) {
@@ -276,7 +285,8 @@ TEST(A64DifferentialTest, LiftedSequencesMatchTheInterpreter) {
 }
 
 // The FP fast path (a64_fast.h) gives the interpreter's values for every FPCR: NaNs, and with FZ
-// the results that may have been tiny before rounding, go to the exact cores.
+// the results that may have been tiny before rounding, go to the exact cores. FPSR's IEEE flags are
+// best effort there; QC is exact.
 TEST(A64DifferentialTest, FastPathValuesMatchTheInterpreter) {
     ASSERT_GT(biwa_lowered_fast_case_count, 500u);
     std::mt19937_64 rng(std::hash<std::string>{}("FastPathValuesMatchTheInterpreter"));
@@ -292,7 +302,7 @@ TEST(A64DifferentialTest, FastPathValuesMatchTheInterpreter) {
                 Outcome(Guarded(interpreted, [&] { return biwa::a64::Step(interpreted, lowered.word); }));
             BiwaCpu lifted = start;
             const int lifted_outcome = Guarded(lifted, [&] { return lowered.run(&lifted); }, true);
-            lifted.fpsr = interpreted.fpsr;
+            lifted.fpsr = BestEffortFlagsAsInterpreted(lifted.fpsr, interpreted.fpsr);
             const std::string differences = Differences(interpreted, lifted);
             if (interpreted_outcome != lifted_outcome || !differences.empty()) {
                 ++failures;
