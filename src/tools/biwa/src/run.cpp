@@ -28,6 +28,9 @@ int RunVersion(Args args, std::ostream& out, std::ostream& err);
 int RunHelp(Args args, std::ostream& out, std::ostream& err);
 
 constexpr std::array kCommands = {
+    Command{"build", "[--cc <clang>] [--include <dir>] <port> <work>",
+            "lift a work folder's modules with a port's profile into C and write the Ninja file that compiles it",
+            RunBuild},
     Command{"extract", "-k <prod.keys> -o <work> [--no-verify] [-j N] <nsp>...",
             "turn a game's NSPs (base game, update, add-on content) into a work folder", RunExtract},
     Command{"info", "[-k <prod.keys>] [--verify] <file>",

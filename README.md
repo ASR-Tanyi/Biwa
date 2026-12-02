@@ -4,7 +4,7 @@ Biwa turns Nintendo Switch games into native **Windows x64** programs. It recomp
 
 Biwa is a framework in the manner of N64Recomp and XenonRecomp: the tools and the runtime are general, and each game is a port (a profile plus hook code) that builds into one executable for that game.
 
-Status: early. `biwa extract`, `info` and `romfs` work; the A64 decoder, instruction semantics and interpreter are done and checked against Unicorn; the lifter's module analysis is in progress.
+Status: early. `biwa extract`, `info` and `romfs` work; the A64 decoder, instruction semantics and interpreter are done and checked against Unicorn; `biwa build` lifts a work folder's modules with a port's profile into C, with the Ninja file that compiles it. The runtime that links and runs it is next.
 
 ## Download
 

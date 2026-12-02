@@ -44,8 +44,8 @@ Every step below is one small commit with its own test, small enough to check qu
 5. Differential tests of the lowering: the C that `CallWriter` writes for each lowered form, compiled and run against the interpreter on random states.
 6. C emitter, phase 1: `restrict` state, the `ret` argument and the `RET` check, `X30` on every call, port overrides and hooks.
 7. FP and SIMD fast path with the exact helpers out of line; `strict_fp`; differential tests both ways.
-8. Port format: `port.json`, hooks; `ports/test`.
-9. `biwa build <port> <work>`: chunks, `build.ninja`, imports resolved between modules, one executable with the runtime and the hooks.
+8. Port format: `port.json` read strictly and checked against the work folder; hooks. (`ports/test` comes with the test programs, step 10.)
+9. `biwa build <port> <work>`: imports resolved between modules, C in files by guest address, `build.ninja` for the C and the hooks. (The link into one executable with the runtime comes with P4.2.)
 10. Homebrew test program toolchain (`tests/guest/`), first program runs end to end.
 11. Dispatch with per-thread cache; interpreter fallback; coverage file.
 12. Non-local resume: guarded calls returning the resume address; C++ exceptions and `longjmp` test programs.
@@ -55,7 +55,7 @@ Every step below is one small commit with its own test, small enough to check qu
 ## P4 — Kernel ([05](05-runtime-os.md))
 
 1. Address space window (reserved from the first TLS callback; a base offset for sanitizer builds) and region layout; `QueryMemory`, `GetInfo`.
-2. Loader for runtime: map modules, check build IDs against the executable, register its function table, main thread, boot through `rtld`.
+2. Loader for runtime: map modules, check build IDs against the executable, register its function table, main thread, boot through `rtld`; `biwa build` links the game executable and runs Ninja.
 3. Threads: create, start, exit, sleep, priorities, core masks; reserved host stacks; thread-local regions.
 4. Handles and events; `WaitSynchronization`, cancel.
 5. Mutexes and condition variables (guest-memory words).

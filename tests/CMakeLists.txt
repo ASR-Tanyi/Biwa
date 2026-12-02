@@ -69,8 +69,10 @@ if(NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         DEPENDS lift_emit_gen
         COMMENT "Writing the emitter's test program as C"
         VERBATIM)
+    # With the project's warnings as errors, but for GNU C (the emitter's `return f(c, ret);` in a
+    # void function) and functions that never read `ret`.
     set_source_files_properties(${emitted} PROPERTIES
-        COMPILE_OPTIONS "-O2;-march=x86-64-v3;-fno-strict-aliasing;-fexceptions;-w"
+        COMPILE_OPTIONS "-O2;-march=x86-64-v3;-fno-strict-aliasing;-fexceptions;-Wno-pedantic;-Wno-unused-parameter"
         SKIP_LINTING ON)  # generated; lift_test checks the emitter's C
     biwa_add_test(lift_emit_test
         SOURCES lift/emit_e2e_test.cpp lift/emit_program.cpp ${emitted}
@@ -83,7 +85,7 @@ target_include_directories(a64_sweep PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(a64_sweep PRIVATE biwa::a64 capstone_static)
 biwa_warnings(a64_sweep)
 
-biwa_add_test(cli_test SOURCES cli/extract_test.cpp cli/lift_test.cpp cli/run_test.cpp DEPS cli)
+biwa_add_test(cli_test SOURCES cli/build_test.cpp cli/extract_test.cpp cli/lift_test.cpp cli/run_test.cpp DEPS cli)
 target_link_libraries(cli_test PRIVATE LZ4::lz4)  # the builders compress test data
 
 biwa_add_test(lift_test

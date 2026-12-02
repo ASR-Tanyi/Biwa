@@ -22,6 +22,7 @@
 #include "biwa/lift/entries.h"
 #include "biwa/lift/functions.h"
 #include "biwa/lift/module.h"
+#include "biwa/lift/port.h"
 #include "biwa/nx/nso.h"
 #include "biwa/nx/storage.h"
 #include "commands.h"
@@ -31,12 +32,6 @@ namespace {
 
 constexpr std::string_view kUsage = "[--explain <module>:<offset>] <work>";
 
-// ExeFS modules in Horizon's load order.
-constexpr std::array<std::string_view, 13> kModuleNames = {
-    "rtld",    "main",    "subsdk0", "subsdk1", "subsdk2", "subsdk3", "subsdk4",
-    "subsdk5", "subsdk6", "subsdk7", "subsdk8", "subsdk9", "sdk",
-};
-
 struct Analyzed {
     std::string name;
     lift::Module module;
@@ -44,17 +39,9 @@ struct Analyzed {
 };
 
 Result<Analyzed> AnalyzeModule(const std::filesystem::path& path, std::string_view name) {
-    Result<nx::StoragePtr> file = nx::OpenFileStorage(path);
-    if (!file) {
-        return std::unexpected(std::move(file).error());
-    }
-    Result<nx::Nso> nso = nx::ReadNso(**file);
-    if (!nso) {
-        return std::unexpected(std::move(nso).error().WithContext(PathText(path)));
-    }
-    Result<lift::Module> module = lift::LoadModule(std::move(*nso));
+    Result<lift::Module> module = LoadExefsModule(path);
     if (!module) {
-        return std::unexpected(std::move(module).error().WithContext(PathText(path)));
+        return std::unexpected(std::move(module).error());
     }
     Analyzed out{.name = std::string(name), .module = std::move(*module), .analysis = {}};
     out.analysis = lift::Analyze(out.module, lift::SeedEntries(out.module));
@@ -194,6 +181,22 @@ std::optional<std::pair<std::string, std::uint64_t>> ParseTarget(std::string_vie
 
 }  // namespace
 
+Result<lift::Module> LoadExefsModule(const std::filesystem::path& path) {
+    Result<nx::StoragePtr> file = nx::OpenFileStorage(path);
+    if (!file) {
+        return std::unexpected(std::move(file).error());
+    }
+    Result<nx::Nso> nso = nx::ReadNso(**file);
+    if (!nso) {
+        return std::unexpected(std::move(nso).error().WithContext(PathText(path)));
+    }
+    Result<lift::Module> module = lift::LoadModule(std::move(*nso));
+    if (!module) {
+        return std::unexpected(std::move(module).error().WithContext(PathText(path)));
+    }
+    return module;
+}
+
 int RunLift(Args args, std::ostream& out, std::ostream& err) {
     std::optional<std::pair<std::string, std::uint64_t>> target;
     std::optional<std::string_view> work;
@@ -215,7 +218,7 @@ int RunLift(Args args, std::ostream& out, std::ostream& err) {
     }
     const std::filesystem::path exefs = std::filesystem::path(*work) / "exefs";
     bool any = false;
-    for (const std::string_view name : kModuleNames) {
+    for (const std::string& name : lift::ModuleNames()) {
         const std::filesystem::path path = exefs / name;
         std::error_code ec;
         if (!std::filesystem::is_regular_file(path, ec) || (target && target->first != name)) {
