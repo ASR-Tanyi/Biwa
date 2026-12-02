@@ -25,7 +25,9 @@ std::vector<Entry> SeedEntries(const Module& module) {
     add(module.text.begin, EntrySource::kModuleEntry, module.text.begin);
     for (std::size_t i = 0; i < module.symbols.size(); ++i) {
         const Symbol& symbol = module.symbols[i];
-        if (symbol.defined && symbol.type == kSymbolFunction) {
+        // STT_FUNC, or STT_NOTYPE (assembly routines: memcpy, setjmp, ...) when exported
+        if (symbol.defined &&
+            (symbol.type == kSymbolFunction || (symbol.type == kSymbolNoType && symbol.binding != kBindingLocal))) {
             add(symbol.value, EntrySource::kSymbol, i);
         }
     }

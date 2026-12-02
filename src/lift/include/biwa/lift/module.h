@@ -24,8 +24,11 @@ struct Range {
 };
 
 // ELF symbol types and bindings the analysis looks at.
+inline constexpr std::uint8_t kSymbolNoType = 0;    // STT_NOTYPE: hand-written assembly often has it
 inline constexpr std::uint8_t kSymbolFunction = 2;  // STT_FUNC
 inline constexpr std::uint8_t kBindingLocal = 0;    // STB_LOCAL
+inline constexpr std::uint8_t kBindingGlobal = 1;   // STB_GLOBAL
+inline constexpr std::uint8_t kBindingWeak = 2;     // STB_WEAK
 
 // A dynamic symbol (.dynsym).
 struct Symbol {

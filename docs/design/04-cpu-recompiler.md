@@ -75,7 +75,7 @@ The analysis starts from the module's memory image (the decompressed NSO): its s
 
 Entry points, in order of trust:
 
-1. The module entry and exported dynamic symbols (`STT_FUNC`).
+1. The module entry and exported dynamic symbols in `.text`: `STT_FUNC`, and the `STT_NOTYPE` ones hand-written assembly exports (`memcpy`, `setjmp`).
 2. `.eh_frame` FDEs: each `pc_begin` is a function start (the SDK and most games are built with unwind tables).
 3. Direct call targets (`BL`).
 4. Relocation targets in `.text`: `R_AARCH64_RELATIVE` and `ABS64` values that point at code, such as vtables and function-pointer tables.

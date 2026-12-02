@@ -15,7 +15,7 @@ namespace biwa::lift {
 // "Analysis: finding functions").
 enum class EntrySource : std::uint8_t {
     kModuleEntry,  // the start of .text
-    kSymbol,       // a defined STT_FUNC dynamic symbol
+    kSymbol,       // a defined STT_FUNC dynamic symbol, or an exported STT_NOTYPE one in .text
     kFde,          // the start of an .eh_frame FDE
     kCall,         // a BL target
     kRelocation,   // a relocation's target in .text: vtables, function-pointer tables
@@ -37,7 +37,8 @@ struct Entry {
     bool operator==(const Entry&) const = default;
 };
 
-// The entries the module's own tables give: the module entry, function symbols, FDE starts and
+// The entries the module's own tables give: the module entry, function symbols (and exported
+// STT_NOTYPE symbols: assembly routines often have no type), FDE starts and
 // relocation targets (RELATIVE addends; ABS64, GLOB_DAT and JUMP_SLOT on symbols the module
 // defines). One per address, from its most trusted source (the first of that source), sorted by
 // address. Addresses outside .text or not a multiple of 4 are left out.

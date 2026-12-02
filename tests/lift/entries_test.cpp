@@ -24,6 +24,8 @@ TEST(EntriesTest, SeedsFromTheModulesTablesMostTrustedFirst) {
         {.name = "imported", .type = biwa::lift::kSymbolFunction, .binding = 1},
         {.name = "g", .value = 0x300, .type = biwa::lift::kSymbolFunction, .binding = 1, .defined = true},
         {.name = "outside", .value = 0x1000, .type = biwa::lift::kSymbolFunction, .binding = 1, .defined = true},
+        {.name = "memcpy", .value = 0x600, .type = biwa::lift::kSymbolNoType, .binding = 1, .defined = true},
+        {.name = "$x", .value = 0x700, .type = biwa::lift::kSymbolNoType, .binding = 0, .defined = true},
     };
     module.fdes = {{0x100, 0x10, 0}, {0x200, 0x10, 0}, {0x400, 0x10, 0}};
     module.relocations = {
@@ -43,6 +45,7 @@ TEST(EntriesTest, SeedsFromTheModulesTablesMostTrustedFirst) {
         {0x308, EntrySource::kRelocation, 0x2020},
         {0x400, EntrySource::kFde, 2},
         {0x500, EntrySource::kRelocation, 0x2008},
+        {0x600, EntrySource::kSymbol, 6},  // assembly: no type, exported
     };
     EXPECT_EQ(biwa::lift::SeedEntries(module), expected);
 }
