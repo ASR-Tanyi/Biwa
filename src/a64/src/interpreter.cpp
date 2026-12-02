@@ -14,138 +14,6 @@
 namespace biwa::a64 {
 namespace {
 
-// The decoded fields of `word`, read with the positions of `form` (alias forms such as ASR or
-// SXTB share them with their general form).
-struct Fields {
-    Op form;
-    std::uint32_t word;
-    [[nodiscard]] std::uint32_t operator()(char letter) const { return Field(form, word, letter); }
-};
-
-// ---- Advanced SIMD ----
-
-// AES, SHA-1, SHA-256 (the A57 has the crypto extension).
-StepResult Crypto(BiwaCpu& cpu, Op op, std::uint32_t word) {
-    const std::uint32_t m = (word >> 16) & 31;
-    const std::uint32_t n = (word >> 5) & 31;
-    const std::uint32_t d = word & 31;
-    switch (op) {
-        case Op::AESE:
-        case Op::AESD:
-            sem_aes_round(&cpu, op == Op::AESD, d, n);
-            break;
-        case Op::AESMC:
-        case Op::AESIMC:
-            sem_aes_mix(&cpu, op == Op::AESIMC, d, n);
-            break;
-        case Op::SHA1C:
-            sem_sha1_hash(&cpu, SEM_SHA1C, d, n, m);
-            break;
-        case Op::SHA1P:
-            sem_sha1_hash(&cpu, SEM_SHA1P, d, n, m);
-            break;
-        case Op::SHA1M:
-            sem_sha1_hash(&cpu, SEM_SHA1M, d, n, m);
-            break;
-        case Op::SHA1H:
-            sem_sha1h(&cpu, d, n);
-            break;
-        case Op::SHA1SU0:
-            sem_sha1su0(&cpu, d, n, m);
-            break;
-        case Op::SHA1SU1:
-            sem_sha1su1(&cpu, d, n);
-            break;
-        case Op::SHA256H:
-        case Op::SHA256H2:
-            sem_sha256_hash(&cpu, op == Op::SHA256H, d, n, m);
-            break;
-        case Op::SHA256SU0:
-            sem_sha256su0(&cpu, d, n);
-            break;
-        default:  // SHA256SU1
-            sem_sha256su1(&cpu, d, n, m);
-            break;
-    }
-    return StepResult::kOk;
-}
-
-StepResult Simd(BiwaCpu& cpu, Op op, std::uint32_t word) {
-    switch (op) {
-        case Op::AESE:
-        case Op::AESD:
-        case Op::AESMC:
-        case Op::AESIMC:
-        case Op::SHA1C:
-        case Op::SHA1P:
-        case Op::SHA1M:
-        case Op::SHA1H:
-        case Op::SHA1SU0:
-        case Op::SHA1SU1:
-        case Op::SHA256H:
-        case Op::SHA256H2:
-        case Op::SHA256SU0:
-        case Op::SHA256SU1:
-            return Crypto(cpu, op, word);
-        case Op::FCMEQ_reg_1:
-        case Op::FRECPS_1:
-        case Op::FRSQRTS_1:
-        case Op::FCMEQ_zero_1:
-        case Op::FRECPE_1:
-        case Op::FRECPX_1:
-        case Op::FRSQRTE_1:
-        case Op::FMLA_elt_1:
-        case Op::FMLS_elt_1:
-        case Op::FCMEQ_reg_3:
-        case Op::FRECPS_3:
-        case Op::FRSQRTS_3:
-        case Op::FMLA_vec_1:
-        case Op::FMLS_vec_1:
-        case Op::FRINTN_1:
-        case Op::FRINTM_1:
-        case Op::FCMEQ_zero_3:
-        case Op::FABS_1:
-        case Op::FRINTP_1:
-        case Op::FRINTZ_1:
-        case Op::FRECPE_3:
-        case Op::FRINTA_1:
-        case Op::FRINTX_1:
-        case Op::FNEG_1:
-        case Op::FRINTI_1:
-        case Op::FRSQRTE_3:
-        case Op::FMLA_elt_3:
-        case Op::FMLS_elt_3:
-        case Op::FMOV_3:    // half precision (ARMv8.2), as the FP16 forms above
-        case Op::SDOT_vec:  // ARMv8.2 and later: dot products, complex numbers, SHA-3, SHA-512, SM3, SM4
-        case Op::UDOT_vec:
-        case Op::SDOT_elt:
-        case Op::UDOT_elt:
-        case Op::FCMLA_vec:
-        case Op::FCADD_vec:
-        case Op::FCMLA_elt:
-        case Op::EOR3:
-        case Op::BCAX:
-        case Op::RAX1:
-        case Op::XAR:
-        case Op::SHA512H:
-        case Op::SHA512H2:
-        case Op::SHA512SU0:
-        case Op::SHA512SU1:
-        case Op::SM3SS1:
-        case Op::SM3TT1A:
-        case Op::SM3TT1B:
-        case Op::SM3TT2A:
-        case Op::SM3TT2B:
-        case Op::SM3PARTW1:
-        case Op::SM3PARTW2:
-        case Op::SM4E:
-        case Op::SM4EKEY:
-            return StepResult::kUndefined;
-        default:
-            return StepResult::kNotImplemented;
-    }
-}
-
 StepResult Execute(BiwaCpu& cpu, Op op, std::uint32_t word, bool& branched) {
     CpuBackend backend{&cpu};
     switch (Lower(backend, op, word, cpu.pc)) {
@@ -164,7 +32,7 @@ StepResult Execute(BiwaCpu& cpu, Op op, std::uint32_t word, bool& branched) {
         case Lowered::kOther:
             break;
     }
-    return Simd(cpu, op, word);
+    return StepResult::kNotImplemented;
 }
 
 // The host's FP environment, saved while guest code runs on this thread and restored after.

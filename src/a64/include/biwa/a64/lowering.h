@@ -31,8 +31,9 @@
 //     Value ReadFlags();            // NZCV in bits 31..28
 //     Vector ReadV(unsigned n);     // all 16 bytes of Vn
 //     Call(core, args...)           // a value, and no other effect
-//     Access(core, args...)         // a value from an access to guest memory or the exclusive
-//                                   // monitor: made once, in order, even when the value goes unused
+//     Access(core, args...)         // a value from an access to guest memory, the exclusive
+//                                   // monitor or FPSR (FP flags, QC): made once, in order, even
+//                                   // when the value goes unused
 //     void Do(core, args...)        // an effect alone (a store)
 //     void TrapIf(Value condition, Trap trap);  // a guest exception: nothing after it happens
 //     void WriteX(unsigned d, Value value);    // discarded for 31
@@ -51,7 +52,7 @@
 //     void Commit();                // the end of the instruction
 // A call's arguments are values, decode-time constants (register-independent: immediates, field
 // values), or kState, the CPU state for cores that keep state beside the registers (the
-// exclusive monitor). Every read comes before the instruction's first write, so a destination
+// exclusive monitor, FPCR and FPSR). Every read comes before the instruction's first write, so a destination
 // that is also a source is read before it changes in every backend. A branch is an instruction's
 // last operation.
 
@@ -95,7 +96,7 @@ std::uint64_t HostCounter();
 enum class Lowered : std::uint8_t {
     kDone,       // the backend got the instruction's operations
     kUndefined,  // reserved field values: an undefined instruction (nothing given to the backend)
-    kOther,      // a form this layer does not lower (yet): AdvSIMD arithmetic and crypto
+    kOther,      // a form with no lowering: none of the decoder's forms (the interpreter reports it)
 };
 
 // A backend that carries the operations out on a BiwaCpu.
@@ -2537,7 +2538,53 @@ Lowered SimdFloatFixed(B& b, std::uint32_t word, bool scalar) {
     return Lowered::kDone;
 }
 
-// The AdvSIMD forms lowered so far, by group.
+// ---- Crypto extension: AES, SHA-1, SHA-256 (the A57 has it) ----
+
+template <class B>
+Lowered Crypto(B& b, Op op, std::uint32_t word) {
+    const unsigned m = (word >> 16) & 31;
+    const unsigned n = (word >> 5) & 31;
+    const unsigned d = word & 31;
+    switch (op) {
+        case Op::AESE:
+        case Op::AESD:
+            b.WriteV(d, b.Call(BIWA_SEM(sem_aes_round), op == Op::AESD, b.ReadV(d), b.ReadV(n)));
+            break;
+        case Op::AESMC:
+        case Op::AESIMC:
+            b.WriteV(d, b.Call(BIWA_SEM(sem_aes_mix), op == Op::AESIMC, b.ReadV(n)));
+            break;
+        case Op::SHA1C:
+        case Op::SHA1P:
+        case Op::SHA1M: {
+            const unsigned kind = op == Op::SHA1C ? SEM_SHA1C : op == Op::SHA1P ? SEM_SHA1P : SEM_SHA1M;
+            b.WriteV(d, b.Call(BIWA_SEM(sem_sha1_hash), kind, b.ReadV(d), b.ReadV(n), b.ReadV(m)));
+            break;
+        }
+        case Op::SHA1H:
+            b.WriteV(d, b.Call(BIWA_SEM(sem_sha1h), b.ReadV(n)));
+            break;
+        case Op::SHA1SU0:
+            b.WriteV(d, b.Call(BIWA_SEM(sem_sha1su0), b.ReadV(d), b.ReadV(n), b.ReadV(m)));
+            break;
+        case Op::SHA1SU1:
+            b.WriteV(d, b.Call(BIWA_SEM(sem_sha1su1), b.ReadV(d), b.ReadV(n)));
+            break;
+        case Op::SHA256H:
+        case Op::SHA256H2:
+            b.WriteV(d, b.Call(BIWA_SEM(sem_sha256_hash), op == Op::SHA256H, b.ReadV(d), b.ReadV(n), b.ReadV(m)));
+            break;
+        case Op::SHA256SU0:
+            b.WriteV(d, b.Call(BIWA_SEM(sem_sha256su0), b.ReadV(d), b.ReadV(n)));
+            break;
+        default:  // SHA256SU1
+            b.WriteV(d, b.Call(BIWA_SEM(sem_sha256su1), b.ReadV(d), b.ReadV(n), b.ReadV(m)));
+            break;
+    }
+    return Lowered::kDone;
+}
+
+// The AdvSIMD and crypto forms, by group; the later extensions' forms are undefined on the A57.
 template <class B>
 Lowered Simd(B& b, Op op, std::uint32_t word) {
     switch (op) {
@@ -2903,6 +2950,75 @@ Lowered Simd(B& b, Op op, std::uint32_t word) {
         case Op::FCVTZS_fix_1:
         case Op::FCVTZU_fix_1:
             return SimdFloatFixed(b, word, true);
+        case Op::AESE:
+        case Op::AESD:
+        case Op::AESMC:
+        case Op::AESIMC:
+        case Op::SHA1C:
+        case Op::SHA1P:
+        case Op::SHA1M:
+        case Op::SHA1H:
+        case Op::SHA1SU0:
+        case Op::SHA1SU1:
+        case Op::SHA256H:
+        case Op::SHA256H2:
+        case Op::SHA256SU0:
+        case Op::SHA256SU1:
+            return Crypto(b, op, word);
+        case Op::FCMEQ_reg_1:
+        case Op::FRECPS_1:
+        case Op::FRSQRTS_1:
+        case Op::FCMEQ_zero_1:
+        case Op::FRECPE_1:
+        case Op::FRECPX_1:
+        case Op::FRSQRTE_1:
+        case Op::FMLA_elt_1:
+        case Op::FMLS_elt_1:
+        case Op::FCMEQ_reg_3:
+        case Op::FRECPS_3:
+        case Op::FRSQRTS_3:
+        case Op::FMLA_vec_1:
+        case Op::FMLS_vec_1:
+        case Op::FRINTN_1:
+        case Op::FRINTM_1:
+        case Op::FCMEQ_zero_3:
+        case Op::FABS_1:
+        case Op::FRINTP_1:
+        case Op::FRINTZ_1:
+        case Op::FRECPE_3:
+        case Op::FRINTA_1:
+        case Op::FRINTX_1:
+        case Op::FNEG_1:
+        case Op::FRINTI_1:
+        case Op::FRSQRTE_3:
+        case Op::FMLA_elt_3:
+        case Op::FMLS_elt_3:
+        case Op::FMOV_3:    // half precision (ARMv8.2), as the FP16 forms above
+        case Op::SDOT_vec:  // ARMv8.2 and later: dot products, complex numbers, SHA-3, SHA-512, SM3, SM4
+        case Op::UDOT_vec:
+        case Op::SDOT_elt:
+        case Op::UDOT_elt:
+        case Op::FCMLA_vec:
+        case Op::FCADD_vec:
+        case Op::FCMLA_elt:
+        case Op::EOR3:
+        case Op::BCAX:
+        case Op::RAX1:
+        case Op::XAR:
+        case Op::SHA512H:
+        case Op::SHA512H2:
+        case Op::SHA512SU0:
+        case Op::SHA512SU1:
+        case Op::SM3SS1:
+        case Op::SM3TT1A:
+        case Op::SM3TT1B:
+        case Op::SM3TT2A:
+        case Op::SM3TT2B:
+        case Op::SM3PARTW1:
+        case Op::SM3PARTW2:
+        case Op::SM4E:
+        case Op::SM4EKEY:
+            return Lowered::kUndefined;
         default:
             return Lowered::kOther;
     }

@@ -869,21 +869,6 @@ static inline void sem_set_fpsr(BiwaCpu* cpu, uint64_t value) {
 /* MSR NZCV: the flag bits of a register. */
 static inline uint32_t sem_nzcv_bits(uint64_t value) { return (uint32_t)value & 0xF0000000u; }
 
-/* FP registers: the low `bytes` of Vn; writes clear the rest of the register. */
-static inline uint64_t sem_v_get(const BiwaCpu* cpu, unsigned n, unsigned bytes) {
-    uint64_t bits = 0;
-    for (unsigned i = 0; i < bytes; ++i) {
-        bits |= (uint64_t)cpu->v[n][i] << (8 * i);
-    }
-    return bits;
-}
-
-static inline void sem_v_set(BiwaCpu* cpu, unsigned d, unsigned bytes, uint64_t bits) {
-    for (unsigned i = 0; i < 16; ++i) {
-        cpu->v[d][i] = i < bytes ? (uint8_t)(bits >> (8 * i)) : 0;
-    }
-}
-
 /* Single (dbl false) and double precision as bit patterns. */
 static inline uint64_t sem_fp_sign_bit(bool dbl) { return dbl ? (uint64_t)1 << 63 : (uint64_t)1 << 31; }
 static inline uint64_t sem_fp_infinity(bool dbl) { return dbl ? 0x7FF0000000000000u : 0x7F800000u; }
@@ -1526,21 +1511,20 @@ static inline uint64_t sem_fp_from_half(BiwaCpu* cpu, bool dbl, uint64_t h) {
 
 /* ---- Advanced SIMD: registers and lanes ---- */
 
-/* A copy of a vector register: sources are copied first, so the destination may be one of them. */
+/* The value of a vector register: the cores take and return these, so a destination may be one of
+   the sources. */
 typedef struct SemVec {
     uint8_t b[16];
 } SemVec;
 
-static inline SemVec sem_vread(const BiwaCpu* cpu, unsigned n) {
+/* Vn as a value, and Vd written whole: the register operations of lowered forms. */
+static inline SemVec sem_v(const BiwaCpu* cpu, unsigned n) {
     SemVec v;
     for (unsigned i = 0; i < 16; ++i) {
         v.b[i] = cpu->v[n][i];
     }
     return v;
 }
-
-/* Vn as a value, and Vd written whole: the register operations of lowered forms. */
-static inline SemVec sem_v(const BiwaCpu* cpu, unsigned n) { return sem_vread(cpu, n); }
 static inline void sem_set_v(BiwaCpu* cpu, unsigned d, SemVec v) {
     for (unsigned i = 0; i < 16; ++i) {
         cpu->v[d][i] = v.b[i];
@@ -1684,13 +1668,6 @@ static inline SemVec4 sem_load_replicate(uint64_t address, bool q, unsigned scal
         }
     }
     return regs;
-}
-
-/* Writes Vd: all 128 bits, or with q false the low 64 and zeros above. */
-static inline void sem_vwrite(BiwaCpu* cpu, unsigned d, const SemVec* v, bool q) {
-    for (unsigned i = 0; i < 16; ++i) {
-        cpu->v[d][i] = (q || i < 8) ? v->b[i] : 0;
-    }
 }
 
 /* A result for Vd: all 128 bits, or with q false the low 64 and zeros above. */
@@ -2946,27 +2923,24 @@ static inline uint8_t sem_aes_mul(uint8_t x, uint8_t y) {
     return r;
 }
 
-/* AESE (Vd = SubBytes(ShiftRows(Vd ^ Vn))) and AESD (the inverses). The state is column-major:
-   byte r + 4c is row r of column c. */
-static inline void sem_aes_round(BiwaCpu* cpu, bool decrypt, unsigned d, unsigned n) {
+/* AESE (SubBytes(ShiftRows(state ^ key))) and AESD (the inverses); `state` is Vd, `key` Vn. The
+   state is column-major: byte r + 4c is row r of column c. */
+static inline SemVec sem_aes_round(bool decrypt, SemVec state, SemVec key) {
     static const uint8_t shift[16] = {0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11};
     static const uint8_t inv_shift[16] = {0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3};
-    const SemVec a = sem_vread(cpu, d);
-    const SemVec b = sem_vread(cpu, n);
     uint8_t x[16];
     for (unsigned i = 0; i < 16; ++i) {
-        x[i] = (uint8_t)(a.b[i] ^ b.b[i]);
+        x[i] = (uint8_t)(state.b[i] ^ key.b[i]);
     }
     SemVec r;
     for (unsigned i = 0; i < 16; ++i) {
         r.b[i] = decrypt ? sem_aes_inv_sbox[x[inv_shift[i]]] : sem_aes_sbox[x[shift[i]]];
     }
-    sem_vwrite(cpu, d, &r, true);
+    return r;
 }
 
-/* AESMC (MixColumns) and AESIMC (InvMixColumns) of Vn. */
-static inline void sem_aes_mix(BiwaCpu* cpu, bool inverse, unsigned d, unsigned n) {
-    const SemVec a = sem_vread(cpu, n);
+/* AESMC (MixColumns) and AESIMC (InvMixColumns). */
+static inline SemVec sem_aes_mix(bool inverse, SemVec a) {
     const uint8_t m[4] = {2, 3, 1, 1};
     const uint8_t im[4] = {14, 11, 13, 9};
     SemVec r;
@@ -2980,7 +2954,7 @@ static inline void sem_aes_mix(BiwaCpu* cpu, bool inverse, unsigned d, unsigned 
             r.b[4 * c + row] = v;
         }
     }
-    sem_vwrite(cpu, d, &r, true);
+    return r;
 }
 
 static inline uint32_t sem_rol32(uint32_t x, unsigned k) { return (x << k) | (x >> ((32 - k) & 31)); }
@@ -2991,8 +2965,7 @@ typedef struct SemWords {
     uint32_t w[4];
 } SemWords;
 
-static inline SemWords sem_words(const BiwaCpu* cpu, unsigned n) {
-    const SemVec v = sem_vread(cpu, n);
+static inline SemWords sem_words(SemVec v) {
     SemWords r;
     for (unsigned i = 0; i < 4; ++i) {
         r.w[i] = (uint32_t)sem_lane(&v, i, 4);
@@ -3000,22 +2973,23 @@ static inline SemWords sem_words(const BiwaCpu* cpu, unsigned n) {
     return r;
 }
 
-static inline void sem_set_words(BiwaCpu* cpu, unsigned d, const SemWords* x, unsigned count) {
+/* The first `count` words of `x`, the rest of the register clear. */
+static inline SemVec sem_from_words(const SemWords* x, unsigned count) {
     SemVec v = {{0}};
     for (unsigned i = 0; i < count; ++i) {
         sem_set_lane(&v, i, 4, x->w[i]);
     }
-    sem_vwrite(cpu, d, &v, count > 2);
+    return v;
 }
 
 enum { SEM_SHA1C, SEM_SHA1P, SEM_SHA1M };
 
 /* SHA1C, SHA1P, SHA1M: four rounds on abcd (Qd) and e (Sn) with W + K (Vm). */
-static inline void sem_sha1_hash(BiwaCpu* cpu, unsigned op, unsigned d, unsigned n, unsigned m) {
-    SemWords x = sem_words(cpu, d);
-    uint32_t y = (uint32_t)sem_v_get(cpu, n, 4);
-    const SemWords w = sem_words(cpu, m);
-    for (unsigned e = 0; e < 4; ++e) {
+static inline SemVec sem_sha1_hash(unsigned op, SemVec abcd, SemVec e, SemVec wk) {
+    SemWords x = sem_words(abcd);
+    uint32_t y = (uint32_t)sem_lane(&e, 0, 4);
+    const SemWords w = sem_words(wk);
+    for (unsigned i = 0; i < 4; ++i) {
         const uint32_t b = x.w[1];
         const uint32_t c = x.w[2];
         const uint32_t dd = x.w[3];
@@ -3031,7 +3005,7 @@ static inline void sem_sha1_hash(BiwaCpu* cpu, unsigned op, unsigned d, unsigned
                 t = (b & c) | ((b | c) & dd);
                 break;
         }
-        y = y + sem_rol32(x.w[0], 5) + t + w.w[e];
+        y = y + sem_rol32(x.w[0], 5) + t + w.w[i];
         x.w[1] = sem_rol32(x.w[1], 30);
         /* (Y : X) rotated left by 32 bits */
         const uint32_t top = x.w[3];
@@ -3041,42 +3015,42 @@ static inline void sem_sha1_hash(BiwaCpu* cpu, unsigned op, unsigned d, unsigned
         x.w[0] = y;
         y = top;
     }
-    sem_set_words(cpu, d, &x, 4);
+    return sem_from_words(&x, 4);
 }
 
 /* SHA1H: Sn rotated left by 30. */
-static inline void sem_sha1h(BiwaCpu* cpu, unsigned d, unsigned n) {
-    const SemWords x = {{sem_rol32((uint32_t)sem_v_get(cpu, n, 4), 30), 0, 0, 0}};
-    sem_set_words(cpu, d, &x, 1);
+static inline SemVec sem_sha1h(SemVec a) {
+    const SemWords x = {{sem_rol32((uint32_t)sem_lane(&a, 0, 4), 30), 0, 0, 0}};
+    return sem_from_words(&x, 1);
 }
 
-/* SHA1SU0 and SHA1SU1: the message schedule. */
-static inline void sem_sha1su0(BiwaCpu* cpu, unsigned d, unsigned n, unsigned m) {
-    const SemWords a = sem_words(cpu, d);
-    const SemWords b = sem_words(cpu, n);
-    const SemWords c = sem_words(cpu, m);
+/* SHA1SU0 and SHA1SU1: the message schedule (`d` is Vd's old value). */
+static inline SemVec sem_sha1su0(SemVec d, SemVec n, SemVec m) {
+    const SemWords a = sem_words(d);
+    const SemWords b = sem_words(n);
+    const SemWords c = sem_words(m);
     const SemWords t = {{a.w[2], a.w[3], b.w[0], b.w[1]}};
     SemWords r;
     for (unsigned i = 0; i < 4; ++i) {
         r.w[i] = t.w[i] ^ a.w[i] ^ c.w[i];
     }
-    sem_set_words(cpu, d, &r, 4);
+    return sem_from_words(&r, 4);
 }
 
-static inline void sem_sha1su1(BiwaCpu* cpu, unsigned d, unsigned n) {
-    const SemWords x = sem_words(cpu, d);
-    const SemWords y = sem_words(cpu, n);
+static inline SemVec sem_sha1su1(SemVec d, SemVec n) {
+    const SemWords x = sem_words(d);
+    const SemWords y = sem_words(n);
     const SemWords t = {{x.w[0] ^ y.w[1], x.w[1] ^ y.w[2], x.w[2] ^ y.w[3], x.w[3]}};
     const SemWords r = {{sem_rol32(t.w[0], 1), sem_rol32(t.w[1], 1), sem_rol32(t.w[2], 1),
                          sem_rol32(t.w[3], 1) ^ sem_rol32(t.w[0], 2)}};
-    sem_set_words(cpu, d, &r, 4);
+    return sem_from_words(&r, 4);
 }
 
 /* SHA256H (`part1`: X = Qd, Y = Qn, result X) and SHA256H2 (X = Qn, Y = Qd, result Y). */
-static inline void sem_sha256_hash(BiwaCpu* cpu, bool part1, unsigned d, unsigned n, unsigned m) {
-    SemWords x = sem_words(cpu, part1 ? d : n);
-    SemWords y = sem_words(cpu, part1 ? n : d);
-    const SemWords w = sem_words(cpu, m);
+static inline SemVec sem_sha256_hash(bool part1, SemVec d, SemVec n, SemVec m) {
+    SemWords x = sem_words(part1 ? d : n);
+    SemWords y = sem_words(part1 ? n : d);
+    const SemWords w = sem_words(m);
     for (unsigned e = 0; e < 4; ++e) {
         const uint32_t chs = ((y.w[1] ^ y.w[2]) & y.w[0]) ^ y.w[2];
         const uint32_t maj = (x.w[0] & x.w[1]) | ((x.w[0] | x.w[1]) & x.w[2]);
@@ -3095,32 +3069,32 @@ static inline void sem_sha256_hash(BiwaCpu* cpu, bool part1, unsigned d, unsigne
         x.w[0] = y_top;
         y.w[0] = x_top;
     }
-    sem_set_words(cpu, d, part1 ? &x : &y, 4);
+    return sem_from_words(part1 ? &x : &y, 4);
 }
 
-/* SHA256SU0 and SHA256SU1: the message schedule. */
-static inline void sem_sha256su0(BiwaCpu* cpu, unsigned d, unsigned n) {
-    const SemWords a = sem_words(cpu, d);
-    const SemWords b = sem_words(cpu, n);
+/* SHA256SU0 and SHA256SU1: the message schedule (`d` is Vd's old value). */
+static inline SemVec sem_sha256su0(SemVec d, SemVec n) {
+    const SemWords a = sem_words(d);
+    const SemWords b = sem_words(n);
     const SemWords t = {{a.w[1], a.w[2], a.w[3], b.w[0]}};
     SemWords r;
     for (unsigned i = 0; i < 4; ++i) {
         r.w[i] = (sem_ror32(t.w[i], 7) ^ sem_ror32(t.w[i], 18) ^ (t.w[i] >> 3)) + a.w[i];
     }
-    sem_set_words(cpu, d, &r, 4);
+    return sem_from_words(&r, 4);
 }
 
-static inline void sem_sha256su1(BiwaCpu* cpu, unsigned d, unsigned n, unsigned m) {
-    const SemWords a = sem_words(cpu, d);
-    const SemWords b = sem_words(cpu, n);
-    const SemWords c = sem_words(cpu, m);
+static inline SemVec sem_sha256su1(SemVec d, SemVec n, SemVec m) {
+    const SemWords a = sem_words(d);
+    const SemWords b = sem_words(n);
+    const SemWords c = sem_words(m);
     const SemWords t0 = {{b.w[1], b.w[2], b.w[3], c.w[0]}};
     SemWords r;
     for (unsigned i = 0; i < 4; ++i) {
         const uint32_t elt = i < 2 ? c.w[2 + i] : r.w[i - 2];
         r.w[i] = (sem_ror32(elt, 17) ^ sem_ror32(elt, 19) ^ (elt >> 10)) + a.w[i] + t0.w[i];
     }
-    sem_set_words(cpu, d, &r, 4);
+    return sem_from_words(&r, 4);
 }
 
 #ifdef __cplusplus

@@ -335,12 +335,23 @@ TEST(A64LoweringTest, WritesSimdFloatingPointAsC) {
               "sem_set_v(c, 0, t0);\n");  // fcvtzs v0.4s, v1.4s, #3
 }
 
-TEST(A64LoweringTest, RejectsReservedFieldsAndLeavesOtherGroups) {
+// Reserved fields, and the forms of extensions after ARMv8.0 (the A57 has only the crypto one), are
+// undefined: nothing goes to the backend.
+TEST(A64LoweringTest, RejectsReservedFieldsAndLaterExtensions) {
     biwa::a64::CallWriter writer;
     EXPECT_EQ(biwa::a64::Lower(writer, Op::ADD_imm, 0x91800000, 0), Lowered::kUndefined);  // shift 2
-    EXPECT_EQ(biwa::a64::Lower(writer, Op::AESE, 0x4E284820, 0), Lowered::kOther);         // aese v0.16b, v1.16b
+    EXPECT_EQ(biwa::a64::Lower(writer, Op::SDOT_vec, 0x4E829420, 0),
+              Lowered::kUndefined);  // sdot v0.4s, v1.16b, v2.16b
     writer.Commit();
     EXPECT_EQ(writer.text, "");
+    EXPECT_EQ(biwa::a64::Decode(0x4E829420), Op::SDOT_vec);
+}
+
+TEST(A64LoweringTest, WritesCryptoAsC) {
+    EXPECT_EQ(AsC(0x4E284820),
+              "sem_set_v(c, 0, sem_aes_round(false, sem_v(c, 0), sem_v(c, 1)));\n");  // aese v0.16b, v1.16b
+    EXPECT_EQ(AsC(0x5E023020),
+              "sem_set_v(c, 0, sem_sha1su0(sem_v(c, 0), sem_v(c, 1), sem_v(c, 2)));\n");  // sha1su0 v0.4s, v1.4s, v2.4s
 }
 
 TEST(A64LoweringTest, CallWriterRefusesAReadAfterAWrite) {
@@ -392,7 +403,7 @@ TEST(A64LoweringTest, EveryFormReadsBeforeItWrites) {
         }
         lowered_forms += lowered ? 1 : 0;
     }
-    EXPECT_EQ(lowered_forms, 567u);
+    EXPECT_EQ(lowered_forms, 581u);
 }
 
 }  // namespace
