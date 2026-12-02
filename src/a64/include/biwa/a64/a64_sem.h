@@ -448,13 +448,24 @@ static inline uint64_t sem_mulh(bool is_signed, uint64_t n, uint64_t m) {
    is not hoisted out of it, so a store by another thread (a flag a spin loop waits on) is seen.
    On x86 each is still one plain, unaligned-safe mov. */
 
+/* Sanitizer test builds (BIWA_GUEST_OFFSET) cannot map the guest window where it belongs:
+   AddressSanitizer's shadow memory covers 0x10_0000_0000. They map it elsewhere and every access
+   adds the difference, host = guest + biwa_guest_offset (0 unless a test sets it). Game
+   executables never do this. */
+#ifdef BIWA_GUEST_OFFSET
+extern uint64_t biwa_guest_offset;
+#define SEM_GUEST_OFFSET biwa_guest_offset
+#else
+#define SEM_GUEST_OFFSET 0
+#endif
+
 /* The only places that turn a guest address into a host pointer. Any address may arrive, 0
    included: an unmapped one faults on the host, and the runtime reports it as a guest data abort
    (docs/design/04-cpu-recompiler.md, "Memory accesses"). */
 /* NOLINTBEGIN(performance-no-int-to-ptr) */
 /* NOLINTBEGIN(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling) */
 /* NOLINTBEGIN(clang-analyzer-unix.cstring.NullArg) */
-static inline void* sem_host(uint64_t address) { return (void*)(uintptr_t)address; }
+static inline void* sem_host(uint64_t address) { return (void*)(uintptr_t)(address + SEM_GUEST_OFFSET); }
 
 typedef uint16_t sem_u16u __attribute__((aligned(1), may_alias));
 typedef uint32_t sem_u32u __attribute__((aligned(1), may_alias));

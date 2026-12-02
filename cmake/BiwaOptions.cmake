@@ -14,6 +14,19 @@ if(BIWA_SANITIZE)
     add_link_options(-fsanitize=${BIWA_SANITIZE})
 endif()
 
+# AddressSanitizer's shadow covers the guest window's address, so its builds reach guest memory at
+# an offset (biwa_guest_offset in biwa/a64/a64_sem.h).
+if(BIWA_SANITIZE MATCHES "address")
+    set(BIWA_GUEST_OFFSET_DEFAULT ON)
+else()
+    set(BIWA_GUEST_OFFSET_DEFAULT OFF)
+endif()
+option(BIWA_GUEST_OFFSET "Guest memory at an offset from guest addresses (sanitizer test builds)"
+    ${BIWA_GUEST_OFFSET_DEFAULT})
+if(BIWA_GUEST_OFFSET)
+    add_compile_definitions(BIWA_GUEST_OFFSET)
+endif()
+
 # Warnings for Biwa's own targets (never for third-party code).
 function(biwa_warnings target)
     target_compile_options(${target} PRIVATE

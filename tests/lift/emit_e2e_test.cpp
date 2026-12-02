@@ -148,17 +148,27 @@ void test_takeover(BiwaCpu* BIWA_RESTRICT c, uint64_t /*ret*/) { TakeoverEffect(
 
 namespace {
 
-// The program at its address, with its GOT slots and table as rtld and the build left them.
+// The program at its address, with its GOT slots and table as rtld and the build left them. With
+// BIWA_GUEST_OFFSET it lies wherever the system puts it, and guest accesses add the difference.
 class ProgramMemory {
    public:
     ProgramMemory() {
+#ifdef BIWA_GUEST_OFFSET
+        void* const at = nullptr;
+        const int fixed = 0;
+#else
         void* const at = reinterpret_cast<void*>(kProgramBase);  // NOLINT(performance-no-int-to-ptr): its address
-        void* p = mmap(at, biwa::test::kProgramSize, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-        if (p == at) {
+        const int fixed = MAP_FIXED_NOREPLACE;
+#endif
+        void* p =
+            mmap(at, biwa::test::kProgramSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | fixed, -1, 0);
+        if (p != MAP_FAILED && (at == nullptr || p == at)) {
             data_ = static_cast<std::uint8_t*>(p);
             const biwa::lift::Module module = biwa::test::Program();
             std::memcpy(data_, module.image.data(), module.image.size());
+#ifdef BIWA_GUEST_OFFSET
+            biwa_guest_offset = reinterpret_cast<std::uintptr_t>(p) - kProgramBase;
+#endif
         } else if (p != MAP_FAILED) {
             munmap(p, biwa::test::kProgramSize);
         }
@@ -166,6 +176,9 @@ class ProgramMemory {
     ~ProgramMemory() {
         if (data_ != nullptr) {
             munmap(data_, biwa::test::kProgramSize);
+#ifdef BIWA_GUEST_OFFSET
+            biwa_guest_offset = 0;
+#endif
         }
     }
     ProgramMemory(const ProgramMemory&) = delete;
