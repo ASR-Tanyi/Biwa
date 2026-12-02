@@ -84,6 +84,13 @@ void rt_call(BiwaCpu* BIWA_RESTRICT c, uint64_t target, uint64_t ret);
    longjmp branches there with that SP: the host frames in between are gone, and the caller goes to
    that site's label (docs/design/04-cpu-recompiler.md, "Leaving functions other than by RET"). */
 uint64_t rt_guarded_call(BiwaCpu* BIWA_RESTRICT c, BiwaLifted* function, uint64_t target, uint64_t ret, uint64_t owner);
+/* Around host code that guest code calls (a port's takeover or hook; inside the runtime, an SVC):
+   rt_host_enter folds the FP flags guest code raised into FPSR and gives host code the host's
+   default FP environment (round to nearest, no DAZ or FTZ, no flags), returning the guest's;
+   rt_host_leave gives it back, without the flags host code raised. The executable's tables wrap
+   every takeover in them (f_takeover_<name>), and lifted code every hook. */
+uint32_t rt_host_enter(BiwaCpu* BIWA_RESTRICT c);
+void rt_host_leave(BiwaCpu* BIWA_RESTRICT c, uint32_t guest);
 /* SVC #imm, with c->pc past it. */
 void rt_svc(BiwaCpu* BIWA_RESTRICT c, uint32_t imm);
 /* A guest exception at c->pc (the instruction), of `kind`. The lifted function returns right after,

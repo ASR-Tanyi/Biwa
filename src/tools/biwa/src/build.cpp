@@ -370,7 +370,11 @@ int Build(const Options& options, std::ostream& out, std::ostream& err) {
                                   .functions = table,
                                   .hooks = shared.hooks,
                                   .resume_sites = resume_sites,
+                                  .takeovers = {},
                                   .strict_fp = !shared.fast_fp};
+    for (const auto& [address, name] : linked->takeovers) {
+        tables.takeovers.insert(name);
+    }
     for (std::size_t i = 0; i < lifted.size(); ++i) {
         tables.modules.push_back({.name = lifted[i].name,
                                   .base = linked->modules[i].base,

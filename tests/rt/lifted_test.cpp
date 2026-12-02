@@ -6,6 +6,7 @@
 // runtime's interpreter alone does (with the takeover and the hook in both).
 
 #include <gtest/gtest.h>
+#include <immintrin.h>
 #include <sys/mman.h>
 
 #include <algorithm>
@@ -27,8 +28,18 @@ extern const unsigned strict_functions_count;
 extern const BiwaLiftedFunction fast_functions[];
 extern const unsigned fast_functions_count;
 
-void test_hook(BiwaCpu* BIWA_RESTRICT c) { c->x[0] *= 2; }
-void test_takeover(BiwaCpu* BIWA_RESTRICT c, uint64_t /*ret*/) { c->x[0] += 7; }
+// MXCSR as the hook and the takeover last saw it.
+unsigned g_hook_csr = 0;
+unsigned g_takeover_csr = 0;
+
+void test_hook(BiwaCpu* BIWA_RESTRICT c) {
+    g_hook_csr = _mm_getcsr();
+    c->x[0] *= 2;
+}
+void test_takeover(BiwaCpu* BIWA_RESTRICT c, uint64_t /*ret*/) {
+    g_takeover_csr = _mm_getcsr();
+    c->x[0] += 7;
+}
 }
 
 namespace {
@@ -184,6 +195,26 @@ TEST_F(RuntimeLiftedTest, StopsWhereTheInterpreterStops) {
     EXPECT_EQ(breaks.stop.value_or(GuestStop{}).detail, unsigned{BIWA_TRAP_BREAKPOINT});
     const Outcome undefined = Compare(biwa::test::kUndefined, 1);
     EXPECT_EQ(undefined.stop.value_or(GuestStop{}).detail, unsigned{BIWA_TRAP_UNDEFINED});
+}
+
+// Lifted code calls the port's takeover and hook in the host's default FP environment, whatever
+// FPCR says (here: flush to zero and rounding upwards, which the fast path puts into MXCSR).
+TEST_F(RuntimeLiftedTest, CallsPortCodeInTheHostsFpEnvironment) {
+    biwa::rt::SetCode({.functions = std::span(fast_functions, fast_functions_count),
+                       .hooks = kHooks,
+                       .strict_fp = false,
+                       .resume_sites = {}});
+    for (const std::uint64_t entry : {biwa::test::kTailTaken, biwa::test::kHooked}) {
+        BiwaCpu cpu{};
+        cpu.fpcr = SEM_FPCR_FZ | (1u << SEM_FPCR_RMODE_SHIFT);
+        cpu.x[30] = kStop;
+        cpu.pc = kProgramBase + entry;
+        g_hook_csr = 0;
+        g_takeover_csr = 0;
+        biwa::rt::Run(cpu, kStop);
+        EXPECT_EQ(entry == biwa::test::kTailTaken ? g_takeover_csr : g_hook_csr, 0x1F80U) << std::hex << entry;
+    }
+    biwa::rt::SetCode({});
 }
 
 }  // namespace

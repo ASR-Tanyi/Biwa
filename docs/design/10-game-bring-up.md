@@ -76,6 +76,7 @@ Before lifting, `biwa build` checks the work folder's title ID and build IDs aga
 - Hook code is C or C++ compiled into the game executable. It sees the same `BiwaCpu` and guest memory as lifted code, and the runtime's interface for ports: calling guest functions, logging, the platform.
 - A takeover has the signature of a lifted function (`void (BiwaCpu *restrict, uint64_t ret)`) and takes its arguments from the registers by the AArch64 calling convention; helpers give typed access.
 - A mid-function hook runs before the instruction at its address and may change registers and memory; the instruction then runs as usual.
+- Takeovers and hooks run in the host's default FP environment (round to nearest, no flush to zero), whatever the guest's `FPCR` says; the guest's comes back when they return ([04](04-cpu-recompiler.md)).
 
 ## What to learn about a game first
 

@@ -5,6 +5,10 @@
 
 #include <gtest/gtest.h>
 
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
+
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -293,6 +297,33 @@ TEST_F(DispatchTest, ResumesAtTheGuardedCallOfTheSitesFunction) {
     cpu.sp = 0x8000;
     EXPECT_EQ(run(memory_.base() + 0x200), 1101U);
 }
+
+#if defined(__x86_64__)
+// An SVC's handler and a hook run in the host's default FP environment, not the guest's (here,
+// rounding upwards), and the flags they raise stay out of FPSR.
+TEST_F(DispatchTest, GivesHostCodeTheHostsFpEnvironment) {
+    static unsigned svc_csr = 0;
+    static unsigned hook_csr = 0;
+    biwa::rt::SetSupervisorCall([](BiwaCpu& c, std::uint32_t /*imm*/) {
+        svc_csr = _mm_getcsr();
+        volatile double one = 1;
+        c.x[5] = static_cast<std::uint64_t>(one / 3 * 3);  // inexact on the host
+    });
+    const std::array<BiwaHookEntry, 1> hooks = {
+        {{memory_.base() + 0x84, [](BiwaCpu* BIWA_RESTRICT) { hook_csr = _mm_getcsr(); }}}};
+    biwa::rt::SetCode({.functions = {}, .hooks = hooks, .strict_fp = false});
+    const std::array<std::uint32_t, 2> code = {0xD4000021, 0xD65F03C0};  // svc #1; ret
+    memory_.Code(0x80, code);
+    BiwaCpu cpu{};
+    cpu.fpcr = 1u << 22;  // round upwards
+    cpu.x[30] = kStop;
+    cpu.pc = memory_.base() + 0x80;
+    biwa::rt::Run(cpu, kStop);
+    EXPECT_EQ(svc_csr, 0x1F80U);
+    EXPECT_EQ(hook_csr, 0x1F80U);
+    EXPECT_EQ(cpu.fpsr, 0U);
+}
+#endif
 
 TEST(CounterTest, CountsAt19Point2MHz) {
     const std::uint64_t first = rt_counter();

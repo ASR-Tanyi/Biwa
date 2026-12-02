@@ -16,6 +16,7 @@
 #include "biwa/a64/interpreter.h"
 #include "biwa/a64/lowering.h"
 #include "biwa/rt/coverage.h"
+#include "biwa/rt/host_fp.h"
 
 namespace biwa::rt {
 namespace {
@@ -131,6 +132,7 @@ void Interpret(BiwaCpu& c, std::uint64_t ret) {
         }
         if (!g_code.hooks.empty()) {
             if (BiwaHook* hook = HookAt(c.pc)) {
+                const HostFp host(c);
                 hook(&c);
             }
         }
@@ -265,8 +267,32 @@ uint64_t rt_guarded_call(BiwaCpu* BIWA_RESTRICT c, BiwaLifted* function, uint64_
     return 0;
 }
 
+uint32_t rt_host_enter(BiwaCpu* BIWA_RESTRICT c) {
+    sem_fp_fold(c);
+#if defined(__x86_64__)
+    const uint32_t guest = _mm_getcsr();
+    _mm_setcsr(SEM_MXCSR_MASKS);  // round to nearest, no DAZ or FTZ, no flags
+    return guest;
+#else
+    std::fesetround(FE_TONEAREST);
+    return 0;
+#endif
+}
+
+void rt_host_leave(BiwaCpu* BIWA_RESTRICT c, uint32_t guest) {
+#if defined(__x86_64__)
+    (void)c;
+    _mm_setcsr(guest);
+#else
+    (void)guest;
+    std::feclearexcept(FE_ALL_EXCEPT);
+    sem_host_set_rounding(c->fpcr);
+#endif
+}
+
 void rt_svc(BiwaCpu* BIWA_RESTRICT c, uint32_t imm) {
     if (const biwa::rt::SupervisorCall handler = biwa::rt::g_supervisor_call.load(std::memory_order_relaxed)) {
+        const biwa::rt::HostFp host(*c);
         handler(*c, imm);
         return;
     }

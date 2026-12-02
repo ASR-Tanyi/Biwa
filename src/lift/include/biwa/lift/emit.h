@@ -71,14 +71,24 @@ struct ExecutableTables {
     std::map<std::uint64_t, std::string> functions;
     std::map<std::uint64_t, std::string> hooks;
     std::map<std::uint64_t, std::uint64_t> resume_sites;  // resume site -> its function's entry
+    std::set<std::string> takeovers;                      // the port's takeover functions
     bool strict_fp = false;
+    std::string prefix = "f_";  // EmitOptions::prefix, for the takeovers' entries
 };
 
-// The tables as a C file of their own: the prototypes, then biwa_modules, biwa_functions,
-// biwa_hooks, biwa_resume_sites (each sorted, with its `_count`) and biwa_strict_fp.
+// The tables as a C file of their own: the prototypes and the takeovers' wrappers, then
+// biwa_modules, biwa_functions, biwa_hooks, biwa_resume_sites (each sorted, with its `_count`) and
+// biwa_strict_fp.
 std::string EmitTables(const ExecutableTables& tables);
 
-// This module's entries of the function table: its lifted functions, and the takeovers.
+// A takeover's entry, which lifted code and the table name: "<prefix>takeover_<name>", a wrapper
+// that calls the port's function between rt_host_enter and rt_host_leave.
+std::string TakeoverEntry(std::string_view prefix, std::string_view takeover);
+
+// The wrappers of these takeovers, with the port functions' prototypes, as C.
+std::string TakeoverWrappers(std::string_view prefix, const std::set<std::string>& takeovers);
+
+// This module's entries of the function table: its lifted functions, and the takeovers' entries.
 std::map<std::uint64_t, std::string> TableEntries(const Analysis& analysis, const EmitOptions& options);
 
 // This module's resume sites and the entries of their functions (those not taken over).

@@ -140,6 +140,15 @@ void rt_trap(BiwaCpu* BIWA_RESTRICT /*c*/, unsigned kind) {
 
 uint64_t rt_counter(void) { return 0; }
 
+uint32_t rt_host_enter(BiwaCpu* BIWA_RESTRICT c) {
+    sem_fp_fold(c);
+    const uint32_t guest = _mm_getcsr();
+    _mm_setcsr(0x1F80);
+    return guest;
+}
+
+void rt_host_leave(BiwaCpu* BIWA_RESTRICT /*c*/, uint32_t guest) { _mm_setcsr(guest); }
+
 void test_hook(BiwaCpu* BIWA_RESTRICT c) { HookEffect(*c); }
 
 void test_takeover(BiwaCpu* BIWA_RESTRICT c, uint64_t /*ret*/) { TakeoverEffect(*c); }
