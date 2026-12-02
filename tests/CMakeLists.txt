@@ -88,7 +88,7 @@ target_link_libraries(cli_test PRIVATE LZ4::lz4)  # the builders compress test d
 
 biwa_add_test(lift_test
     SOURCES lift/emit_program.cpp lift/emit_test.cpp lift/entries_test.cpp lift/functions_test.cpp
-            lift/module_test.cpp lift/port_test.cpp
+            lift/link_test.cpp lift/module_test.cpp lift/port_test.cpp
     DEPS lift)
 
 biwa_add_test(nx_test

@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+#include "biwa/lift/link.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <format>
+#include <optional>
+#include <utility>
+
+namespace biwa::lift {
+namespace {
+
+std::uint64_t AlignUp(std::uint64_t value, std::uint64_t alignment) {
+    return (value + alignment - 1) & ~(alignment - 1);
+}
+
+bool Exported(const Symbol& symbol) {
+    return symbol.defined && !symbol.name.empty() &&
+           (symbol.binding == kBindingGlobal || symbol.binding == kBindingWeak);
+}
+
+}  // namespace
+
+Result<Linked> Link(const std::map<std::string, const Module*>& modules, const Port& port) {
+    Linked linked;
+    std::uint64_t next = kCodeBase;
+    for (const std::string& name : ModuleNames()) {
+        const auto found = modules.find(name);
+        if (found == modules.end()) {
+            continue;
+        }
+        const Module& module = *found->second;
+        const std::uint64_t size = std::max<std::uint64_t>(module.image.size(), module.bss.end);
+        linked.modules.push_back({.name = name, .module = &module, .base = next, .size = size});
+        next = AlignUp(next + size, kModuleAlignment);
+    }
+
+    // name -> its binding: the first STB_GLOBAL export in load order, else the first STB_WEAK one
+    std::map<std::string, std::uint64_t> strong;
+    std::map<std::string, std::uint64_t> weak;
+    // name -> every export of it, for takeovers by symbol
+    std::map<std::string, std::vector<std::uint64_t>> exports;
+    for (const PlacedModule& placed : linked.modules) {
+        for (const Symbol& symbol : placed.module->symbols) {
+            if (Exported(symbol)) {
+                const std::uint64_t address = placed.base + symbol.value;
+                (symbol.binding == kBindingGlobal ? strong : weak).try_emplace(symbol.name, address);
+                exports[symbol.name].push_back(address);
+            }
+        }
+    }
+    const auto bind = [&](const std::string& name) -> std::optional<std::uint64_t> {
+        if (const auto found = strong.find(name); found != strong.end()) {
+            return found->second;
+        }
+        if (const auto found = weak.find(name); found != weak.end()) {
+            return found->second;
+        }
+        return std::nullopt;
+    };
+    for (const PlacedModule& placed : linked.modules) {
+        for (const Relocation& relocation : placed.module->relocations) {
+            if ((relocation.type != kRelocJumpSlot && relocation.type != kRelocGlobDat) || relocation.symbol == 0 ||
+                relocation.symbol >= placed.module->symbols.size()) {
+                continue;
+            }
+            const Symbol& symbol = placed.module->symbols[relocation.symbol];
+            if (symbol.binding == kBindingLocal) {
+                continue;  // bound within its module, if at all
+            }
+            if (const std::optional<std::uint64_t> address = bind(symbol.name)) {
+                linked.slots.emplace(placed.base + relocation.offset,
+                                     *address + static_cast<std::uint64_t>(relocation.addend));
+            }
+        }
+    }
+
+    for (std::size_t i = 0; i < port.takeovers.size(); ++i) {
+        const PortTakeover& takeover = port.takeovers[i];
+        if (const std::optional<PortLocation>& at = takeover.at) {
+            const auto placed = std::ranges::find(linked.modules, at->module, &PlacedModule::name);
+            if (placed == linked.modules.end()) {
+                return Failf(Errc::kInvalidArgument, "takeovers[{}]: there is no module {}", i, at->module);
+            }
+            linked.takeovers[placed->base + at->offset] = takeover.with;
+            continue;
+        }
+        const auto found = exports.find(takeover.symbol);
+        if (found == exports.end()) {
+            return Failf(Errc::kInvalidArgument, "takeovers[{}]: no module exports '{}'", i, takeover.symbol);
+        }
+        for (const std::uint64_t address : found->second) {
+            linked.takeovers.try_emplace(address, takeover.with);  // a takeover by address comes first
+        }
+    }
+    return linked;
+}
+
+}  // namespace biwa::lift
