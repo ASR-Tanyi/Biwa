@@ -19,6 +19,7 @@ Guest addresses are host addresses, so generated code accesses memory with no tr
 - At start-up, in the executable's first TLS callback (before its own threads start, and before most injected DLLs arrive), the runtime reserves one window of **64 GiB at `0x10_0000_0000`**. The callback sits in the same object as the function the runtime calls for the window, so the linker keeps it although the runtime is a static library; a test checks that it ran before `main`. It lies inside a 39-bit address space, as a Switch application's does, and away from where Windows places images and heaps. If the reservation fails, Biwa stops and says so.
 - Linux test builds with AddressSanitizer cannot have that range (ASan reserves it), so they place the window elsewhere and the memory accessors add the difference ([04](04-cpu-recompiler.md)). Only tests do this.
 - Inside it, pages are committed, decommitted and protected at 4 KiB granularity (`VirtualAlloc` with `MEM_COMMIT`, `VirtualFree` with `MEM_DECOMMIT`, `VirtualProtect`; never `MEM_RELEASE` on part of the reservation), matching Horizon's page size (`biwa/platform/virtual_memory.h`; `mmap` and `mprotect` on Linux, for tests).
+- The kernel keeps what each page is in memory blocks, as Horizon does: state, permission, attribute, and the counts of IPC and device mappings (`biwa/rt/memory_map.h`). Neighbouring pages whose properties are all equal form one block, except where a mapping starts, so two mappings side by side stay two blocks. `svcQueryMemory` answers from them; the state it reports is the low byte of the kernel's state, as in Horizon, and an address outside the window is one `Inaccessible` block from the window's end to the end of the 64-bit range.
 - `svcGetInfo` reports Horizon's regions from the table below, so the SDK lays itself out inside the window: the ASLR region (`InfoType` 12 / 13) is the whole window, and the heap (4 / 5), alias (2 / 3) and stack (14 / 15) regions lie inside it without overlapping (`biwa/rt/address_space.h`).
 
 | Region | Offset in the window | Size | Holds |
@@ -76,7 +77,7 @@ Per-process handle table with generation bits; pseudo-handles `0xFFFF8000` (curr
 | IPC | ConnectToNamedPort (0x1F), SendSyncRequest (0x21), SendSyncRequestWithUserBuffer (0x22), CloseHandle (0x16) |
 | Info, debug | ExitProcess (0x07), GetSystemTick (0x1E), GetProcessId (0x24), Break (0x26), OutputDebugString (0x27), GetInfo (0x29) |
 
-Any other SVC, or an unknown `GetInfo` id, stops with a report. The NPDM's SVC mask is checked too: a game calling an SVC it was not granted is a Biwa bug.
+Any other SVC, or a `GetInfo` type Horizon answers that Biwa does not report yet, stops with a report; types Atmosphère's kernel does not answer either return `InvalidEnumValue`, as there. The NPDM's SVC mask is checked too: a game calling an SVC it was not granted is a Biwa bug.
 
 ## IPC
 
