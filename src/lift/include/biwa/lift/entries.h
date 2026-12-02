@@ -22,6 +22,7 @@ enum class EntrySource : std::uint8_t {
     kAddress,      // an ADR or ADRP + ADD constant
     kCoverage,     // an address an earlier run entered the interpreter at
     kProfile,      // an extra entry from the game profile
+    kTakeover,     // a function the port's profile replaces, named by address
 };
 
 // "module entry", "symbol", "FDE", "call", "relocation", "address", "coverage", "profile".

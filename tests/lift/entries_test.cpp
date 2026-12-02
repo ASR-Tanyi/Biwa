@@ -54,6 +54,7 @@ TEST(EntriesTest, NamesSources) {
     EXPECT_EQ(biwa::lift::EntrySourceName(EntrySource::kModuleEntry), "module entry");
     EXPECT_EQ(biwa::lift::EntrySourceName(EntrySource::kFde), "FDE");
     EXPECT_EQ(biwa::lift::EntrySourceName(EntrySource::kProfile), "profile");
+    EXPECT_EQ(biwa::lift::EntrySourceName(EntrySource::kTakeover), "takeover");
 }
 
 }  // namespace

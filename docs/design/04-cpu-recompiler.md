@@ -81,7 +81,7 @@ Entry points, in order of trust:
 4. Relocation targets in `.text`: `R_AARCH64_RELATIVE` and `ABS64` values that point at code, such as vtables and function-pointer tables.
 5. `ADR` / `ADRP + ADD` constants that point into `.text` and decode as code, outside every FDE or at an FDE's start. Inside an FDE they are labels of that function (jump-table bases, mostly), not entries: FDE ranges are authoritative.
 6. Addresses from `coverage/<module>.tsv`, written by earlier runs (below).
-7. Extra entries from the port's profile.
+7. Extra entries from the port's profile, and the functions it takes over by address.
 
 Then recursive descent builds each function's control-flow graph:
 

@@ -60,6 +60,17 @@ Ports live in their own repositories, since each names a game. This repository h
 | `accept` | Service commands this game may have answered with success, each one logged when it happens |
 | `runtime` | `core_model` and `safepoints` ([05](05-runtime-os.md)), `strict_fp` ([04](04-cpu-recompiler.md)); the NVN API version ([06](06-gpu-nvn-vulkan.md)) and system version to report; an optional shader discovery plugin ([07](07-shaders.md)) |
 
+The profile is read strictly (`biwa/lift/port.h`), because a mistake in it would otherwise show up much later as a wrong lift:
+
+- An unknown key anywhere is an error, so a misspelt field fails instead of being ignored.
+- Offsets and sizes are hex strings and multiples of 4; module names are the ExeFS's; build IDs are the 64 hex digits `biwa info` prints.
+- Every module a place names is pinned by every version, since an offset means nothing without its build.
+- Patches do not overlap; an address has at most one hook and at most one takeover, and a symbol at most one takeover; no function is both a hook and a takeover (they have different signatures).
+- `entry_size`, `count`, `signed` and `shift` of a jump table: 1, 2 or 4 bytes; at least one entry; false and 0 when left out.
+- `runtime` and every list may be left out; the switches are then off and the versions `from-sdk` and `from-cnmt`.
+
+Before lifting, `biwa build` checks the work folder's title ID and build IDs against `versions`, and each place against its module: code addresses in `.text`, a jump table's entries anywhere in the image. A takeover by address is a function entry, so the function it replaces is known even when nothing else leads to it.
+
 ## Hooks
 
 - Hook code is C or C++ compiled into the game executable. It sees the same `BiwaCpu` and guest memory as lifted code, and the runtime's interface for ports: calling guest functions, logging, the platform.
