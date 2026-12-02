@@ -295,6 +295,7 @@ struct CallWriter {
     template <class... Params, class... Args>
     void Do(Semantic<void (*)(Params...)> semantic, const Args&... args) {
         static_assert(sizeof...(Params) == sizeof...(Args));
+        BeforeAnyWrite(semantic.name);
         Value call{};
         text += semantic.name;
         text += '(';
@@ -304,6 +305,7 @@ struct CallWriter {
     }
 
     void TrapIf(const Value& condition, Trap trap) {
+        BeforeAnyWrite("TrapIf");
         text += std::format("if ({}) {};\n", condition.text, trap == Trap::kAlignment ? "BIWA_ALIGNMENT_FAULT()" : "");
     }
 
@@ -339,7 +341,10 @@ struct CallWriter {
     }
     void Return(Value target) { Branch("BIWA_RETURN(", ");", std::move(target)); }
     void SupervisorCall(unsigned imm) { Branch("BIWA_SVC(", ");", Value{Literal(imm), "uint64_t"}); }
-    void Raise(Trap trap) { text += trap == Trap::kBreakpoint ? "BIWA_BREAKPOINT();\n" : "BIWA_ALIGNMENT_FAULT();\n"; }
+    void Raise(Trap trap) {
+        BeforeAnyWrite("Raise");
+        text += trap == Trap::kBreakpoint ? "BIWA_BREAKPOINT();\n" : "BIWA_ALIGNMENT_FAULT();\n";
+    }
 
     // FPSR and the counter are read once, in order (MRS FPSR folds the host's flags first); FPCR
     // and FPSR are written through the emitter's own operations.
@@ -442,8 +447,18 @@ struct CallWriter {
     void Branch(std::string before, std::string after, Value value) {
         Write(std::move(before), std::move(after), kNone, std::move(value));
     }
+    // Statements are written at once and register writes at Commit, so an effect after a write
+    // would come out ahead of it: the lowering makes every access, store and trap before its first
+    // write, and CallWriter holds it to that.
+    void BeforeAnyWrite(std::string_view what) const {
+        if (!pending_.empty()) {
+            throw std::logic_error("lowering makes an access, store or trap after a write: " + std::string(what));
+        }
+    }
+
     // A value computed once, here, into a temporary.
     Value Statement(const Value& value) {
+        BeforeAnyWrite(value.text);
         Value temporary{std::format("t{}", temporaries_++), value.type, {}, true};
         text += std::format("const {} {} = {};\n", value.type, temporary.text, value.text);
         return temporary;

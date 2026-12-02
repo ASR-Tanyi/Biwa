@@ -261,6 +261,23 @@ TEST(A64LoweringTest, CallWriterRefusesAReadAfterAWrite) {
     EXPECT_THROW((void)writer.ReadX(2), std::logic_error);
 }
 
+// Statements are written at once and register writes at Commit: an access, store or trap after a
+// write would come out ahead of it, so CallWriter refuses them.
+TEST(A64LoweringTest, CallWriterRefusesAnEffectAfterAWrite) {
+    const auto after_a_write = [](auto effect) {
+        biwa::a64::CallWriter writer;
+        writer.WriteX(2, biwa::a64::CallWriter::Const(1));
+        effect(writer);
+    };
+    using biwa::a64::CallWriter;
+    EXPECT_THROW(after_a_write([](CallWriter& w) { w.Do(BIWA_SEM(sem_clrex), biwa::a64::kState); }), std::logic_error);
+    EXPECT_THROW(after_a_write([](CallWriter& w) { (void)w.Access(BIWA_SEM(sem_load), CallWriter::Const(8), 3u, 1u); }),
+                 std::logic_error);
+    EXPECT_THROW(after_a_write([](CallWriter& w) { w.Raise(biwa::a64::Trap::kBreakpoint); }), std::logic_error);
+    EXPECT_THROW(after_a_write([](CallWriter& w) { w.TrapIf(CallWriter::Const(1), biwa::a64::Trap::kAlignment); }),
+                 std::logic_error);
+}
+
 // Every encoding of every form: no read after a write, and nothing given to the backend for an
 // encoding it rejects.
 TEST(A64LoweringTest, EveryFormReadsBeforeItWrites) {
