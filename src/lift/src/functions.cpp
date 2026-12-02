@@ -12,6 +12,7 @@
 #include <optional>
 #include <set>
 
+#include "biwa/a64/a64_sem.h"
 #include "biwa/a64/decoder.h"
 
 namespace biwa::lift {
@@ -65,6 +66,10 @@ Instruction Classify(std::optional<Op> op, std::uint32_t word, std::uint64_t add
         case Op::BL:
             return {.flow = Flow::kCall, .target = Target(address, word, 0, 26)};
         case Op::B_cond:
+            if ((word & 15) >= 14) {  // B.AL and B.NV always branch
+                return {.flow = Flow::kBranch, .target = Target(address, word, 5, 19)};
+            }
+            return {.flow = Flow::kConditional, .target = Target(address, word, 5, 19)};
         case Op::CBZ:
         case Op::CBNZ:
             return {.flow = Flow::kConditional, .target = Target(address, word, 5, 19)};
@@ -192,7 +197,30 @@ bool MayWrite(const Insn& insn, unsigned r) {
     }
     const std::uint32_t w = insn.word;
     if (((w >> 25) & 5) == 4 && ((w >> 26) & 1) != 0) {
-        return insn.Rn() == r;  // SIMD & FP load or store: only a writeback changes a general register
+        // SIMD & FP load or store: only a writeback changes a general register.
+        switch (*insn.op) {
+            case Op::STR_imm_fpsimd_1:  // pre- and post-indexed
+            case Op::LDR_imm_fpsimd_1:
+            case Op::STx_mult_2:  // the structure forms with a post-index register
+            case Op::LDx_mult_2:
+            case Op::ST1_sngl_2:
+            case Op::ST2_sngl_2:
+            case Op::ST3_sngl_2:
+            case Op::ST4_sngl_2:
+            case Op::LD1_sngl_2:
+            case Op::LD2_sngl_2:
+            case Op::LD3_sngl_2:
+            case Op::LD4_sngl_2:
+            case Op::LD1R_2:
+            case Op::LD2R_2:
+            case Op::LD3R_2:
+            case Op::LD4R_2:
+                return insn.Rn() == r;
+            case Op::STP_LDP_fpsimd:
+                return ((w >> 23) & 3) != 2 && insn.Rn() == r;  // all but the signed-offset form
+            default:
+                return false;
+        }
     }
     if (((w >> 25) & 7) == 7) {  // SIMD & FP data processing: a few forms write a general register
         switch (*insn.op) {
@@ -227,6 +255,10 @@ bool MayWrite(const Insn& insn, unsigned r) {
         case Op::RET:
         case Op::NOP:
         case Op::HINT:
+        case Op::CCMP_reg:  // bits 4..0 are the flags to set, not a register
+        case Op::CCMN_reg:
+        case Op::CCMP_imm:
+        case Op::CCMN_imm:
             return false;
         case Op::STRx_reg:  // with LDRx_reg: STR, LDR, LDRS and PRFM (register offset), by opc
         case Op::LDRx_reg: {
@@ -308,6 +340,9 @@ std::optional<std::size_t> Writer(const std::vector<Insn>& slice, std::size_t be
 
 // The address `r` holds before slice[before], when the slice builds it with ADR, or ADRP and ADDs.
 std::optional<std::uint64_t> Constant(const std::vector<Insn>& slice, std::size_t before, unsigned r) {
+    if (r == 31) {
+        return std::nullopt;  // SP or XZR: no address the slice builds
+    }
     const std::optional<std::size_t> writer = Writer(slice, before, r);
     if (!writer) {
         return std::nullopt;
@@ -320,7 +355,7 @@ std::optional<std::uint64_t> Constant(const std::vector<Insn>& slice, std::size_
     if (insn.op == Op::ADRP) {
         return (insn.at & ~std::uint64_t{0xFFF}) + (SignExtend(imm21, 21) << 12);
     }
-    if (insn.op == Op::ADD_imm && (insn.word >> 31) != 0) {
+    if (insn.op == Op::ADD_imm && (insn.word >> 31) != 0 && ((insn.word >> 22) & 3) <= 1) {
         const std::optional<std::uint64_t> base = Constant(slice, *writer, insn.Rn());
         if (base) {
             return *base + (std::uint64_t{(insn.word >> 10) & 0xFFF} << (((insn.word >> 22) & 1) * 12));
@@ -344,7 +379,8 @@ std::optional<std::uint64_t> LowBitsMask(const Insn& insn) {
     const unsigned n = (w >> 22) & 1;
     const unsigned immr = (w >> 16) & 0x3F;
     const unsigned imms = (w >> 10) & 0x3F;
-    if ((insn.op != Op::AND_imm && insn.op != Op::UBFM) || immr != 0 || n != (sf ? 1u : 0u) || (!sf && imms >= 31)) {
+    if ((insn.op != Op::AND_imm && insn.op != Op::UBFM) || immr != 0 || n != (sf ? 1u : 0u) || (!sf && imms >= 31) ||
+        (insn.op == Op::AND_imm && imms == 63)) {  // all ones: a reserved logical immediate
         return std::nullopt;
     }
     return imms == 63 ? ~std::uint64_t{0} : (std::uint64_t{1} << (imms + 1)) - 1;
@@ -413,6 +449,9 @@ std::optional<std::uint64_t> Bound(const std::vector<Insn>& slice, std::size_t l
         return std::nullopt;
     }
     const Insn& compare = slice[*c];
+    if (compare.Rn() == 31 || index == 31) {
+        return std::nullopt;  // CMP of SP, or an index of XZR: no table index
+    }
     // The index and the compared register must hold the same value, up to low-bit masks that
     // keep the index no larger than the compared value.
     Root compared = Trace(slice, *c, compare.Rn());
@@ -502,11 +541,7 @@ std::optional<JumpTable> MatchJumpTable(const Code& code, std::uint64_t at) {
             if (opc == 3) {
                 value &= 0xFFFFFFFF;  // sign-extended to 32 bits only
             }
-            if (extend == 2) {
-                value &= 0xFFFFFFFF;  // UXTW
-            } else if (extend == 6) {
-                value = SignExtend(value, 32);  // SXTW
-            }
+            value = sem_extend(value, extend, 0);  // the ADD's extend (UXTX for a shifted ADD)
             const std::uint64_t target = jt.base + (value << shift);
             valid = code.Contains(target) && (fde == code.FdeCount() || code.FdeOf(target) == fde);
             jt.targets.push_back(target);
@@ -534,9 +569,11 @@ std::optional<std::uint64_t> MatchPlt(const Code& code, std::uint64_t at) {
     const std::uint32_t adrp = code.Word(at - 12);
     const unsigned target = (br >> 5) & 31;
     const unsigned page = adrp & 31;
-    const bool shape = a64::Decode(adrp) == Op::ADRP && (ldr & 0xFFC00000) == 0xF9400000 && (ldr & 31) == target &&
-                       ((ldr >> 5) & 31) == page && (add & 0xFFC00000) == 0x91000000 && (add & 31) == page &&
-                       ((add >> 5) & 31) == page;
+    // The ADD and the LDR both take the slot's low 12 bits (the LDR's scaled by 8).
+    const bool shape = a64::Decode(adrp) == Op::ADRP && page != 31 && target != 31 &&
+                       (ldr & 0xFFC00000) == 0xF9400000 && (ldr & 31) == target && ((ldr >> 5) & 31) == page &&
+                       (add & 0xFFC00000) == 0x91000000 && (add & 31) == page && ((add >> 5) & 31) == page &&
+                       ((add >> 10) & 0xFFF) == ((ldr >> 10) & 0xFFF) * 8;
     if (!shape) {
         return std::nullopt;
     }
@@ -739,6 +776,7 @@ Analysis Analyze(const Module& module, const std::vector<Entry>& seeds) {
     }
     analysis.functions.reserve(analysis.entries.size());
     for (const Entry& entry : analysis.entries) {
+        found.clear();  // every entry is known by now
         analysis.functions.push_back(Build(code, entry.address, accepted, found));
     }
     return analysis;

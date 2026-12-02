@@ -273,6 +273,46 @@ TEST(FunctionsTest, FollowsJumpTablesAndPltStubs) {
               (std::vector<JumpTable>{{0x1E0, 0x1000, 0x1E4, 1, false, 2, 3, {0x1E4, 0x1EC, 0x1F4}}}));
 }
 
+// B.AL and B.NV always branch: the code after them is not reached through them.
+TEST(FunctionsTest, TakesBAlAsABranch) {
+    Module module = TestModule();
+    const std::uint32_t b_al = 0x5400004E;  // b.al 0x14, in place of b 0x14
+    std::memcpy(&module.image[0x0C], &b_al, 4);
+    const biwa::lift::Analysis analysis = biwa::lift::Analyze(module, Seeds());
+    EXPECT_EQ(analysis.functions[0].blocks[1], (Block{0x08, 0x10, BlockExit::kBranch, 0x14}));
+}
+
+// The slice looks past instructions that only seem to write the index: CCMN's flags field and a
+// SIMD load's base register without writeback.
+TEST(FunctionsTest, SeesPastInstructionsThatDoNotWriteTheIndex) {
+    for (const std::uint32_t word : {0xBA400828u, 0xFD400100u}) {  // ccmn x1, #0, #8, eq; ldr d0, [x8]
+        Module module = JumpTableModule();
+        std::memcpy(&module.image[0x0C], &word, 4);  // in place of the nop after mov w8, w0
+        const biwa::lift::Analysis analysis = biwa::lift::Analyze(module, {{0x000, EntrySource::kModuleEntry, 0}});
+        EXPECT_EQ(analysis.functions[0].jump_tables.size(), 1u) << std::hex << word;
+    }
+}
+
+// The ADD's extend applies to the loaded entry: SXTB makes 0xFE a step back.
+TEST(FunctionsTest, ExtendsTableEntriesAsTheAddDoes) {
+    Module module = JumpTableModule();
+    const std::uint32_t add = 0x8B2B894A;  // add x10, x10, w11, sxtb #2
+    std::memcpy(&module.image[0x1C], &add, 4);
+    module.image[0x1003] = std::byte{0xFE};
+    const biwa::lift::Analysis analysis = biwa::lift::Analyze(module, {{0x000, EntrySource::kModuleEntry, 0}});
+    ASSERT_EQ(analysis.functions[0].jump_tables.size(), 1u);
+    EXPECT_EQ(analysis.functions[0].jump_tables[0].targets, (std::vector<std::uint64_t>{0x1C, 0x24, 0x2C, 0x34}));
+}
+
+// A PLT stub's ADD and LDR name the same slot; otherwise it is no stub.
+TEST(FunctionsTest, RecognisesOnlyConsistentPltStubs) {
+    Module module = JumpTableModule();
+    const std::uint32_t add = 0x91008210;  // add x16, x16, #0x20, while the LDR reads #0x18
+    std::memcpy(&module.image[0x188], &add, 4);
+    const biwa::lift::Analysis analysis = biwa::lift::Analyze(module, {{0x180, EntrySource::kProfile, 0}});
+    EXPECT_EQ(analysis.functions[0].blocks, (std::vector<Block>{{0x180, 0x190, BlockExit::kIndirect, 0}}));
+}
+
 // A table whose bounds check is missing, or whose entries leave the function, stays an indirect
 // jump through dispatch.
 TEST(FunctionsTest, LeavesTablesItCannotBoundIndirect) {
