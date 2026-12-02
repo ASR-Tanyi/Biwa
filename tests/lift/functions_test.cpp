@@ -328,4 +328,48 @@ TEST(FunctionsTest, LeavesTablesItCannotBoundIndirect) {
     EXPECT_EQ(analysis.functions[1].blocks[2], (Block{0x90, 0xA8, BlockExit::kIndirect, 0}));
 }
 
+// Ignored ranges are data: no entries there, and the code before them stops where they start.
+TEST(FunctionsTest, LeavesIgnoredRangesAlone) {
+    std::vector<Entry> seeds = Seeds();
+    seeds.push_back({0x08, EntrySource::kProfile, 0});
+    const biwa::lift::AnalysisOptions options{.ignored = {{0x90, 0x94}, {0x08, 0x10}}, .jump_tables = {}};
+    const biwa::lift::Analysis analysis = biwa::lift::Analyze(TestModule(), seeds, options);
+    const std::vector<Entry> entries = {
+        {0x00, EntrySource::kModuleEntry, 0}, {0x40, EntrySource::kFde, 1},        {0x60, EntrySource::kFde, 2},
+        {0x80, EntrySource::kCall, 0x44},     {0xA4, EntrySource::kAddress, 0x1C},
+    };
+    EXPECT_EQ(analysis.entries, entries);
+    ASSERT_EQ(analysis.functions.size(), entries.size());
+    // CBZ's fallthrough is data, and with the B gone, 0x14 is no label.
+    EXPECT_EQ(analysis.functions[0].blocks, (std::vector<Block>{{0x00, 0x08, BlockExit::kConditional, 0x10},
+                                                                {0x10, 0x24, BlockExit::kTailCall, 0x60}}));
+}
+
+// A table the profile gives is used for its BR, though the slice finds none there; targets that
+// are not code are left to dispatch.
+TEST(FunctionsTest, UsesTheProfilesJumpTables) {
+    Module module = JumpTableModule();
+    const std::uint32_t nop = 0xD503201F;
+    std::memcpy(&module.image[0x000], &nop, 4);  // f without its CMP
+    module.image[0x1004] = std::byte{0xFF};      // a fifth entry, far outside .text
+    const biwa::lift::AnalysisOptions options{
+        .ignored = {},
+        .jump_tables = {
+            {.branch = 0x20, .table = 0x1000, .base = 0x24, .entry_size = 1, .shift = 2, .count = 5, .targets = {}}}};
+    const biwa::lift::Analysis analysis = biwa::lift::Analyze(module, {{0x000, EntrySource::kModuleEntry, 0}}, options);
+    ASSERT_EQ(analysis.functions.size(), 1u);
+    EXPECT_EQ(analysis.functions[0].blocks[1], (Block{0x08, 0x24, BlockExit::kJumpTable, 0x1000}));
+    EXPECT_EQ(analysis.functions[0].jump_tables,
+              (std::vector<JumpTable>{{0x20, 0x1000, 0x24, 1, false, 2, 5, {0x24, 0x2C, 0x34, 0x3C}}}));
+
+    // Signed entries step back from the base.
+    module.image[0x1003] = std::byte{0xFE};
+    biwa::lift::AnalysisOptions back = options;
+    back.jump_tables[0].is_signed = true;
+    back.jump_tables[0].count = 4;
+    EXPECT_EQ(
+        biwa::lift::Analyze(module, {{0x000, EntrySource::kModuleEntry, 0}}, back).functions[0].jump_tables[0].targets,
+        (std::vector<std::uint64_t>{0x1C, 0x24, 0x2C, 0x34}));
+}
+
 }  // namespace

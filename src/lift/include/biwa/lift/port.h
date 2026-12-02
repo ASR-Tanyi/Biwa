@@ -15,6 +15,7 @@
 #include "biwa/core/error.h"
 #include "biwa/core/json.h"
 #include "biwa/lift/entries.h"
+#include "biwa/lift/functions.h"
 #include "biwa/lift/module.h"
 
 namespace biwa::lift {
@@ -131,5 +132,12 @@ Status CheckPlaces(const Port& port, const std::map<std::string, const Module*>&
 // takeovers by address (EntrySource::kTakeover, `from` their index), so a function replaced by
 // address is a known function even when nothing else leads to it.
 std::vector<Entry> ProfileEntries(const Port& port, std::string_view module);
+
+// The profile's ignored ranges and jump tables in `module`, for Analyze.
+AnalysisOptions ProfileAnalysisOptions(const Port& port, std::string_view module);
+
+// Writes the profile's patches for `module` over its image, before the analysis. A patch outside
+// the image is Errc::kInvalidArgument (CheckPlaces keeps them in .text).
+Status ApplyPatches(const Port& port, std::string_view module, Module& target);
 
 }  // namespace biwa::lift

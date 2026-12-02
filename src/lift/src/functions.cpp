@@ -89,20 +89,52 @@ Instruction Classify(std::optional<Op> op, std::uint32_t word, std::uint64_t add
 
 bool EndsBlock(Flow flow) { return flow != Flow::kNext && flow != Flow::kCall; }
 
-// The module's code: .text words and its FDEs.
+// The module's code: .text words outside the ignored ranges, its FDEs, and the given jump tables.
 class Code {
    public:
-    explicit Code(const Module& module) : module_(module) {
+    Code(const Module& module, const AnalysisOptions& options) : module_(module), ignored_(options.ignored) {
         for (const Fde& fde : module.fdes) {
             boundaries_.push_back(fde.begin);
             boundaries_.push_back(fde.begin + fde.size);
         }
         std::ranges::sort(boundaries_);
+        std::ranges::sort(ignored_, {}, &Range::begin);
+        for (const JumpTable& table : options.jump_tables) {
+            given_.emplace(table.branch, table);
+        }
     }
 
-    // Whether `address` is an instruction slot in .text.
+    // Whether `address` is an instruction slot in .text, outside the ignored ranges.
     [[nodiscard]] bool Contains(std::uint64_t address) const {
-        return address % 4 == 0 && module_.text.Contains(address) && address + 4 <= module_.image.size();
+        if (address % 4 != 0 || !module_.text.Contains(address) || address + 4 > module_.image.size()) {
+            return false;
+        }
+        const auto after = std::ranges::upper_bound(ignored_, address, {}, &Range::begin);
+        return std::none_of(ignored_.begin(), after, [&](const Range& range) { return range.Contains(address); });
+    }
+
+    // The jump table given for the BR at `at`, with its targets read: those in code, sorted.
+    [[nodiscard]] std::optional<JumpTable> GivenTable(std::uint64_t at) const {
+        const auto found = given_.find(at);
+        if (found == given_.end()) {
+            return std::nullopt;
+        }
+        JumpTable table = found->second;
+        table.targets.clear();
+        for (std::uint64_t i = 0; i < table.count; ++i) {
+            const std::optional<std::uint64_t> raw = Read(table.table + i * table.entry_size, table.entry_size);
+            if (!raw) {
+                break;
+            }
+            const std::uint64_t value = table.is_signed ? SignExtend(*raw, 8 * table.entry_size) : *raw;
+            if (const std::uint64_t target = table.base + (value << table.shift); Contains(target)) {
+                table.targets.push_back(target);
+            }
+        }
+        std::ranges::sort(table.targets);
+        const auto [first, last] = std::ranges::unique(table.targets);
+        table.targets.erase(first, last);
+        return table;
     }
 
     [[nodiscard]] std::uint32_t Word(std::uint64_t address) const {
@@ -176,6 +208,8 @@ class Code {
    private:
     const Module& module_;
     std::vector<std::uint64_t> boundaries_;
+    std::vector<Range> ignored_;  // by start
+    std::map<std::uint64_t, JumpTable> given_;
 };
 
 // An instruction of a backward slice.
@@ -634,9 +668,15 @@ Function Build(const Code& code, std::uint64_t entry, const std::map<std::uint64
                 tracked |= 1u << (word & 31);
             }
             if (instruction.flow == Flow::kIndirect) {
-                if (const std::optional<std::uint64_t> slot = MatchPlt(code, at)) {
+                // A table the profile gives, a PLT stub, or a table the slice finds.
+                std::optional<JumpTable> table = code.GivenTable(at);
+                const std::optional<std::uint64_t> slot = table ? std::nullopt : MatchPlt(code, at);
+                if (!table && !slot) {
+                    table = MatchJumpTable(code, at);
+                }
+                if (slot) {
                     instruction = {.flow = Flow::kImport, .target = *slot};
-                } else if (std::optional<JumpTable> table = MatchJumpTable(code, at)) {
+                } else if (table) {
                     instruction = {.flow = Flow::kJumpTable, .target = table->table};
                     for (const std::uint64_t target : table->targets) {
                         leaders.insert(target);
@@ -738,8 +778,8 @@ Function Build(const Code& code, std::uint64_t entry, const std::map<std::uint64
 
 }  // namespace
 
-Analysis Analyze(const Module& module, const std::vector<Entry>& seeds) {
-    const Code code(module);
+Analysis Analyze(const Module& module, const std::vector<Entry>& seeds, const AnalysisOptions& options) {
+    const Code code(module, options);
     std::map<std::uint64_t, Entry> entries;
     std::vector<std::uint64_t> work;
     for (const Entry& seed : seeds) {

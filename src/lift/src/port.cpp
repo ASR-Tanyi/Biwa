@@ -523,4 +523,47 @@ std::vector<Entry> ProfileEntries(const Port& port, std::string_view module) {
     return entries;
 }
 
+AnalysisOptions ProfileAnalysisOptions(const Port& port, std::string_view module) {
+    AnalysisOptions options;
+    for (const PortRange& range : port.ignored) {
+        if (range.at.module == module) {
+            options.ignored.push_back({.begin = range.at.offset, .end = range.at.offset + range.size});
+        }
+    }
+    for (const PortJumpTable& table : port.jump_tables) {
+        if (table.branch.module == module) {
+            options.jump_tables.push_back({.branch = table.branch.offset,
+                                           .table = table.table,
+                                           .base = table.base,
+                                           .entry_size = table.entry_size,
+                                           .is_signed = table.is_signed,
+                                           .shift = table.shift,
+                                           .count = table.count,
+                                           .targets = {}});
+        }
+    }
+    return options;
+}
+
+Status ApplyPatches(const Port& port, std::string_view module, Module& target) {
+    for (std::size_t i = 0; i < port.patches.size(); ++i) {
+        const PortPatch& patch = port.patches[i];
+        if (patch.at.module != module) {
+            continue;
+        }
+        const std::uint64_t size = 4 * patch.words.size();
+        if (patch.at.offset > target.image.size() || size > target.image.size() - patch.at.offset) {
+            return Invalid(std::format("patches[{}]: {:#x}..{:#x} is outside {}'s image", i, patch.at.offset,
+                                       patch.at.offset + size, module));
+        }
+        for (std::size_t w = 0; w < patch.words.size(); ++w) {
+            const std::uint32_t word = patch.words[w];
+            for (std::size_t b = 0; b < 4; ++b) {
+                target.image[patch.at.offset + (4 * w) + b] = static_cast<std::byte>(word >> (8 * b));
+            }
+        }
+    }
+    return {};
+}
+
 }  // namespace biwa::lift

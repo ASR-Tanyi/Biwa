@@ -363,4 +363,41 @@ TEST(PortTest, ReadsTheFile) {
     EXPECT_FALSE(biwa::lift::ReadPort(dir / "missing.json"));
 }
 
+TEST(PortTest, GivesTheAnalysisItsIgnoredRangesAndJumpTables) {
+    Json json = Minimal();
+    json.update(Json::parse(R"({
+        "ignored": [{"module": "main", "offset": "0x200", "size": "0x40"}, {"module": "sdk", "offset": "0x0", "size": "0x4"}],
+        "jump_tables": [{"module": "main", "branch": "0x100", "table": "0x2000", "entry_size": 2, "signed": true,
+                         "base": "0x104", "shift": 2, "count": 3}]
+    })"));
+    const biwa::Result<Port> port = ParsePort(json);
+    ASSERT_TRUE(port) << port.error();
+    const biwa::lift::AnalysisOptions main = biwa::lift::ProfileAnalysisOptions(*port, "main");
+    ASSERT_EQ(main.ignored.size(), 1U);
+    EXPECT_EQ(main.ignored[0].begin, 0x200U);
+    EXPECT_EQ(main.ignored[0].end, 0x240U);
+    EXPECT_EQ(main.jump_tables, (std::vector<biwa::lift::JumpTable>{{0x100, 0x2000, 0x104, 2, true, 2, 3, {}}}));
+    const biwa::lift::AnalysisOptions sdk = biwa::lift::ProfileAnalysisOptions(*port, "sdk");
+    EXPECT_EQ(sdk.ignored.size(), 1U);
+    EXPECT_TRUE(sdk.jump_tables.empty());
+}
+
+TEST(PortTest, PatchesTheImage) {
+    const biwa::Result<Port> port =
+        ParsePort(With("patches", R"([{"module": "main", "offset": "0x4", "words": ["0x52800020", "0xD65F03C0"]},
+                                      {"module": "sdk", "offset": "0x0", "words": ["0xFFFFFFFF"]}])"));
+    ASSERT_TRUE(port) << port.error();
+    Module main;
+    main.image.resize(0x10);
+    ASSERT_TRUE(biwa::lift::ApplyPatches(*port, "main", main));
+    const std::vector<std::uint8_t> expected = {0, 0, 0, 0, 0x20, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6, 0, 0, 0, 0};
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_EQ(main.image[i], std::byte{expected[i]}) << i;
+    }
+    main.image.resize(0x8);
+    const biwa::Status outside = biwa::lift::ApplyPatches(*port, "main", main);
+    ASSERT_FALSE(outside);
+    EXPECT_EQ(outside.error().message(), "patches[0]: 0x4..0xc is outside main's image");
+}
+
 }  // namespace

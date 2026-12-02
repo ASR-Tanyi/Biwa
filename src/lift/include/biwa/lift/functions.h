@@ -62,11 +62,21 @@ struct Analysis {
     std::vector<Entry> rejected;      // entries whose first word is not an instruction
 };
 
+// What a port's profile adds to the analysis (docs/design/10-game-bring-up.md).
+struct AnalysisOptions {
+    std::vector<Range> ignored;          // data inside .text: never decoded, entered or run on into
+    std::vector<JumpTable> jump_tables;  // tables the slice misses, by their BR; `targets` is not read
+};
+
 // Recursive descent from `seeds` (docs/design/04-cpu-recompiler.md, "Analysis: finding
 // functions"). BL targets, the targets of B out of the branch's FDE, and ADR / ADRP + ADD
 // constants in .text outside every FDE (or at an FDE's start) become entries too. A B out of its FDE, or to an entry
 // that starts an FDE (or has none), is a tail call; conditional branches stay in the function. A block also ends where
 // its FDE ends, so code after a call that does not return is not followed into the next function.
-Analysis Analyze(const Module& module, const std::vector<Entry>& seeds);
+//
+// Ignored ranges are not code: an entry there is dropped, a branch there leaves the function, and
+// a block that runs into one ends there. A BR with a table in `options` uses it before any other
+// reading; of its targets, those in code become labels and the rest go through dispatch.
+Analysis Analyze(const Module& module, const std::vector<Entry>& seeds, const AnalysisOptions& options = {});
 
 }  // namespace biwa::lift
