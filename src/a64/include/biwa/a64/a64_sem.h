@@ -2752,10 +2752,9 @@ static inline uint64_t sem_fp3_lane(BiwaCpu* cpu, unsigned op, bool dbl, uint64_
 }
 
 /* The FP three-same forms, vector or scalar; `pairwise` (FADDP, FMAXP, ...) takes adjacent lanes
-   of Vm:Vn. */
-static inline void sem_simd_fp3_v(BiwaCpu* cpu, unsigned op, bool q, bool scalar, bool pairwise, bool dbl, unsigned d,
-                                  SemVec a, SemVec b) {
-    const SemVec acc = sem_vread(cpu, d);
+   of b:a. `acc` is Vd (FMLA, FMLS). */
+static inline SemVec sem_simd_fp3(BiwaCpu* cpu, unsigned op, bool q, bool scalar, bool pairwise, bool dbl, SemVec a,
+                                  SemVec b, SemVec acc) {
     const unsigned esize = dbl ? 8 : 4;
     const unsigned lanes = scalar ? 1 : (q ? 16 : 8) / esize;
     SemVec r = {{0}};
@@ -2770,13 +2769,12 @@ static inline void sem_simd_fp3_v(BiwaCpu* cpu, unsigned op, bool q, bool scalar
         }
         sem_set_lane(&r, i, esize, out);
     }
-    sem_vwrite(cpu, d, &r, q && !scalar);
+    return r;
 }
 
-/* FADDP, FMAXP, FMINP, FMAXNMP, FMINNMP (scalar): the two lanes of Vn. FMAXV, FMINV, FMAXNMV,
-   FMINNMV: the four single lanes of Vn, reduced as a tree ((0, 1), (2, 3)). */
-static inline void sem_simd_fp_reduce(BiwaCpu* cpu, unsigned op, bool dbl, unsigned lanes, unsigned d, unsigned n) {
-    const SemVec a = sem_vread(cpu, n);
+/* FADDP, FMAXP, FMINP, FMAXNMP, FMINNMP (scalar): the two lanes of `a`. FMAXV, FMINV, FMAXNMV,
+   FMINNMV: its four single lanes, reduced as a tree ((0, 1), (2, 3)). */
+static inline SemVec sem_simd_fp_reduce(BiwaCpu* cpu, unsigned op, bool dbl, unsigned lanes, SemVec a) {
     const unsigned esize = dbl ? 8 : 4;
     uint64_t out = sem_fp3_lane(cpu, op, dbl, sem_lane(&a, 0, esize), sem_lane(&a, 1, esize), 0);
     if (lanes == 4) {
@@ -2785,7 +2783,7 @@ static inline void sem_simd_fp_reduce(BiwaCpu* cpu, unsigned op, bool dbl, unsig
     }
     SemVec r = {{0}};
     sem_set_lane(&r, 0, esize, out);
-    sem_vwrite(cpu, d, &r, false);
+    return r;
 }
 
 enum {
@@ -2848,9 +2846,8 @@ static inline uint64_t sem_fp1_lane(BiwaCpu* cpu, unsigned op, bool dbl, uint64_
     }
 }
 
-static inline void sem_simd_fp1(BiwaCpu* cpu, unsigned op, bool q, bool scalar, bool dbl, unsigned d, unsigned n,
-                                unsigned rounding, bool is_unsigned, unsigned fbits, bool exact) {
-    const SemVec a = sem_vread(cpu, n);
+static inline SemVec sem_simd_fp1(BiwaCpu* cpu, unsigned op, bool q, bool scalar, bool dbl, SemVec a, unsigned rounding,
+                                  bool is_unsigned, unsigned fbits, bool exact) {
     const unsigned esize = dbl ? 8 : 4;
     const unsigned lanes = scalar ? 1 : (q ? 16 : 8) / esize;
     SemVec r = {{0}};
@@ -2858,12 +2855,11 @@ static inline void sem_simd_fp1(BiwaCpu* cpu, unsigned op, bool q, bool scalar, 
         sem_set_lane(&r, i, esize,
                      sem_fp1_lane(cpu, op, dbl, sem_lane(&a, i, esize), rounding, is_unsigned, fbits, exact));
     }
-    sem_vwrite(cpu, d, &r, q && !scalar);
+    return r;
 }
 
 /* FCVTL / FCVTL2: half to single (dbl false) or single to double, from the low or (q) upper half. */
-static inline void sem_simd_fcvtl(BiwaCpu* cpu, bool q, bool dbl, unsigned d, unsigned n) {
-    const SemVec a = sem_vread(cpu, n);
+static inline SemVec sem_simd_fcvtl(BiwaCpu* cpu, bool q, bool dbl, SemVec a) {
     const unsigned from = dbl ? 4 : 2;
     const unsigned lanes = 8 / from;
     SemVec r = {{0}};
@@ -2871,18 +2867,18 @@ static inline void sem_simd_fcvtl(BiwaCpu* cpu, bool q, bool dbl, unsigned d, un
         const uint64_t x = sem_lane(&a, (q ? lanes : 0) + i, from);
         sem_set_lane(&r, i, 2 * from, dbl ? sem_fp_convert(cpu, false, x) : sem_fp_from_half(cpu, false, x));
     }
-    sem_vwrite(cpu, d, &r, true);
+    return r;
 }
 
 /* FCVTN / FCVTN2 (single to half, double to single) and FCVTXN / FCVTXN2 (`odd`: double to single
-   rounding to odd), into the low half of Vd or (q) its upper half; scalar FCVTXN: one lane. */
-static inline void sem_simd_fcvtn(BiwaCpu* cpu, bool q, bool scalar, bool dbl, bool odd, unsigned d, unsigned n) {
-    const SemVec a = sem_vread(cpu, n);
+   rounding to odd), into the low half or (q) the upper half, keeping the low half of `old`, Vd;
+   scalar FCVTXN: one lane. */
+static inline SemVec sem_simd_fcvtn(BiwaCpu* cpu, bool q, bool scalar, bool dbl, bool odd, SemVec a, SemVec old) {
     const unsigned to = dbl ? 4 : 2;
     const unsigned lanes = scalar ? 1 : 8 / to;
     SemVec r = {{0}};
     if (q && !scalar) {
-        r = sem_vread(cpu, d);
+        r = old;
     }
     for (unsigned i = 0; i < lanes; ++i) {
         const uint64_t x = sem_lane(&a, i, 2 * to);
@@ -2894,7 +2890,7 @@ static inline void sem_simd_fcvtn(BiwaCpu* cpu, bool q, bool scalar, bool dbl, b
         }
         sem_set_lane(&r, (q && !scalar ? lanes : 0) + i, to, out);
     }
-    sem_vwrite(cpu, d, &r, true);
+    return r;
 }
 
 /* ---- Crypto extension: AES, SHA-1, SHA-256 ---- */

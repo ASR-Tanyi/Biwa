@@ -318,10 +318,27 @@ TEST(A64LoweringTest, WritesSimdIntegerFormsAsC) {
         "2), sem_v(c, 0));\nsem_set_v(c, 0, t0);\n");  // smlal v0.4s, v1.4h, v2.h[3]
 }
 
+TEST(A64LoweringTest, WritesSimdFloatingPointAsC) {
+    EXPECT_EQ(
+        AsC(0x4E22D420),
+        "const SemVec t0 = sem_simd_fp3(c, 0, true, false, false, false, sem_v(c, 1), sem_v(c, 2), sem_vzero());\n"
+        "sem_set_v(c, 0, t0);\n");  // fadd v0.4s, v1.4s, v2.4s
+    EXPECT_EQ(
+        AsC(0x4FA21020),
+        "const SemVec t0 = sem_simd_fp3(c, 17, true, false, false, false, sem_v(c, 1), sem_broadcast(sem_v(c, 2), 1, "
+        "4), sem_v(c, 0));\nsem_set_v(c, 0, t0);\n");  // fmla v0.4s, v1.4s, v2.s[1]
+    EXPECT_EQ(AsC(0x6EE19820),
+              "const SemVec t0 = sem_simd_fp1(c, 6, true, false, true, sem_v(c, 1), sem_fp_rounding(c), false, 0, "
+              "false);\nsem_set_v(c, 0, t0);\n");  // frinti v0.2d, v1.2d
+    EXPECT_EQ(AsC(0x4F3DFC20),
+              "const SemVec t0 = sem_simd_fp1(c, 7, true, false, false, sem_v(c, 1), 3, false, 3, false);\n"
+              "sem_set_v(c, 0, t0);\n");  // fcvtzs v0.4s, v1.4s, #3
+}
+
 TEST(A64LoweringTest, RejectsReservedFieldsAndLeavesOtherGroups) {
     biwa::a64::CallWriter writer;
     EXPECT_EQ(biwa::a64::Lower(writer, Op::ADD_imm, 0x91800000, 0), Lowered::kUndefined);  // shift 2
-    EXPECT_EQ(biwa::a64::Lower(writer, Op::FADD_2, 0x4E22D420, 0), Lowered::kOther);       // fadd v0.4s, v1.4s, v2.4s
+    EXPECT_EQ(biwa::a64::Lower(writer, Op::AESE, 0x4E284820, 0), Lowered::kOther);         // aese v0.16b, v1.16b
     writer.Commit();
     EXPECT_EQ(writer.text, "");
 }
@@ -375,7 +392,7 @@ TEST(A64LoweringTest, EveryFormReadsBeforeItWrites) {
         }
         lowered_forms += lowered ? 1 : 0;
     }
-    EXPECT_EQ(lowered_forms, 454u);
+    EXPECT_EQ(lowered_forms, 567u);
 }
 
 }  // namespace

@@ -2242,6 +2242,301 @@ Lowered SimdLong(B& b, std::uint32_t word) {
     return Lowered::kDone;
 }
 
+// ---- Advanced SIMD: floating point ----
+
+// The three-same and pairwise FP forms: which operation, and whether it is pairwise.
+struct FpThree {
+    unsigned op = 0;
+    bool pairwise = false;
+};
+
+inline std::optional<FpThree> FpThreeOf(Op op) {
+    switch (op) {
+        case Op::FADD_2:
+            return FpThree{SEM_VF_ADD, false};
+        case Op::FSUB_2:
+            return FpThree{SEM_VF_SUB, false};
+        case Op::FMUL_vec_2:
+            return FpThree{SEM_VF_MUL, false};
+        case Op::FDIV_2:
+            return FpThree{SEM_VF_DIV, false};
+        case Op::FMAX_2:
+            return FpThree{SEM_VF_MAX, false};
+        case Op::FMIN_2:
+            return FpThree{SEM_VF_MIN, false};
+        case Op::FMAXNM_2:
+            return FpThree{SEM_VF_MAXNM, false};
+        case Op::FMINNM_2:
+            return FpThree{SEM_VF_MINNM, false};
+        case Op::FMULX_vec_2:
+        case Op::FMULX_vec_4:
+            return FpThree{SEM_VF_MULX, false};
+        case Op::FABD_2:
+        case Op::FABD_4:
+            return FpThree{SEM_VF_ABD, false};
+        case Op::FRECPS_2:
+        case Op::FRECPS_4:
+            return FpThree{SEM_VF_RECPS, false};
+        case Op::FRSQRTS_2:
+        case Op::FRSQRTS_4:
+            return FpThree{SEM_VF_RSQRTS, false};
+        case Op::FCMEQ_reg_2:
+        case Op::FCMEQ_reg_4:
+            return FpThree{SEM_VF_CMEQ, false};
+        case Op::FCMGE_reg_2:
+        case Op::FCMGE_reg_4:
+            return FpThree{SEM_VF_CMGE, false};
+        case Op::FCMGT_reg_2:
+        case Op::FCMGT_reg_4:
+            return FpThree{SEM_VF_CMGT, false};
+        case Op::FACGE_2:
+        case Op::FACGE_4:
+            return FpThree{SEM_VF_ACGE, false};
+        case Op::FACGT_2:
+        case Op::FACGT_4:
+            return FpThree{SEM_VF_ACGT, false};
+        case Op::FMLA_vec_2:
+            return FpThree{SEM_VF_MLA, false};
+        case Op::FMLS_vec_2:
+            return FpThree{SEM_VF_MLS, false};
+        case Op::FADDP_vec_2:
+        case Op::FADDP_pair_2:
+            return FpThree{SEM_VF_ADD, true};
+        case Op::FMAXP_vec_2:
+        case Op::FMAXP_pair_2:
+        case Op::FMAXV_2:
+            return FpThree{SEM_VF_MAX, true};
+        case Op::FMINP_vec_2:
+        case Op::FMINP_pair_2:
+        case Op::FMINV_2:
+            return FpThree{SEM_VF_MIN, true};
+        case Op::FMAXNMP_vec_2:
+        case Op::FMAXNMP_pair_2:
+        case Op::FMAXNMV_2:
+            return FpThree{SEM_VF_MAXNM, true};
+        case Op::FMINNMP_vec_2:
+        case Op::FMINNMP_pair_2:
+        case Op::FMINNMV_2:
+            return FpThree{SEM_VF_MINNM, true};
+        default:
+            return std::nullopt;
+    }
+}
+
+// The FP two-register forms: operation and its parameters.
+struct FpTwo {
+    unsigned op;
+    unsigned rounding = SEM_ROUND_NEAREST;
+    bool is_unsigned = false;
+    bool exact = false;
+    bool current_rounding = false;
+};
+
+inline std::optional<FpTwo> FpTwoOf(Op op) {
+    switch (op) {
+        case Op::FABS_2:
+            return FpTwo{SEM_VF1_ABS};
+        case Op::FNEG_2:
+            return FpTwo{SEM_VF1_NEG};
+        case Op::FSQRT_2:
+            return FpTwo{SEM_VF1_SQRT};
+        case Op::FRECPE_2:
+        case Op::FRECPE_4:
+            return FpTwo{SEM_VF1_RECPE};
+        case Op::FRSQRTE_2:
+        case Op::FRSQRTE_4:
+            return FpTwo{SEM_VF1_RSQRTE};
+        case Op::FRECPX_2:
+            return FpTwo{SEM_VF1_RECPX};
+        case Op::FRINTN_2:
+            return FpTwo{SEM_VF1_ROUND, SEM_ROUND_NEAREST};
+        case Op::FRINTM_2:
+            return FpTwo{SEM_VF1_ROUND, SEM_ROUND_DOWN};
+        case Op::FRINTP_2:
+            return FpTwo{SEM_VF1_ROUND, SEM_ROUND_UP};
+        case Op::FRINTZ_2:
+            return FpTwo{SEM_VF1_ROUND, SEM_ROUND_ZERO};
+        case Op::FRINTA_2:
+            return FpTwo{SEM_VF1_ROUND, SEM_ROUND_AWAY};
+        case Op::FRINTX_2:
+            return FpTwo{SEM_VF1_ROUND, SEM_ROUND_NEAREST, false, true, true};
+        case Op::FRINTI_2:
+            return FpTwo{SEM_VF1_ROUND, SEM_ROUND_NEAREST, false, false, true};
+        case Op::FCVTNS_2:
+        case Op::FCVTNS_4:
+            return FpTwo{SEM_VF1_TO_INT, SEM_ROUND_NEAREST};
+        case Op::FCVTNU_2:
+        case Op::FCVTNU_4:
+            return FpTwo{SEM_VF1_TO_INT, SEM_ROUND_NEAREST, true};
+        case Op::FCVTMS_2:
+        case Op::FCVTMS_4:
+            return FpTwo{SEM_VF1_TO_INT, SEM_ROUND_DOWN};
+        case Op::FCVTMU_2:
+        case Op::FCVTMU_4:
+            return FpTwo{SEM_VF1_TO_INT, SEM_ROUND_DOWN, true};
+        case Op::FCVTAS_2:
+        case Op::FCVTAS_4:
+            return FpTwo{SEM_VF1_TO_INT, SEM_ROUND_AWAY};
+        case Op::FCVTAU_2:
+        case Op::FCVTAU_4:
+            return FpTwo{SEM_VF1_TO_INT, SEM_ROUND_AWAY, true};
+        case Op::FCVTPS_2:
+        case Op::FCVTPS_4:
+            return FpTwo{SEM_VF1_TO_INT, SEM_ROUND_UP};
+        case Op::FCVTPU_2:
+        case Op::FCVTPU_4:
+            return FpTwo{SEM_VF1_TO_INT, SEM_ROUND_UP, true};
+        case Op::FCVTZS_int_2:
+        case Op::FCVTZS_int_4:
+            return FpTwo{SEM_VF1_TO_INT, SEM_ROUND_ZERO};
+        case Op::FCVTZU_int_2:
+        case Op::FCVTZU_int_4:
+            return FpTwo{SEM_VF1_TO_INT, SEM_ROUND_ZERO, true};
+        case Op::SCVTF_int_2:
+        case Op::SCVTF_int_4:
+            return FpTwo{SEM_VF1_FROM_INT};
+        case Op::UCVTF_int_2:
+        case Op::UCVTF_int_4:
+            return FpTwo{SEM_VF1_FROM_INT, SEM_ROUND_NEAREST, true};
+        case Op::FCMGT_zero_2:
+        case Op::FCMGT_zero_4:
+            return FpTwo{SEM_VF1_CMGT0};
+        case Op::FCMGE_zero_2:
+        case Op::FCMGE_zero_4:
+            return FpTwo{SEM_VF1_CMGE0};
+        case Op::FCMEQ_zero_2:
+        case Op::FCMEQ_zero_4:
+            return FpTwo{SEM_VF1_CMEQ0};
+        case Op::FCMLE_2:
+        case Op::FCMLE_4:
+            return FpTwo{SEM_VF1_CMLE0};
+        case Op::FCMLT_2:
+        case Op::FCMLT_4:
+            return FpTwo{SEM_VF1_CMLT0};
+        case Op::URECPE:
+            return FpTwo{SEM_VF1_URECPE};
+        case Op::URSQRTE:
+            return FpTwo{SEM_VF1_URSQRTE};
+        default:
+            return std::nullopt;
+    }
+}
+
+template <class B>
+Lowered SimdFloat(B& b, Op op, std::uint32_t word) {
+    const bool scalar = IsScalarSimd(word);
+    const bool q = !scalar && ((word >> 30) & 1) != 0;
+    const bool dbl = ((word >> 22) & 1) != 0;
+    const unsigned n = (word >> 5) & 31;
+    const unsigned d = word & 31;
+    const bool narrowing = op == Op::FCVTL || op == Op::FCVTN || op == Op::FCVTXN_2;
+    if (!scalar && !narrowing && dbl && !q) {
+        return Lowered::kUndefined;  // 1D is not an FP arrangement
+    }
+    switch (op) {
+        case Op::FMAXV_2:
+        case Op::FMINV_2:
+        case Op::FMAXNMV_2:
+        case Op::FMINNMV_2:
+            if (dbl || !q) {
+                return Lowered::kUndefined;  // 4S only
+            }
+            b.WriteV(d, b.Access(BIWA_SEM(sem_simd_fp_reduce), kState, FpThreeOf(op).value_or(FpThree{}).op, false, 4u,
+                                 b.ReadV(n)));
+            return Lowered::kDone;
+        case Op::FADDP_pair_2:
+        case Op::FMAXP_pair_2:
+        case Op::FMINP_pair_2:
+        case Op::FMAXNMP_pair_2:
+        case Op::FMINNMP_pair_2:
+            b.WriteV(d, b.Access(BIWA_SEM(sem_simd_fp_reduce), kState, FpThreeOf(op).value_or(FpThree{}).op, dbl, 2u,
+                                 b.ReadV(n)));
+            return Lowered::kDone;
+        case Op::FCVTL:
+            b.WriteV(d, b.Access(BIWA_SEM(sem_simd_fcvtl), kState, q, dbl, b.ReadV(n)));
+            return Lowered::kDone;
+        case Op::FCVTN:
+            b.WriteV(d, b.Access(BIWA_SEM(sem_simd_fcvtn), kState, q, false, dbl, false, b.ReadV(n), OldV(b, q, d)));
+            return Lowered::kDone;
+        case Op::FCVTXN_1:
+        case Op::FCVTXN_2:
+            if (!dbl) {
+                return Lowered::kUndefined;
+            }
+            b.WriteV(d, b.Access(BIWA_SEM(sem_simd_fcvtn), kState, q, scalar, true, true, b.ReadV(n),
+                                 OldV(b, q && !scalar, d)));
+            return Lowered::kDone;
+        case Op::FMLA_elt_2:
+        case Op::FMLA_elt_4:
+        case Op::FMLS_elt_2:
+        case Op::FMLS_elt_4:
+        case Op::FMUL_elt_2:
+        case Op::FMUL_elt_4:
+        case Op::FMULX_elt_2:
+        case Op::FMULX_elt_4: {
+            const unsigned h = (word >> 11) & 1;
+            const unsigned l = (word >> 21) & 1;
+            if (dbl && l != 0) {
+                return Lowered::kUndefined;
+            }
+            const unsigned index = dbl ? h : (h << 1) | l;
+            const unsigned kind = op == Op::FMLA_elt_2 || op == Op::FMLA_elt_4   ? SEM_VF_MLA
+                                  : op == Op::FMLS_elt_2 || op == Op::FMLS_elt_4 ? SEM_VF_MLS
+                                  : op == Op::FMUL_elt_2 || op == Op::FMUL_elt_4 ? SEM_VF_MUL
+                                                                                 : SEM_VF_MULX;
+            const auto a = b.ReadV(n);
+            const auto m = b.Call(BIWA_SEM(sem_broadcast), b.ReadV((word >> 16) & 31), index, dbl ? 8u : 4u);
+            const bool accumulates = kind == SEM_VF_MLA || kind == SEM_VF_MLS;
+            b.WriteV(d, b.Access(BIWA_SEM(sem_simd_fp3), kState, kind, q, scalar, false, dbl, a, m,
+                                 OldV(b, accumulates, d)));
+            return Lowered::kDone;
+        }
+        default:
+            break;
+    }
+    if (const std::optional<FpThree> three = FpThreeOf(op)) {
+        const bool accumulates = three->op == SEM_VF_MLA || three->op == SEM_VF_MLS;
+        b.WriteV(d, b.Access(BIWA_SEM(sem_simd_fp3), kState, three->op, q, scalar, three->pairwise, dbl, b.ReadV(n),
+                             b.ReadV((word >> 16) & 31), OldV(b, accumulates, d)));
+        return Lowered::kDone;
+    }
+    if (const std::optional<FpTwo> two = FpTwoOf(op)) {
+        if ((two->op == SEM_VF1_URECPE || two->op == SEM_VF1_URSQRTE) && dbl) {
+            return Lowered::kUndefined;
+        }
+        const auto a = b.ReadV(n);
+        // FRINTI and FRINTX round as FPCR says when they run.
+        const auto rounding =
+            two->current_rounding ? b.Call(BIWA_SEM(sem_fp_rounding), kState) : b.Const(two->rounding);
+        b.WriteV(d, b.Access(BIWA_SEM(sem_simd_fp1), kState, two->op, q, scalar, dbl, a, rounding, two->is_unsigned, 0u,
+                             two->exact));
+        return Lowered::kDone;
+    }
+    return Lowered::kOther;
+}
+
+// SCVTF, UCVTF, FCVTZS, FCVTZU (vector and scalar, fixed-point): immh 01xx for single precision,
+// 1xxx for double; the rest is half precision (ARMv8.2) or reserved.
+template <class B>
+Lowered SimdFloatFixed(B& b, std::uint32_t word, bool scalar) {
+    const bool q = !scalar && ((word >> 30) & 1) != 0;
+    const bool u = ((word >> 29) & 1) != 0;
+    const unsigned immh = (word >> 19) & 15;
+    const unsigned immhb = (word >> 16) & 127;
+    const bool to_fp = ((word >> 11) & 31) == 0x1C;
+    if (immh < 4) {
+        return Lowered::kUndefined;
+    }
+    const bool dbl = immh >= 8;
+    if (!scalar && dbl && !q) {
+        return Lowered::kUndefined;
+    }
+    const unsigned fbits = (dbl ? 128 : 64) - immhb;
+    b.WriteV(word & 31, b.Access(BIWA_SEM(sem_simd_fp1), kState, to_fp ? SEM_VF1_FROM_INT : SEM_VF1_TO_INT, q, scalar,
+                                 dbl, b.ReadV((word >> 5) & 31), unsigned{SEM_ROUND_ZERO}, u, fbits, false));
+    return Lowered::kDone;
+}
+
 // The AdvSIMD forms lowered so far, by group.
 template <class B>
 Lowered Simd(B& b, Op op, std::uint32_t word) {
@@ -2492,6 +2787,122 @@ Lowered Simd(B& b, Op op, std::uint32_t word) {
         case Op::SQDMULH_elt_1:
         case Op::SQRDMULH_elt_1:
             return SimdLong(b, word);
+        case Op::FADD_2:
+        case Op::FSUB_2:
+        case Op::FMUL_vec_2:
+        case Op::FDIV_2:
+        case Op::FMAX_2:
+        case Op::FMIN_2:
+        case Op::FMAXNM_2:
+        case Op::FMINNM_2:
+        case Op::FMULX_vec_2:
+        case Op::FMULX_vec_4:
+        case Op::FABD_2:
+        case Op::FABD_4:
+        case Op::FRECPS_2:
+        case Op::FRECPS_4:
+        case Op::FRSQRTS_2:
+        case Op::FRSQRTS_4:
+        case Op::FCMEQ_reg_2:
+        case Op::FCMEQ_reg_4:
+        case Op::FCMGE_reg_2:
+        case Op::FCMGE_reg_4:
+        case Op::FCMGT_reg_2:
+        case Op::FCMGT_reg_4:
+        case Op::FACGE_2:
+        case Op::FACGE_4:
+        case Op::FACGT_2:
+        case Op::FACGT_4:
+        case Op::FMLA_vec_2:
+        case Op::FMLS_vec_2:
+        case Op::FADDP_vec_2:
+        case Op::FADDP_pair_2:
+        case Op::FMAXP_vec_2:
+        case Op::FMAXP_pair_2:
+        case Op::FMAXV_2:
+        case Op::FMINP_vec_2:
+        case Op::FMINP_pair_2:
+        case Op::FMINV_2:
+        case Op::FMAXNMP_vec_2:
+        case Op::FMAXNMP_pair_2:
+        case Op::FMAXNMV_2:
+        case Op::FMINNMP_vec_2:
+        case Op::FMINNMP_pair_2:
+        case Op::FMINNMV_2:
+        case Op::FABS_2:
+        case Op::FNEG_2:
+        case Op::FSQRT_2:
+        case Op::FRECPE_2:
+        case Op::FRECPE_4:
+        case Op::FRSQRTE_2:
+        case Op::FRSQRTE_4:
+        case Op::FRECPX_2:
+        case Op::FRINTN_2:
+        case Op::FRINTM_2:
+        case Op::FRINTP_2:
+        case Op::FRINTZ_2:
+        case Op::FRINTA_2:
+        case Op::FRINTX_2:
+        case Op::FRINTI_2:
+        case Op::FCVTNS_2:
+        case Op::FCVTNS_4:
+        case Op::FCVTNU_2:
+        case Op::FCVTNU_4:
+        case Op::FCVTMS_2:
+        case Op::FCVTMS_4:
+        case Op::FCVTMU_2:
+        case Op::FCVTMU_4:
+        case Op::FCVTAS_2:
+        case Op::FCVTAS_4:
+        case Op::FCVTAU_2:
+        case Op::FCVTAU_4:
+        case Op::FCVTPS_2:
+        case Op::FCVTPS_4:
+        case Op::FCVTPU_2:
+        case Op::FCVTPU_4:
+        case Op::FCVTZS_int_2:
+        case Op::FCVTZS_int_4:
+        case Op::FCVTZU_int_2:
+        case Op::FCVTZU_int_4:
+        case Op::SCVTF_int_2:
+        case Op::SCVTF_int_4:
+        case Op::UCVTF_int_2:
+        case Op::UCVTF_int_4:
+        case Op::FCMGT_zero_2:
+        case Op::FCMGT_zero_4:
+        case Op::FCMGE_zero_2:
+        case Op::FCMGE_zero_4:
+        case Op::FCMEQ_zero_2:
+        case Op::FCMEQ_zero_4:
+        case Op::FCMLE_2:
+        case Op::FCMLE_4:
+        case Op::FCMLT_2:
+        case Op::FCMLT_4:
+        case Op::URECPE:
+        case Op::URSQRTE:
+        case Op::FCVTL:
+        case Op::FCVTN:
+        case Op::FCVTXN_1:
+        case Op::FCVTXN_2:
+        case Op::FMLA_elt_2:
+        case Op::FMLA_elt_4:
+        case Op::FMLS_elt_2:
+        case Op::FMLS_elt_4:
+        case Op::FMUL_elt_2:
+        case Op::FMUL_elt_4:
+        case Op::FMULX_elt_2:
+        case Op::FMULX_elt_4:
+            return SimdFloat(b, op, word);
+        case Op::SCVTF_fix_2:
+        case Op::UCVTF_fix_2:
+        case Op::FCVTZS_fix_2:
+        case Op::FCVTZU_fix_2:
+            return SimdFloatFixed(b, word, false);
+        case Op::SCVTF_fix_1:
+        case Op::UCVTF_fix_1:
+        case Op::FCVTZS_fix_1:
+        case Op::FCVTZU_fix_1:
+            return SimdFloatFixed(b, word, true);
         default:
             return Lowered::kOther;
     }
