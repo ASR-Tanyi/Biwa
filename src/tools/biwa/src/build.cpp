@@ -323,7 +323,15 @@ int Build(const Options& options, std::ostream& out, std::ostream& err) {
             RemoveStale(gen / name, {});
         }
     }
-    Result<bool> wrote_table = WriteIfChanged(gen / "functions.c", lift::EmitTable(table, "biwa_functions"));
+    lift::ExecutableTables tables{
+        .modules = {}, .functions = table, .hooks = shared.hooks, .strict_fp = !shared.fast_fp};
+    for (std::size_t i = 0; i < lifted.size(); ++i) {
+        tables.modules.push_back({.name = lifted[i].name,
+                                  .base = linked->modules[i].base,
+                                  .size = linked->modules[i].size,
+                                  .build_id = lifted[i].module.build_id});
+    }
+    Result<bool> wrote_table = WriteIfChanged(gen / "functions.c", lift::EmitTables(tables));
     if (!wrote_table) {
         return Report("build", wrote_table.error(), err);
     }

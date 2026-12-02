@@ -26,11 +26,34 @@ typedef void BiwaLifted(BiwaCpu* BIWA_RESTRICT c, uint64_t ret);
 /* A port's hook: called with `c` (pc set to its address) before the instruction it is on. */
 typedef void BiwaHook(BiwaCpu* BIWA_RESTRICT c);
 
-/* A module's functions by guest address, sorted, for dispatch. */
+/* The functions by guest address, sorted, for dispatch. */
 typedef struct BiwaLiftedFunction {
     uint64_t address;
     BiwaLifted* function;
 } BiwaLiftedFunction;
+
+/* A port's hook and the guest address of the instruction it runs before, sorted by address. */
+typedef struct BiwaHookEntry {
+    uint64_t address;
+    BiwaHook* hook;
+} BiwaHookEntry;
+
+/* A module of the game: where it was lifted for, and its build ID. */
+typedef struct BiwaModule {
+    const char* name;
+    uint64_t base;
+    uint64_t size; /* image and .bss */
+    uint8_t build_id[0x20];
+} BiwaModule;
+
+/* The game executable's tables (biwa build writes them into gen/functions.c), for the runtime. */
+extern const BiwaModule biwa_modules[];
+extern const unsigned biwa_modules_count;
+extern const BiwaLiftedFunction biwa_functions[];
+extern const unsigned biwa_functions_count;
+extern const BiwaHookEntry biwa_hooks[];
+extern const unsigned biwa_hooks_count;
+extern const int biwa_strict_fp; /* the port's strict_fp: lifted code uses the exact FP model */
 
 /* Why lifted code stops: rt_trap's `kind`. */
 enum {

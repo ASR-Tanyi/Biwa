@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -54,9 +55,26 @@ std::vector<EmittedFunction> EmitFunctions(const Module& module, const Analysis&
 // only when it changes what these functions call.
 std::string EmitFile(const std::vector<const EmittedFunction*>& functions, const EmitOptions& options);
 
-// The function table (guest address -> host function) as a C file of its own: the prototypes and
-// `const BiwaLiftedFunction <table>[]`, sorted, with `<table>_count`.
-std::string EmitTable(const std::map<std::uint64_t, std::string>& functions, std::string_view table);
+// A module of the game executable, for the runtime's loader and reports.
+struct ExecutableModule {
+    std::string name;
+    std::uint64_t base = 0;
+    std::uint64_t size = 0;
+    std::array<std::uint8_t, 0x20> build_id{};
+};
+
+// What the runtime finds in the game executable (biwa/a64/lifted.h): its modules, the function
+// table (guest address -> lifted function or takeover), the port's hooks, and the FP model.
+struct ExecutableTables {
+    std::vector<ExecutableModule> modules;
+    std::map<std::uint64_t, std::string> functions;
+    std::map<std::uint64_t, std::string> hooks;
+    bool strict_fp = false;
+};
+
+// The tables as a C file of their own: the prototypes, then biwa_modules, biwa_functions,
+// biwa_hooks (each sorted, with its `_count`) and biwa_strict_fp.
+std::string EmitTables(const ExecutableTables& tables);
 
 // This module's entries of the function table: its lifted functions, and the takeovers.
 std::map<std::uint64_t, std::string> TableEntries(const Analysis& analysis, const EmitOptions& options);
