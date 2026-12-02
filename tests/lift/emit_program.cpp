@@ -78,11 +78,16 @@ lift::Module Program() {
         {0xA44, 0xF9401211},  // ldr x17, [x16, #0x20]
         {0xA48, 0x91008210},  // add x16, x16, #0x20
         {0xA4C, 0xD61F0220},  // br x17
+        {0xA80, 0xD0000010},  // plt3: adrp x16, 0x2000
+        {0xA84, 0xF9401611},  // ldr x17, [x16, #0x28]
+        {0xA88, 0x9100A210},  // add x16, x16, #0x28
+        {0xA8C, 0xD61F0220},  // br x17
         {0xB00, 0xAA1E03F5},  // calls_imports: mov x21, x30
         {0xB04, 0x97FFFFBF},  // bl plt
         {0xB08, 0x97FFFFCE},  // bl plt2
-        {0xB0C, 0xAA1503FE},  // mov x30, x21
-        {0xB10, 0xD65F03C0},  // ret
+        {0xB0C, 0x97FFFFDD},  // bl plt3
+        {0xB10, 0xAA1503FE},  // mov x30, x21
+        {0xB14, 0xD65F03C0},  // ret
         {0xC00, 0xAA1E03F6},  // calls_indirect: mov x22, x30
         {0xC04, 0x10FFA7E5},  // adr x5, square
         {0xC08, 0xD63F00A0},  // blr x5
@@ -103,14 +108,15 @@ lift::Module Program() {
     }
     const std::uint8_t entries[] = {0, 2, 4, 6};
     std::memcpy(&module.image[kTableBytes], entries, sizeof entries);
-    for (const auto& [slot, target] : {std::pair{kResolvedSlot, kSquare}, {kUnresolvedSlot, kTail}}) {
+    for (const auto& [slot, target] :
+         {std::pair{kResolvedSlot, kSquare}, {kUnresolvedSlot, kTail}, {kMisboundSlot, kTail}}) {
         const std::uint64_t address = kProgramBase + target;  // as rtld would have written it
         std::memcpy(&module.image[slot], &address, 8);
     }
     module.fdes = {{kMain, 0x2C, 0},          {kSquare, 8, 0},    {kTable, 0x4C, 0},
                    {kJumper, 0x18, 0},        {kTaken, 8, 0},     {kHooked, 0xC, 0},
                    {kFpcr, 0x20, 0},          {kTail, 8, 0},      {kOutOfRange, 8, 0},
-                   {kAfter, 0xC, 0},          {kTailTaken, 8, 0}, {kCallsImports, 0x14, 0},
+                   {kAfter, 0xC, 0},          {kTailTaken, 8, 0}, {kCallsImports, 0x18, 0},
                    {kCallsIndirect, 0x14, 0}, {kBreaks, 8, 0},    {kUndefined, 8, 0}};
     return module;
 }
@@ -133,7 +139,9 @@ lift::EmitOptions ProgramOptions(bool fast) {
     options.table = fast ? "fast_functions" : "strict_functions";
     options.takeovers = {{kProgramBase + kTaken, "test_takeover"}};
     options.hooks = {{kProgramBase + kHook, "test_hook"}};
-    options.imports = {{kProgramBase + kResolvedSlot, kProgramBase + kSquare}};
+    // The third slot holds kTail at run time: the guard must notice.
+    options.imports = {{kProgramBase + kResolvedSlot, kProgramBase + kSquare},
+                       {kProgramBase + kMisboundSlot, kProgramBase + kSquare}};
     return options;
 }
 

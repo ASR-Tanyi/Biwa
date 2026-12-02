@@ -24,7 +24,7 @@ int main(int argc, char** argv) {
         for (const bool fast : {false, true}) {
             std::ofstream out(std::string(argv[1]) + (fast ? "/emitted_fast.c" : "/emitted_strict.c"),
                               std::ios::binary);
-            out << biwa::lift::Emit(module, analysis, biwa::test::ProgramOptions(fast)).code;
+            out << biwa::lift::Emit(module, analysis, biwa::test::ProgramOptions(fast));
             if (!out) {
                 return 1;
             }

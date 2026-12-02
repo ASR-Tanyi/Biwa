@@ -37,17 +37,24 @@ class Emitter final : public a64::Terminators {
     }
 
     // The function's name: a takeover's, a lifted function's, or nothing for code that is neither.
+    // The names it gives are the function's calls.
     [[nodiscard]] std::optional<std::string> Callee(std::uint64_t target) const {
+        std::optional<std::string> name;
         if (const auto takeover = options_.takeovers.find(target); takeover != options_.takeovers.end()) {
-            return takeover->second;
+            name = takeover->second;
+        } else if (lifted_.contains(target) || options_.functions.contains(target)) {
+            name = FunctionName(target, options_);
         }
-        if (lifted_.contains(target)) {
-            return FunctionName(target, options_);
+        if (name) {
+            emitted_->calls.insert(*name);
         }
-        return std::nullopt;
+        return name;
     }
 
-    std::string Write(const Function& function) {
+    EmittedFunction Write(const Function& function) {
+        EmittedFunction emitted{.address = options_.base + function.entry, .code = {}, .calls = {}, .hooks = {}};
+        emitted.calls.insert(FunctionName(emitted.address, options_));
+        emitted_ = &emitted;
         const std::uint64_t base = options_.base;
         std::set<std::uint64_t> begins;
         for (const Block& block : function.blocks) {
@@ -113,7 +120,9 @@ class Emitter final : public a64::Terminators {
             }
         }
         writer.text += "}\n\n";
-        return std::move(writer.text);
+        emitted.code = std::move(writer.text);
+        emitted_ = nullptr;
+        return emitted;
     }
 
     // B: a label in the function, or a tail call.
@@ -129,12 +138,15 @@ class Emitter final : public a64::Terminators {
         }
         return {"if (", std::format(") {{ {} }}", TailCall(target))};
     }
-    // BR: a switch over its jump table's targets, a tail call to an import, or dispatch.
+    // BR: a switch over its jump table's targets, a tail call to an import when the slot holds what
+    // the build bound it to, or dispatch.
     [[nodiscard]] Around JumpIndirect() const override {
         if (last_ && block_->exit == BlockExit::kImport) {
             const auto import = options_.imports.find(options_.base + block_->target);
-            if (import != options_.imports.end()) {
-                return {"{ (void)(", std::format("); {} }}", TailCall(import->second))};
+            if (import != options_.imports.end() && Callee(import->second)) {
+                return {"{ const uint64_t target = ",
+                        std::format("; if (target == {}) {} c->pc = target; {} }}", Hex(import->second),
+                                    TailCall(import->second), kDispatch)};
             }
         }
         if (last_ && block_->exit == BlockExit::kJumpTable && table_ != nullptr) {
@@ -175,6 +187,7 @@ class Emitter final : public a64::Terminators {
     const Module& module_;
     const EmitOptions& options_;
     std::set<std::uint64_t> lifted_;  // the lifted functions' addresses
+    EmittedFunction* emitted_ = nullptr;
     // The function, block and instruction being written.
     std::set<std::uint64_t> labels_;
     const Block* block_ = nullptr;
@@ -195,6 +208,7 @@ class Emitter final : public a64::Terminators {
         writer.text += std::format("/* {:#x}: {:08x} */\n", pc_, word);
         if (const auto hook = options_.hooks.find(pc_); hook != options_.hooks.end()) {
             writer.text += std::format("c->pc = {}; {}(c);\n", Hex(pc_), hook->second);
+            emitted_->hooks.insert(hook->second);
         }
         const std::optional<a64::Op> op = a64::Decode(word);
         if (!op) {
@@ -227,57 +241,110 @@ std::string FunctionName(std::uint64_t address, const EmitOptions& options) {
     return std::format("{}{:016x}", options.prefix, address);
 }
 
-Emitted Emit(const Module& module, const Analysis& analysis, const EmitOptions& options) {
-    Emitted emitted;
-    // address -> host function, for the table: lifted functions and takeovers
-    std::map<std::uint64_t, std::string> table;
+std::vector<EmittedFunction> EmitFunctions(const Module& module, const Analysis& analysis, const EmitOptions& options) {
+    std::vector<EmittedFunction> functions;
+    Emitter emitter(module, analysis, options);
     for (const Function& function : analysis.functions) {
-        const std::uint64_t address = options.base + function.entry;
-        if (!options.takeovers.contains(address)) {
-            table.emplace(address, FunctionName(address, options));
+        if (!options.takeovers.contains(options.base + function.entry)) {
+            functions.push_back(emitter.Write(function));
         }
     }
-    for (const auto& [address, name] : options.takeovers) {
-        table.emplace(address, name);
-    }
-    std::set<std::string> declared;
-    for (const auto& [address, name] : table) {
-        if (declared.insert(name).second) {
-            emitted.declarations += std::format("void {}(BiwaCpu* restrict c, uint64_t ret);\n", name);
-        }
-    }
-    for (const auto& [address, name] : options.hooks) {
-        if (declared.insert(name).second) {
-            emitted.declarations += std::format("void {}(BiwaCpu* restrict c);\n", name);
-        }
-    }
+    std::ranges::sort(functions, {}, &EmittedFunction::address);
+    return functions;
+}
 
-    emitted.code = std::format(
-        "/* Generated by biwa: {} functions of the module at {:#x}{}. */\n\n"
+namespace {
+
+// A file of `functions` that also declares `more` (lifted functions or takeovers).
+std::string File(const std::vector<const EmittedFunction*>& functions, std::set<std::string> more,
+                 const EmitOptions& options) {
+    std::set<std::string>& calls = more;
+    std::set<std::string> hooks;
+    for (const EmittedFunction* function : functions) {
+        calls.insert(function->calls.begin(), function->calls.end());
+        hooks.insert(function->hooks.begin(), function->hooks.end());
+    }
+    std::string code = std::format(
+        "/* Generated by biwa: {} functions{}. */\n\n"
         "#include \"biwa/a64/{}\"\n"
         "#include \"biwa/a64/lifted.h\"\n\n"
         "#define BIWA_READ_FPSR() sem_get_fpsr(c)\n"
         "#define BIWA_WRITE_FPSR(v) sem_set_fpsr(c, (v))\n"
         "#define BIWA_WRITE_FPCR(v) {}(c, (v))\n"
         "#define BIWA_READ_CNTPCT() rt_counter()\n\n",
-        analysis.functions.size(), options.base, options.fast_fp ? "" : ", strict_fp",
-        options.fast_fp ? "a64_fast.h" : "a64_sem.h", options.fast_fp ? "biwa_write_fpcr_fast" : "biwa_write_fpcr");
-    emitted.code += emitted.declarations + "\n";
-    Emitter emitter(module, analysis, options);
+        functions.size(), options.fast_fp ? "" : ", strict_fp", options.fast_fp ? "a64_fast.h" : "a64_sem.h",
+        options.fast_fp ? "biwa_write_fpcr_fast" : "biwa_write_fpcr");
+    for (const std::string& name : calls) {
+        code += std::format("void {}(BiwaCpu* restrict c, uint64_t ret);\n", name);
+    }
+    for (const std::string& name : hooks) {
+        code += std::format("void {}(BiwaCpu* restrict c);\n", name);
+    }
+    code += '\n';
+    for (const EmittedFunction* function : functions) {
+        code += function->code;
+    }
+    return code;
+}
+
+}  // namespace
+
+std::string EmitFile(const std::vector<const EmittedFunction*>& functions, const EmitOptions& options) {
+    return File(functions, {}, options);
+}
+
+std::map<std::uint64_t, std::string> TableEntries(const Analysis& analysis, const EmitOptions& options) {
+    std::map<std::uint64_t, std::string> entries = options.takeovers;
     for (const Function& function : analysis.functions) {
-        if (!options.takeovers.contains(options.base + function.entry)) {
-            emitted.code += emitter.Write(function);
+        const std::uint64_t address = options.base + function.entry;
+        entries.try_emplace(address, FunctionName(address, options));
+    }
+    return entries;
+}
+
+namespace {
+
+// The table's definition, for a file that declares its functions.
+std::string TableDefinition(const std::map<std::uint64_t, std::string>& functions, std::string_view table) {
+    std::string code = std::format("const BiwaLiftedFunction {}[] = {{\n", table);
+    for (const auto& [address, name] : functions) {
+        code += std::format("    {{{}, {}}},\n", Hex(address), name);
+    }
+    if (functions.empty()) {
+        code += "    {0, 0},\n";
+    }
+    code += std::format("}};\nconst unsigned {}_count = {};\n", table, functions.size());
+    return code;
+}
+
+}  // namespace
+
+std::string EmitTable(const std::map<std::uint64_t, std::string>& functions, std::string_view table) {
+    std::string code = std::format(
+        "/* Generated by biwa: the function table, {} functions. */\n\n"
+        "#include \"biwa/a64/lifted.h\"\n\n",
+        functions.size());
+    std::set<std::string_view> declared;
+    for (const auto& [address, name] : functions) {
+        if (declared.insert(name).second) {
+            code += std::format("void {}(BiwaCpu* restrict c, uint64_t ret);\n", name);
         }
     }
-    emitted.code += std::format("const BiwaLiftedFunction {}[] = {{\n", options.table);
-    for (const auto& [address, name] : table) {
-        emitted.code += std::format("    {{{}, {}}},\n", Hex(address), name);
+    return code + '\n' + TableDefinition(functions, table);
+}
+
+std::string Emit(const Module& module, const Analysis& analysis, const EmitOptions& options) {
+    const std::vector<EmittedFunction> functions = EmitFunctions(module, analysis, options);
+    std::vector<const EmittedFunction*> all;
+    all.reserve(functions.size());
+    for (const EmittedFunction& function : functions) {
+        all.push_back(&function);
     }
-    if (table.empty()) {
-        emitted.code += "    {0, 0},\n";
+    std::set<std::string> takeovers;  // the table holds them, called or not
+    for (const auto& [address, name] : options.takeovers) {
+        takeovers.insert(name);
     }
-    emitted.code += std::format("}};\nconst unsigned {}_count = {};\n", options.table, table.size());
-    return emitted;
+    return File(all, std::move(takeovers), options) + TableDefinition(TableEntries(analysis, options), options.table);
 }
 
 }  // namespace biwa::lift

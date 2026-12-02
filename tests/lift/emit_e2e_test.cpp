@@ -317,13 +317,13 @@ TEST_F(EmitEndToEndTest, SwitchesOverAJumpTable) {
     entry = 4;
 }
 
-// A tail call to a takeover, imports through PLT stubs (resolved: a tail call; not: dispatch
-// through the GOT slot), BLR.
+// A tail call to a takeover, imports through PLT stubs (resolved: a tail call; not, or bound to
+// something the slot does not hold: dispatch through the GOT slot), BLR.
 TEST_F(EmitEndToEndTest, CallsTakeoversImportsAndPointers) {
     EXPECT_EQ(Compare(biwa::test::kTailTaken, 5).counts.takeovers, 1u);
     const Outcome imports = Compare(biwa::test::kCallsImports, 3);
-    EXPECT_EQ(imports.cpu.x[0], 12u);  // 3 * 3, + 3
-    EXPECT_EQ(imports.counts.dispatched, 1u);
+    EXPECT_EQ(imports.cpu.x[0], 15u);  // 3 * 3, + 3, + 3
+    EXPECT_EQ(imports.counts.dispatched, 2u);
     const Outcome indirect = Compare(biwa::test::kCallsIndirect, 4);
     EXPECT_EQ(indirect.cpu.x[0], 16u);
     EXPECT_EQ(indirect.counts.dispatched, 1u);

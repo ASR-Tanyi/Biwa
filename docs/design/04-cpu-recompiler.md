@@ -97,7 +97,7 @@ Then recursive descent builds each function's control-flow graph:
 
 ## Generated C
 
-One C function per guest function: `void f_0000000008123450(BiwaCpu *restrict c, uint64_t ret)`, named by its guest address (the module's base plus the analysis's offset, as every address in the C is), with a label at each block something branches to and each instruction in braces of its own, so its temporaries end with it. `c` is `restrict`: guest memory never holds the CPU state, so guest stores do not force registers to be reloaded. `ret` is the guest address the function must return to: the address after the `BL` that called it, passed on unchanged through tail calls. `rt_jump` and a port's takeovers have the same signature (the target goes in `c->pc`), as `musttail` requires. `biwa/a64/lifted.h` declares the runtime's side (`rt_jump`, `rt_call`, `rt_svc`, `rt_trap`, `rt_counter`) and the function table (guest address, host function) the emitter (`biwa/lift/emit.h`) writes for dispatch; the emitter also gives the prototypes of every function apart, for a header the other files of a build include.
+One C function per guest function: `void f_0000000008123450(BiwaCpu *restrict c, uint64_t ret)`, named by its guest address (the module's base plus the analysis's offset, as every address in the C is), with a label at each block something branches to and each instruction in braces of its own, so its temporaries end with it. `c` is `restrict`: guest memory never holds the CPU state, so guest stores do not force registers to be reloaded. `ret` is the guest address the function must return to: the address after the `BL` that called it, passed on unchanged through tail calls. `rt_jump` and a port's takeovers have the same signature (the target goes in `c->pc`), as `musttail` requires. `biwa/a64/lifted.h` declares the runtime's side (`rt_jump`, `rt_call`, `rt_svc`, `rt_trap`, `rt_counter`) and the function table (guest address, host function) the emitter (`biwa/lift/emit.h`) writes for dispatch; each file of lifted code declares only the functions and hooks it names, so a change elsewhere leaves it alone, and the table is a file of its own.
 
 | Guest | Generated C |
 |---|---|
@@ -109,7 +109,7 @@ One C function per guest function: `void f_0000000008123450(BiwaCpu *restrict c,
 | `B`, `B.cond`, `CBZ`, ... in the function | `goto L_<address>;` |
 | `B` to another function | `__attribute__((musttail)) return f_target(c, ret);` |
 | `BR` through a jump table | `switch (target)` with a `goto` per target found and `default:` dispatch |
-| PLT stub's `BR` | A tail call to what the build resolved the GOT slot's symbol to; dispatch through the slot otherwise |
+| PLT stub's `BR` | A tail call to what the build bound the GOT slot's symbol to, when the slot holds that address; dispatch through the slot otherwise (an unresolved symbol, or `rtld` binding it differently) |
 | `BR` (other) | `c->pc = target; __attribute__((musttail)) return rt_jump(c, ret);` |
 | `RET Xn` | `const uint64_t r = Xn; if (r == ret) return;` otherwise `c->pc = r;` and dispatch: `longjmp` and the unwinder return through a restored `X30` |
 | Code past the end of its block (after a call that does not return, at its FDE's end) | `c->pc = end;` and dispatch, as the CPU would run on; never into the next label |

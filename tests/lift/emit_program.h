@@ -30,7 +30,7 @@ inline constexpr std::uint64_t kTail = 0x700;        // x0 += 3
 inline constexpr std::uint64_t kOutOfRange = 0x800;  // a BL at the end of its FDE, then on to kAfter
 inline constexpr std::uint64_t kAfter = 0x808;
 inline constexpr std::uint64_t kTailTaken = 0x900;      // a tail call to the takeover
-inline constexpr std::uint64_t kCallsImports = 0xB00;   // through a PLT stub the build resolved, and one it did not
+inline constexpr std::uint64_t kCallsImports = 0xB00;   // through PLT stubs: resolved, not, and bound wrongly
 inline constexpr std::uint64_t kCallsIndirect = 0xC00;  // BLR
 inline constexpr std::uint64_t kBreaks = 0xD00;         // BRK #7
 inline constexpr std::uint64_t kUndefined = 0xD40;      // a word that is no instruction
@@ -38,7 +38,8 @@ inline constexpr std::uint64_t kUndefined = 0xD40;      // a word that is no ins
 inline constexpr std::uint64_t kHook = 0x504;
 inline constexpr std::uint64_t kTableBytes = 0x1000;      // kTable's entries
 inline constexpr std::uint64_t kResolvedSlot = 0x2018;    // the GOT slot of the resolved import: kSquare
-inline constexpr std::uint64_t kUnresolvedSlot = 0x2020;  // and of the other: kTail
+inline constexpr std::uint64_t kUnresolvedSlot = 0x2020;  // of the unresolved one: kTail
+inline constexpr std::uint64_t kMisboundSlot = 0x2028;    // kTail, though the build bound it to kSquare
 
 lift::Module Program();
 std::vector<lift::Entry> ProgramSeeds();
