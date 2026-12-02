@@ -99,3 +99,4 @@ endfunction()
 
 biwa_guest_program(calls SOURCES calls.c)
 biwa_guest_program(hidden SOURCES hidden.c INTERPRETED 1)
+biwa_guest_program(longjmp SOURCES longjmp.c setjmp.S)

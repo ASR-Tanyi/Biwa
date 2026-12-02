@@ -113,13 +113,16 @@ struct Outcome {
     biwa::rt::Stats stats;
 };
 
-Outcome Run(Window& window, const biwa::lift::Module& module, std::uint64_t size,
-            std::span<const BiwaLiftedFunction> functions) {
+// Runs the program from its entry: with the lifted code and its resume sites, or on the interpreter
+// alone (no functions, so no guarded calls to resume to either).
+Outcome Run(Window& window, const biwa::lift::Module& module, std::uint64_t size, bool lifted) {
     window.Load(module, size);
-    biwa::rt::SetCode({.functions = functions,
-                       .hooks = std::span(biwa_hooks, biwa_hooks_count),
-                       .strict_fp = biwa_strict_fp != 0,
-                       .resume_sites = std::span(biwa_resume_sites, biwa_resume_sites_count)});
+    biwa::rt::SetCode(
+        {.functions = lifted ? std::span(biwa_functions, biwa_functions_count) : std::span<const BiwaLiftedFunction>(),
+         .hooks = std::span(biwa_hooks, biwa_hooks_count),
+         .strict_fp = biwa_strict_fp != 0,
+         .resume_sites =
+             lifted ? std::span(biwa_resume_sites, biwa_resume_sites_count) : std::span<const BiwaResumeSite>()});
     biwa::rt::ResetThreadStats();
     Outcome run;
     run.cpu.sp = kBase + kWindowSize;
@@ -194,7 +197,7 @@ int Main(std::span<char*> args) {
     const std::uint64_t size = biwa_modules[0].size;
     Window window;
     biwa::rt::ClearInterpreterStarts();
-    const Outcome lifted = Run(window, module, size, std::span(biwa_functions, biwa_functions_count));
+    const Outcome lifted = Run(window, module, size, true);
     if (coverage) {
         if (const biwa::Status written =
                 biwa::rt::WriteCoverage(*coverage, std::span(biwa_modules, biwa_modules_count));
@@ -202,11 +205,14 @@ int Main(std::span<char*> args) {
             throw std::runtime_error(written.error().message());
         }
     }
-    const Outcome interpreted = Run(window, module, size, {});
-    std::printf("lifted: %llu dispatch lookups, %llu interpreter starts, %llu instructions interpreted\n",
-                static_cast<unsigned long long>(lifted.stats.lookups),
-                static_cast<unsigned long long>(lifted.stats.interpreted),
-                static_cast<unsigned long long>(lifted.stats.steps));
+    const Outcome interpreted = Run(window, module, size, false);
+    std::printf(
+        "lifted: %llu dispatch lookups, %llu interpreter starts, %llu instructions interpreted, %llu resumes, "
+        "at most %llu guarded calls at once\n",
+        static_cast<unsigned long long>(lifted.stats.lookups),
+        static_cast<unsigned long long>(lifted.stats.interpreted), static_cast<unsigned long long>(lifted.stats.steps),
+        static_cast<unsigned long long>(lifted.stats.resumes),
+        static_cast<unsigned long long>(lifted.stats.deepest_guards));
     std::printf("interpreted: %llu instructions\n", static_cast<unsigned long long>(interpreted.stats.steps));
     const std::string differences = Differences(lifted, interpreted);
     if (!differences.empty()) {
