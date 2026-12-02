@@ -247,10 +247,45 @@ TEST(A64LoweringTest, WritesStructureLoadsAndStoresAsC) {
               "sem_set_v(c, 6, sem_vec4_get(t0, 2));\n");  // ld3r {v4.8h-v6.8h}, [sp]
 }
 
+TEST(A64LoweringTest, WritesScalarFloatingPointAsC) {
+    // The FP cores take the CPU state (c) for FPCR and FPSR. Raising FPSR flags is an effect, so
+    // each is a statement, made even when its value goes to the zero register.
+    EXPECT_EQ(AsC(0x1E222820),
+              "const uint64_t t0 = sem_fp_binary(c, false, 0, sem_scalar(sem_v(c, 1), 4), sem_scalar(sem_v(c, 2), "
+              "4));\nsem_set_v(c, 0, sem_from_scalar(t0, 4));\n");  // fadd s0, s1, s2
+    EXPECT_EQ(
+        AsC(0x1E602008),
+        "const uint32_t t0 = sem_fcmp(c, true, sem_scalar(sem_v(c, 0), 8), 0, false);\nc->nzcv = t0;\n");  // fcmp d0,
+                                                                                                           // #0.0
+    EXPECT_EQ(AsC(0x1E221434),
+              "const uint32_t t0 = sem_fccmp(c, false, sem_scalar(sem_v(c, 1), 4), sem_scalar(sem_v(c, 2), 4), true, "
+              "c->nzcv, 1, 4);\nc->nzcv = t0;\n");                                          // fccmpe s1, s2, #4, ne
+    EXPECT_EQ(AsC(0x9E660020), "c->x[0] = sem_scalar(sem_v(c, 1), 8);\n");                  // fmov x0, d1
+    EXPECT_EQ(AsC(0x9EAF0062), "sem_set_v(c, 2, sem_set_upper(sem_v(c, 2), c->x[3]));\n");  // fmov v2.d[1], x3
+    EXPECT_EQ(AsC(0x1E2E1000), "sem_set_v(c, 0, sem_from_scalar(0x3f800000ull, 4));\n");    // fmov s0, #1.0
+    // FNMADD: -a - n * m, both negations before the fused operation.
+    EXPECT_EQ(AsC(0x1F620C20),
+              "const uint64_t t0 = sem_fp_muladd(c, true, sem_fneg(true, sem_scalar(sem_v(c, 3), 8)), sem_fneg(true, "
+              "sem_scalar(sem_v(c, 1), 8)), sem_scalar(sem_v(c, 2), 8));\nsem_set_v(c, 0, sem_from_scalar(t0, "
+              "8));\n");  // fnmadd d0, d1, d2, d3
+    // FRINTI rounds as FPCR says when it runs.
+    EXPECT_EQ(AsC(0x1E27C020),
+              "const uint64_t t0 = sem_fp_round_int(c, false, sem_scalar(sem_v(c, 1), 4), sem_fp_rounding(c), "
+              "false);\nsem_set_v(c, 0, sem_from_scalar(t0, 4));\n");  // frinti s0, s1
+    EXPECT_EQ(AsC(0x1E780020),
+              "const uint64_t t0 = sem_fp_to_int(c, true, sem_scalar(sem_v(c, 1), 8), 0, 3, 32, false);\nc->x[0] = "
+              "t0;\n");  // fcvtzs w0, d1
+    EXPECT_EQ(
+        AsC(0x1E78003F),
+        "const uint64_t t0 = sem_fp_to_int(c, true, sem_scalar(sem_v(c, 1), 8), 0, 3, 32, false);\n(void)t0;\n");  // fcvtzs
+                                                                                                                   // wzr,
+                                                                                                                   // d1
+}
+
 TEST(A64LoweringTest, RejectsReservedFieldsAndLeavesOtherGroups) {
     biwa::a64::CallWriter writer;
     EXPECT_EQ(biwa::a64::Lower(writer, Op::ADD_imm, 0x91800000, 0), Lowered::kUndefined);  // shift 2
-    EXPECT_EQ(biwa::a64::Lower(writer, Op::FADD_float, 0x1E222820, 0), Lowered::kOther);   // fadd s0, s1, s2
+    EXPECT_EQ(biwa::a64::Lower(writer, Op::ADD_vector, 0x4EA28420, 0), Lowered::kOther);   // add v0.4s, v1.4s, v2.4s
     writer.Commit();
     EXPECT_EQ(writer.text, "");
 }
@@ -304,7 +339,7 @@ TEST(A64LoweringTest, EveryFormReadsBeforeItWrites) {
         }
         lowered_forms += lowered ? 1 : 0;
     }
-    EXPECT_EQ(lowered_forms, 172u);
+    EXPECT_EQ(lowered_forms, 220u);
 }
 
 }  // namespace

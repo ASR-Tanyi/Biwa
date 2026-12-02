@@ -954,6 +954,20 @@ static inline uint32_t sem_fcmp(BiwaCpu* cpu, bool dbl, uint64_t a, uint64_t b, 
     return x < y ? SEM_FLAG_N : SEM_FLAG_C;
 }
 
+/* FCCMP (signal false) and FCCMPE: the flags of the comparison if `cond` holds in `nzcv` (only then
+   can it raise IOC), otherwise `flags` (nzcv in bits 3..0). */
+static inline uint32_t sem_fccmp(BiwaCpu* cpu, bool dbl, uint64_t a, uint64_t b, bool signal, uint32_t nzcv,
+                                 unsigned cond, unsigned flags) {
+    if (sem_condition_holds(nzcv, cond)) {
+        return sem_fcmp(cpu, dbl, a, b, signal);
+    }
+    return (uint32_t)flags << 28;
+}
+
+/* FABS and FNEG (scalar): the sign bit cleared or flipped, NaNs included; no exception. */
+static inline uint64_t sem_fabs(bool dbl, uint64_t x) { return x & ~sem_fp_sign_bit(dbl); }
+static inline uint64_t sem_fneg(bool dbl, uint64_t x) { return x ^ sem_fp_sign_bit(dbl); }
+
 /* ---- Floating point: arithmetic ---- */
 
 static inline uint64_t sem_fp_default_nan(bool dbl) { return dbl ? 0x7FF8000000000000u : 0x7FC00000u; }
@@ -1544,6 +1558,38 @@ static inline SemVec sem_load_vector(uint64_t address, unsigned scale) {
 /* STR (SIMD&FP): the low 1 << scale bytes of `v`. */
 static inline void sem_store_vector(uint64_t address, unsigned scale, SemVec v) {
     sem_copy_out(address, v.b, 1u << scale);
+}
+
+/* A scalar in a vector register: its low `bytes` (an H, S or D register), and a register written
+   with one (the rest cleared). */
+static inline uint64_t sem_scalar(SemVec v, unsigned bytes) {
+    uint64_t bits = 0;
+    for (unsigned i = 0; i < bytes; ++i) {
+        bits |= (uint64_t)v.b[i] << (8 * i);
+    }
+    return bits;
+}
+static inline SemVec sem_from_scalar(uint64_t bits, unsigned bytes) {
+    SemVec v = {{0}};
+    for (unsigned i = 0; i < bytes; ++i) {
+        v.b[i] = (uint8_t)(bits >> (8 * i));
+    }
+    return v;
+}
+
+/* FMOV Xd, Vn.D[1] and FMOV Vd.D[1], Xn: the upper doubleword (the lower one kept). */
+static inline uint64_t sem_upper(SemVec v) {
+    uint64_t bits = 0;
+    for (unsigned i = 0; i < 8; ++i) {
+        bits |= (uint64_t)v.b[8 + i] << (8 * i);
+    }
+    return bits;
+}
+static inline SemVec sem_set_upper(SemVec v, uint64_t bits) {
+    for (unsigned i = 0; i < 8; ++i) {
+        v.b[8 + i] = (uint8_t)(bits >> (8 * i));
+    }
+    return v;
 }
 
 /* Up to four vector registers, Vt and the ones after it, for the structure loads and stores. */

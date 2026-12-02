@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -94,7 +95,7 @@ std::uint64_t HostCounter();
 enum class Lowered : std::uint8_t {
     kDone,       // the backend got the instruction's operations
     kUndefined,  // reserved field values: an undefined instruction (nothing given to the backend)
-    kOther,      // a form this layer does not lower (yet): system, structures, SIMD&FP data processing
+    kOther,      // a form this layer does not lower (yet): AdvSIMD data processing and crypto
 };
 
 // A backend that carries the operations out on a BiwaCpu.
@@ -1481,9 +1482,339 @@ Lowered StructureSingle(B& b, std::uint32_t word) {
     return Lowered::kDone;
 }
 
+// ---- Floating point (scalar) ----
+//
+// The FP cores take the CPU state (kState) for FPCR and FPSR: they read the rounding mode, FZ and
+// DN, and raise FPSR's cumulative flags (or the host's, folded in later). Raising flags is an
+// effect, so they are Accesses: made once, in order, even when the value goes to XZR.
+
+// The precision in bits 23..22: single (0) and double (1). Half precision (3) is ARMv8.2 and 2 is
+// not allocated: both undefined on the A57.
+inline std::optional<bool> FpDouble(std::uint32_t word) {
+    switch ((word >> 22) & 3) {
+        case 0:
+            return false;
+        case 1:
+            return true;
+        default:
+            return std::nullopt;
+    }
+}
+
+inline unsigned FpBytes(bool dbl) { return dbl ? 8 : 4; }
+
+// The scalar in the low `bytes` of Vn, and Vd written with one (the rest cleared).
+template <class B>
+auto ReadScalar(B& b, unsigned n, unsigned bytes) {
+    return b.Call(BIWA_SEM(sem_scalar), b.ReadV(n), bytes);
+}
+template <class B, class Value>
+void WriteScalar(B& b, unsigned d, unsigned bytes, const Value& bits) {
+    b.WriteV(d, b.Call(BIWA_SEM(sem_from_scalar), bits, bytes));
+}
+
+// FMOV (general): between a general register and S, D or the upper half of V (type 2, rmode 1).
+template <class B>
+Lowered FpMoveGeneral(B& b, std::uint32_t word) {
+    const bool sf = (word >> 31) != 0;
+    const unsigned type = (word >> 22) & 3;
+    const unsigned rmode = (word >> 19) & 3;
+    const bool to_vector = ((word >> 16) & 1) != 0;
+    const unsigned n = (word >> 5) & 31;
+    const unsigned d = word & 31;
+    const bool single = !sf && type == 0 && rmode == 0;
+    const bool dbl = sf && type == 1 && rmode == 0;
+    const bool upper = sf && type == 2 && rmode == 1;
+    if (!single && !dbl && !upper) {
+        return Lowered::kUndefined;  // the half-precision forms are ARMv8.2
+    }
+    const unsigned bytes = single ? 4 : 8;
+    if (!upper) {
+        if (to_vector) {
+            WriteScalar(b, d, bytes, b.ReadX(n));
+        } else {
+            b.WriteX(d, ReadScalar(b, n, bytes));
+        }
+    } else if (to_vector) {
+        const auto value = b.ReadX(n);
+        b.WriteV(d, b.Call(BIWA_SEM(sem_set_upper), b.ReadV(d), value));
+    } else {
+        b.WriteX(d, b.Call(BIWA_SEM(sem_upper), b.ReadV(n)));
+    }
+    return Lowered::kDone;
+}
+
+// FCVT between single, double and half precision: the source type in bits 23..22, the destination
+// in bits 16..15 (0 single, 1 double, 3 half).
+template <class B>
+Lowered FpConvertPrecision(B& b, std::uint32_t word) {
+    const unsigned from = (word >> 22) & 3;
+    const unsigned to = (word >> 15) & 3;
+    if (from == to || from == 2 || to == 2) {
+        return Lowered::kUndefined;
+    }
+    const unsigned from_bytes = from == 3 ? 2 : FpBytes(from == 1);
+    const unsigned to_bytes = to == 3 ? 2 : FpBytes(to == 1);
+    const auto x = ReadScalar(b, (word >> 5) & 31, from_bytes);
+    if (from == 3) {
+        WriteScalar(b, word & 31, to_bytes, b.Access(BIWA_SEM(sem_fp_from_half), kState, to == 1, x));
+    } else if (to == 3) {
+        WriteScalar(b, word & 31, to_bytes, b.Access(BIWA_SEM(sem_fp_to_half), kState, from == 1, x));
+    } else {
+        WriteScalar(b, word & 31, to_bytes, b.Access(BIWA_SEM(sem_fp_convert), kState, from == 1, x));
+    }
+    return Lowered::kDone;
+}
+
+// Conversions between FP and integer or fixed point (sf in bit 31; for the fixed-point forms the
+// scale in bits 15..10, fbits = 64 - scale, at most 32 for W).
+template <class B>
+Lowered FpConvertInteger(B& b, Op op, std::uint32_t word) {
+    const std::optional<bool> precision = FpDouble(word);
+    if (!precision) {
+        return Lowered::kUndefined;  // half precision is ARMv8.2
+    }
+    const bool dbl = *precision;
+    const bool sf = (word >> 31) != 0;
+    const unsigned bits = sf ? 64 : 32;
+    const bool fixed = op == Op::SCVTF_float_fix || op == Op::UCVTF_float_fix || op == Op::FCVTZS_float_fix ||
+                       op == Op::FCVTZU_float_fix;
+    const unsigned scale = (word >> 10) & 63;
+    if (fixed && !sf && scale < 32) {
+        return Lowered::kUndefined;
+    }
+    const unsigned fbits = fixed ? 64 - scale : 0;
+    const unsigned n = (word >> 5) & 31;
+    const unsigned d = word & 31;
+    if (op == Op::SCVTF_float_int || op == Op::UCVTF_float_int || op == Op::SCVTF_float_fix ||
+        op == Op::UCVTF_float_fix) {
+        const bool is_unsigned = op == Op::UCVTF_float_int || op == Op::UCVTF_float_fix;
+        WriteScalar(b, d, FpBytes(dbl), b.Access(BIWA_SEM(sem_int_to_fp), dbl, b.ReadX(n), bits, is_unsigned, fbits));
+        return Lowered::kDone;
+    }
+    unsigned rounding = SEM_ROUND_ZERO;
+    bool is_unsigned = false;
+    switch (op) {
+        case Op::FCVTNS_float:
+        case Op::FCVTNU_float:
+            rounding = SEM_ROUND_NEAREST;
+            is_unsigned = op == Op::FCVTNU_float;
+            break;
+        case Op::FCVTAS_float:
+        case Op::FCVTAU_float:
+            rounding = SEM_ROUND_AWAY;
+            is_unsigned = op == Op::FCVTAU_float;
+            break;
+        case Op::FCVTPS_float:
+        case Op::FCVTPU_float:
+            rounding = SEM_ROUND_UP;
+            is_unsigned = op == Op::FCVTPU_float;
+            break;
+        case Op::FCVTMS_float:
+        case Op::FCVTMU_float:
+            rounding = SEM_ROUND_DOWN;
+            is_unsigned = op == Op::FCVTMU_float;
+            break;
+        default:  // FCVTZS, FCVTZU (integer and fixed-point)
+            is_unsigned = op == Op::FCVTZU_float_int || op == Op::FCVTZU_float_fix;
+            break;
+    }
+    const auto x = ReadScalar(b, n, FpBytes(dbl));
+    b.WriteX(d, b.Access(BIWA_SEM(sem_fp_to_int), kState, dbl, x, fbits, rounding, bits, is_unsigned));
+    return Lowered::kDone;
+}
+
+// The other scalar FP forms: moves, compares, arithmetic, rounding, min / max, fused multiply-add.
+template <class B>
+Lowered FloatingPoint(B& b, Op op, std::uint32_t word) {
+    const std::optional<bool> precision = FpDouble(word);
+    if (!precision) {
+        return Lowered::kUndefined;
+    }
+    const bool dbl = *precision;
+    const unsigned bytes = FpBytes(dbl);
+    const unsigned d = word & 31;
+    const unsigned n = (word >> 5) & 31;
+    const unsigned m = (word >> 16) & 31;
+    switch (op) {
+        case Op::FMOV_float:
+            WriteScalar(b, d, bytes, ReadScalar(b, n, bytes));
+            break;
+        case Op::FABS_float:
+            WriteScalar(b, d, bytes, b.Call(BIWA_SEM(sem_fabs), dbl, ReadScalar(b, n, bytes)));
+            break;
+        case Op::FNEG_float:
+            WriteScalar(b, d, bytes, b.Call(BIWA_SEM(sem_fneg), dbl, ReadScalar(b, n, bytes)));
+            break;
+        case Op::FMOV_float_imm:
+            WriteScalar(b, d, bytes, b.Const(sem_fp_expand_imm(dbl, (word >> 13) & 0xFF)));
+            break;
+        case Op::FCSEL_float: {
+            const auto a = ReadScalar(b, n, bytes);
+            const auto c = ReadScalar(b, m, bytes);
+            WriteScalar(b, d, bytes, b.Call(BIWA_SEM(sem_csel), true, 0u, a, c, b.ReadFlags(), (word >> 12) & 15u));
+            break;
+        }
+        case Op::FCMP_float:
+        case Op::FCMPE_float: {
+            const auto a = ReadScalar(b, n, bytes);
+            if (((word >> 3) & 1) != 0) {  // with #0.0
+                b.WriteFlags(b.Access(BIWA_SEM(sem_fcmp), kState, dbl, a, std::uint64_t{0}, op == Op::FCMPE_float));
+            } else {
+                b.WriteFlags(
+                    b.Access(BIWA_SEM(sem_fcmp), kState, dbl, a, ReadScalar(b, m, bytes), op == Op::FCMPE_float));
+            }
+            break;
+        }
+        case Op::FCCMP_float:
+        case Op::FCCMPE_float: {
+            const auto a = ReadScalar(b, n, bytes);
+            const auto c = ReadScalar(b, m, bytes);
+            b.WriteFlags(b.Access(BIWA_SEM(sem_fccmp), kState, dbl, a, c, op == Op::FCCMPE_float, b.ReadFlags(),
+                                  (word >> 12) & 15u, word & 15u));
+            break;
+        }
+        case Op::FADD_float:
+        case Op::FSUB_float:
+        case Op::FMUL_float:
+        case Op::FDIV_float:
+        case Op::FNMUL_float: {
+            const unsigned kind = op == Op::FADD_float   ? SEM_FP_ADD
+                                  : op == Op::FSUB_float ? SEM_FP_SUB
+                                  : op == Op::FDIV_float ? SEM_FP_DIV
+                                                         : SEM_FP_MUL;
+            const auto a = ReadScalar(b, n, bytes);
+            const auto c = ReadScalar(b, m, bytes);
+            const auto result = b.Access(BIWA_SEM(sem_fp_binary), kState, dbl, kind, a, c);
+            if (op == Op::FNMUL_float) {
+                WriteScalar(b, d, bytes, b.Call(BIWA_SEM(sem_fneg), dbl, result));  // after the multiply
+            } else {
+                WriteScalar(b, d, bytes, result);
+            }
+            break;
+        }
+        case Op::FSQRT_float:
+            WriteScalar(b, d, bytes, b.Access(BIWA_SEM(sem_fp_sqrt), kState, dbl, ReadScalar(b, n, bytes)));
+            break;
+        case Op::FRINTI_float:  // the rounding mode FPCR holds when it runs
+            WriteScalar(b, d, bytes,
+                        b.Access(BIWA_SEM(sem_fp_round_int), kState, dbl, ReadScalar(b, n, bytes),
+                                 b.Call(BIWA_SEM(sem_fp_rounding), kState), false));
+            break;
+        case Op::FRINTN_float:
+        case Op::FRINTP_float:
+        case Op::FRINTM_float:
+        case Op::FRINTZ_float:
+        case Op::FRINTA_float:
+        case Op::FRINTX_float: {
+            const unsigned rounding = op == Op::FRINTN_float   ? SEM_ROUND_NEAREST
+                                      : op == Op::FRINTP_float ? SEM_ROUND_UP
+                                      : op == Op::FRINTM_float ? SEM_ROUND_DOWN
+                                      : op == Op::FRINTZ_float ? SEM_ROUND_ZERO
+                                      : op == Op::FRINTA_float ? SEM_ROUND_AWAY
+                                                               : SEM_ROUND_NEAREST;  // FRINTX: FPCR's, below
+            const auto x = ReadScalar(b, n, bytes);
+            if (op == Op::FRINTX_float) {
+                WriteScalar(b, d, bytes,
+                            b.Access(BIWA_SEM(sem_fp_round_int), kState, dbl, x,
+                                     b.Call(BIWA_SEM(sem_fp_rounding), kState), true));
+            } else {
+                WriteScalar(b, d, bytes, b.Access(BIWA_SEM(sem_fp_round_int), kState, dbl, x, rounding, false));
+            }
+            break;
+        }
+        case Op::FMAX_float:
+        case Op::FMIN_float:
+        case Op::FMAXNM_float:
+        case Op::FMINNM_float: {
+            const bool max = op == Op::FMAX_float || op == Op::FMAXNM_float;
+            const bool number = op == Op::FMAXNM_float || op == Op::FMINNM_float;
+            const auto a = ReadScalar(b, n, bytes);
+            const auto c = ReadScalar(b, m, bytes);
+            WriteScalar(b, d, bytes, b.Access(BIWA_SEM(sem_fp_max), kState, dbl, a, c, max, number));
+            break;
+        }
+        case Op::FMADD_float:
+        case Op::FMSUB_float:
+        case Op::FNMADD_float:
+        case Op::FNMSUB_float: {
+            // FMSUB: a - n * m; FNMADD: -a - n * m; FNMSUB: -a + n * m. The negations come before
+            // the operation, so a NaN operand keeps its flipped sign.
+            const bool negate_product = op == Op::FMSUB_float || op == Op::FNMADD_float;
+            const bool negate_addend = op == Op::FNMADD_float || op == Op::FNMSUB_float;
+            auto addend = ReadScalar(b, (word >> 10) & 31, bytes);
+            auto a = ReadScalar(b, n, bytes);
+            const auto c = ReadScalar(b, m, bytes);
+            if (negate_addend) {
+                addend = b.Call(BIWA_SEM(sem_fneg), dbl, addend);
+            }
+            if (negate_product) {
+                a = b.Call(BIWA_SEM(sem_fneg), dbl, a);
+            }
+            WriteScalar(b, d, bytes, b.Access(BIWA_SEM(sem_fp_muladd), kState, dbl, addend, a, c));
+            break;
+        }
+        default:
+            return Lowered::kOther;
+    }
+    return Lowered::kDone;
+}
+
 template <class B>
 Lowered LowerForm(B& b, Op op, std::uint32_t word, std::uint64_t pc) {
     switch (op) {
+        case Op::FMOV_float_gen:
+            return FpMoveGeneral(b, word);
+        case Op::FCVT_float:
+            return FpConvertPrecision(b, word);
+        case Op::SCVTF_float_fix:
+        case Op::UCVTF_float_fix:
+        case Op::FCVTZS_float_fix:
+        case Op::FCVTZU_float_fix:
+        case Op::FCVTNS_float:
+        case Op::FCVTNU_float:
+        case Op::SCVTF_float_int:
+        case Op::UCVTF_float_int:
+        case Op::FCVTAS_float:
+        case Op::FCVTAU_float:
+        case Op::FCVTPS_float:
+        case Op::FCVTPU_float:
+        case Op::FCVTMS_float:
+        case Op::FCVTMU_float:
+        case Op::FCVTZS_float_int:
+        case Op::FCVTZU_float_int:
+            return FpConvertInteger(b, op, word);
+        case Op::FMOV_float:
+        case Op::FABS_float:
+        case Op::FNEG_float:
+        case Op::FMOV_float_imm:
+        case Op::FCSEL_float:
+        case Op::FCMP_float:
+        case Op::FCMPE_float:
+        case Op::FCCMP_float:
+        case Op::FCCMPE_float:
+        case Op::FADD_float:
+        case Op::FSUB_float:
+        case Op::FMUL_float:
+        case Op::FDIV_float:
+        case Op::FNMUL_float:
+        case Op::FSQRT_float:
+        case Op::FMAX_float:
+        case Op::FMIN_float:
+        case Op::FMAXNM_float:
+        case Op::FMINNM_float:
+        case Op::FMADD_float:
+        case Op::FMSUB_float:
+        case Op::FNMADD_float:
+        case Op::FNMSUB_float:
+        case Op::FRINTN_float:
+        case Op::FRINTP_float:
+        case Op::FRINTM_float:
+        case Op::FRINTZ_float:
+        case Op::FRINTA_float:
+        case Op::FRINTX_float:
+        case Op::FRINTI_float:
+            return FloatingPoint(b, op, word);
         case Op::STx_mult_1:
         case Op::STx_mult_2:
         case Op::LDx_mult_1:
