@@ -16,10 +16,10 @@ SVCs and IPC are the backbone because the game's own SDK then runs unchanged. On
 
 Guest addresses are host addresses, so generated code accesses memory with no translation ([04](04-cpu-recompiler.md)).
 
-- At start-up, in the executable's first TLS callback (before its own threads start, and before most injected DLLs arrive), the runtime reserves one window of **64 GiB at `0x10_0000_0000`**. It lies inside a 39-bit address space, as a Switch application's does, and away from where Windows places images and heaps. If the reservation fails, Biwa stops and says so.
+- At start-up, in the executable's first TLS callback (before its own threads start, and before most injected DLLs arrive), the runtime reserves one window of **64 GiB at `0x10_0000_0000`**. The callback sits in the same object as the function the runtime calls for the window, so the linker keeps it although the runtime is a static library; a test checks that it ran before `main`. It lies inside a 39-bit address space, as a Switch application's does, and away from where Windows places images and heaps. If the reservation fails, Biwa stops and says so.
 - Linux test builds with AddressSanitizer cannot have that range (ASan reserves it), so they place the window elsewhere and the memory accessors add the difference ([04](04-cpu-recompiler.md)). Only tests do this.
 - Inside it, pages are committed, decommitted and protected at 4 KiB granularity (`VirtualAlloc` with `MEM_COMMIT`, `VirtualFree` with `MEM_DECOMMIT`, `VirtualProtect`; never `MEM_RELEASE` on part of the reservation), matching Horizon's page size (`biwa/platform/virtual_memory.h`; `mmap` and `mprotect` on Linux, for tests).
-- `svcGetInfo` reports the regions below, so the SDK lays itself out inside the window.
+- `svcGetInfo` reports Horizon's regions from the table below, so the SDK lays itself out inside the window: the ASLR region (`InfoType` 12 / 13) is the whole window, and the heap (4 / 5), alias (2 / 3) and stack (14 / 15) regions lie inside it without overlapping (`biwa/rt/address_space.h`).
 
 | Region | Offset in the window | Size | Holds |
 |---|---|---|---|

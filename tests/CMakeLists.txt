@@ -101,6 +101,8 @@ biwa_add_test(lift_test
 
 biwa_add_test(platform_test SOURCES platform/virtual_memory_test.cpp DEPS platform)
 
+biwa_add_test(rt_address_space_test SOURCES rt/address_space_test.cpp DEPS rt)
+
 biwa_add_test(rt_test SOURCES rt/coverage_test.cpp rt/dispatch_test.cpp DEPS rt)
 
 biwa_add_test(nx_test
