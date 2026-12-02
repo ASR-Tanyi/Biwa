@@ -60,6 +60,8 @@ class Image {
         return {reinterpret_cast<const char*>(bytes_.data() + offset), static_cast<std::size_t>(size)};
     }
 
+    [[nodiscard]] std::uint64_t size() const { return bytes_.size(); }
+
    private:
     std::span<const std::byte> bytes_;
 };
@@ -524,6 +526,51 @@ Result<Fde> ReadFde(const Image& image, std::uint64_t at, std::map<std::uint64_t
     return fde;
 }
 
+// The landing pads of the FDE's LSDA (the Itanium C++ ABI's layout, as GCC and Clang write it): the
+// landing pads' base and its encoding, the type table's encoding and offset, then the call-site
+// table: start, length, landing pad (0 for none) and action of each call site.
+Status ReadLandingPads(const Image& image, Fde& fde) {
+    Cursor cursor(image, fde.lsda, image.size());
+    const auto base_encoding = cursor.Fixed<std::uint8_t>();
+    if (cursor.failed() || !Supported(base_encoding, false)) {
+        return Failf(Errc::kUnsupported, "the LSDA at {:#x} uses a pointer encoding Biwa does not read", fde.lsda);
+    }
+    const std::uint64_t base = base_encoding == kPointerOmit ? fde.begin : cursor.Pointer(base_encoding, 0);
+    if (cursor.Fixed<std::uint8_t>() != kPointerOmit) {
+        cursor.Uleb();  // the type table's offset
+    }
+    const auto site_encoding = cursor.Fixed<std::uint8_t>();
+    if ((site_encoding & 0x70) != 0 || !Supported(site_encoding, false)) {  // offsets, never pointers
+        return Failf(Errc::kUnsupported, "the LSDA at {:#x} encodes its call sites as Biwa does not read", fde.lsda);
+    }
+    const std::uint64_t length = cursor.Uleb();
+    const std::uint64_t end = cursor.at() + length;
+    if (cursor.failed() || end < cursor.at() || end > image.size()) {
+        return Failf(Errc::kCorrupt, "the LSDA at {:#x} is malformed", fde.lsda);
+    }
+    while (cursor.at() < end) {
+        cursor.Pointer(site_encoding, 0);  // the call site's start
+        cursor.Pointer(site_encoding, 0);  // and length
+        const std::uint64_t pad = cursor.Pointer(site_encoding, 0);
+        cursor.Uleb();  // its action
+        if (cursor.failed() || cursor.at() > end) {
+            return Failf(Errc::kCorrupt, "the LSDA at {:#x} is malformed", fde.lsda);
+        }
+        if (pad == 0) {
+            continue;
+        }
+        if (base + pad < fde.begin || base + pad >= fde.begin + fde.size || (base + pad) % 4 != 0) {
+            return Failf(Errc::kCorrupt, "the LSDA at {:#x} has a landing pad ({:#x}) outside its function", fde.lsda,
+                         base + pad);
+        }
+        fde.landing_pads.push_back(base + pad);
+    }
+    std::ranges::sort(fde.landing_pads);
+    const auto [first, last] = std::ranges::unique(fde.landing_pads);
+    fde.landing_pads.erase(first, last);
+    return {};
+}
+
 // The FDEs .eh_frame_hdr's search table lists (version 1; the pointer to .eh_frame and the count
 // come first, then pairs of function start and FDE address, sorted).
 Result<std::vector<Fde>> ReadFdes(const Image& image, Range header, Range text) {
@@ -571,6 +618,9 @@ Result<std::vector<Fde>> ReadFdes(const Image& image, Range header, Range text) 
                 fde->begin, fde->size);
         }
         if (fde->size != 0) {  // an FDE for no code says nothing about functions
+            if (fde->lsda != 0) {
+                BIWA_RETURN_IF_ERROR(ReadLandingPads(image, *fde));
+            }
             fdes.push_back(*fde);
         }
     }

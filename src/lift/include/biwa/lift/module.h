@@ -61,6 +61,8 @@ struct Fde {
     std::uint64_t begin = 0;  // the function's first instruction, from the module's base
     std::uint64_t size = 0;
     std::uint64_t lsda = 0;  // its language-specific data (C++ exception tables); 0 for none
+    // Where the LSDA's call-site table sends exceptions: offsets from the module's base, sorted.
+    std::vector<std::uint64_t> landing_pads{};
 
     bool operator==(const Fde&) const = default;
 };

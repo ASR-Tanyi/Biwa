@@ -235,6 +235,37 @@ TEST(ModuleTest, ReadsTheFdesTheHeaderLists) {
     EXPECT_EQ(module->fdes, expected);
 }
 
+// The LSDA's call-site table gives the landing pads, relative to the function (no base given) or
+// to the base it names; a call site with none adds nothing.
+TEST(ModuleTest, ReadsTheLandingPadsOfAnLsda) {
+    ModuleBuilder builder;
+    // No landing-pad base, no type table, call sites in ULEB128: (start, length, pad, action).
+    const std::vector<std::uint8_t> lsda = {0xFF, 0xFF, 0x01, 16,   0x00, 0x08, 0x20, 0x00, 0x08, 0x04,
+                                            0x00, 0x00, 0x10, 0x04, 0x30, 0x01, 0x14, 0x04, 0x20, 0x00};
+    for (std::size_t i = 0; i < lsda.size(); ++i) {
+        builder.Put<std::uint8_t>(0x1F00 + i, lsda[i]);
+    }
+    auto module = builder.Load();
+    ASSERT_TRUE(module.has_value()) << module.error();
+    EXPECT_EQ(module->fdes[1].landing_pads, (std::vector<std::uint64_t>{0x220, 0x230}));
+
+    // A base given as an absolute 4-byte value, and a type table to skip.
+    const std::vector<std::uint8_t> based = {0x03, 0x00, 0x02, 0x00, 0x00, 0x00, 0x05, 0x01, 4, 0x00, 0x04, 0x3C, 0x00};
+    for (std::size_t i = 0; i < based.size(); ++i) {
+        builder.Put<std::uint8_t>(0x1F00 + i, based[i]);
+    }
+    module = builder.Load();
+    ASSERT_TRUE(module.has_value()) << module.error();
+    EXPECT_EQ(module->fdes[1].landing_pads, (std::vector<std::uint64_t>{0x23C}));
+
+    builder.Put<std::uint8_t>(0x1F00 + 11, 0x40);  // the landing pad past the function's end
+    module = builder.Load();
+    ASSERT_FALSE(module.has_value());
+    EXPECT_EQ(module.error().code(), Errc::kCorrupt);
+    builder.Put<std::uint8_t>(0x1F00 + 7, 0x13);  // call sites as pc-relative pointers
+    EXPECT_EQ(builder.Load().error().code(), Errc::kUnsupported);
+}
+
 // An FDE for no code is left out.
 TEST(ModuleTest, LeavesOutEmptyFdes) {
     ModuleBuilder builder;
