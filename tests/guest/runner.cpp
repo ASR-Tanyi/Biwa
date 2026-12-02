@@ -116,8 +116,10 @@ struct Outcome {
 Outcome Run(Window& window, const biwa::lift::Module& module, std::uint64_t size,
             std::span<const BiwaLiftedFunction> functions) {
     window.Load(module, size);
-    biwa::rt::SetCode(
-        {.functions = functions, .hooks = std::span(biwa_hooks, biwa_hooks_count), .strict_fp = biwa_strict_fp != 0});
+    biwa::rt::SetCode({.functions = functions,
+                       .hooks = std::span(biwa_hooks, biwa_hooks_count),
+                       .strict_fp = biwa_strict_fp != 0,
+                       .resume_sites = std::span(biwa_resume_sites, biwa_resume_sites_count)});
     biwa::rt::ResetThreadStats();
     Outcome run;
     run.cpu.sp = kBase + kWindowSize;

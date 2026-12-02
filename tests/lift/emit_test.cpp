@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <format>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -175,6 +176,7 @@ TEST(EmitTest, WritesTheExecutablesTables) {
     tables.modules = {{.name = "main", .base = 0x1000000000, .size = 0x3000, .build_id = {0xAB, 0x01}}};
     tables.functions = {{0x2000, "f_b"}, {0x1000, "f_a"}, {0x3000, "f_a"}};
     tables.hooks = {{0x1004, "port_hook"}};
+    tables.resume_sites = {{0x1010, 0x1000}};
     tables.strict_fp = true;
     const std::string zeros = [] {
         std::string text;
@@ -205,6 +207,10 @@ TEST(EmitTest, WritesTheExecutablesTables) {
                   "    {0x1004ull, port_hook},\n"
                   "};\n"
                   "const unsigned biwa_hooks_count = 1;\n\n"
+                  "const BiwaResumeSite biwa_resume_sites[] = {\n"
+                  "    {0x1010ull, 0x1000ull},\n"
+                  "};\n"
+                  "const unsigned biwa_resume_sites_count = 1;\n\n"
                   "const int biwa_strict_fp = 1;\n");
     EXPECT_TRUE(biwa::lift::EmitTables({}).contains("const BiwaHookEntry biwa_hooks[] = {\n    {0, 0},\n};\n"));
 }
@@ -271,6 +277,48 @@ TEST(EmitTest, TakesOverASymbolForImportsCallsAndDispatch) {
     EXPECT_NE(find(sdk_functions, sdk_base).find(std::format("port_square(c, {:#x}ull);", sdk_base + 8)),
               std::string::npos);
     EXPECT_EQ(sdk_table.at(square), "port_square");
+}
+
+// In a function with resume sites, calls are guarded and go on to the resume site they return.
+TEST(EmitTest, GuardsTheCallsOfFunctionsWithResumeSites) {
+    biwa::lift::Module module;
+    module.image.resize(0x100);
+    module.text = {0, 0x100};
+    const std::vector<std::pair<std::uint64_t, std::uint32_t>> code = {
+        {0x00, 0x94000010},  // bl 0x40
+        {0x04, 0xD63F00A0},  // blr x5
+        {0x08, 0xD65F03C0},  // ret
+        {0x0C, 0xD2800020},  // landing pad: mov x0, #1
+        {0x10, 0xD65F03C0},  // ret
+        {0x40, 0xD65F03C0},  // ret
+    };
+    for (const auto& [at, word] : code) {
+        std::memcpy(&module.image[at], &word, 4);
+    }
+    module.fdes = {{.begin = 0x00, .size = 0x14, .lsda = 0x80, .landing_pads = {0x0C}}, {0x40, 4, 0}};
+    const biwa::lift::Analysis analysis = biwa::lift::Analyze(
+        module, {{0x00, biwa::lift::EntrySource::kFde, 0}, {0x40, biwa::lift::EntrySource::kFde, 1}});
+    biwa::lift::EmitOptions options;
+    options.base = 0x1000;
+    const std::vector<biwa::lift::EmittedFunction> functions = biwa::lift::EmitFunctions(module, analysis, options);
+    ASSERT_EQ(functions.size(), 2U);
+    const std::string resume =
+        "if (resume != 0) { switch (resume) { case 0x100cull: goto L_000000000000100c; default: c->pc = resume; "
+        "__attribute__((musttail)) return rt_jump(c, ret); } } }";
+    const std::string& guarded = functions[0].code;
+    EXPECT_TRUE(
+        guarded.contains("{ const uint64_t resume = rt_guarded_call(c, f_0000000000001040, 0x1040ull, "
+                         "0x1004ull, 0x1000ull); " +
+                         resume))
+        << guarded;
+    EXPECT_TRUE(
+        guarded.contains("{ const uint64_t resume = rt_guarded_call(c, 0, c->x[5], 0x1008ull, 0x1000ull); " + resume))
+        << guarded;
+    EXPECT_TRUE(guarded.contains("L_000000000000100c:;\n")) << guarded;
+    EXPECT_FALSE(functions[1].code.contains("rt_guarded_call"));
+    EXPECT_EQ(biwa::lift::ResumeSites(analysis, options), (std::map<std::uint64_t, std::uint64_t>{{0x100C, 0x1000}}));
+    options.takeovers = {{0x1000, "port_f"}};
+    EXPECT_TRUE(biwa::lift::ResumeSites(analysis, options).empty());
 }
 
 }  // namespace

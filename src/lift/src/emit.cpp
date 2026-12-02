@@ -82,6 +82,15 @@ class Emitter final : public a64::Terminators {
                 label(base + target);
             }
         }
+        // Resume sites: a guarded call goes there when it returns one.
+        owner_ = base + function.entry;
+        resume_sites_.clear();
+        for (const std::uint64_t site : function.resume_sites) {
+            if (begins.contains(base + site)) {
+                labels_.insert(base + site);
+                resume_sites_.push_back(base + site);
+            }
+        }
 
         CallWriter writer;
         writer.terminators = this;
@@ -162,13 +171,24 @@ class Emitter final : public a64::Terminators {
         }
         return {"c->pc = ", std::format("; {}", kDispatch)};
     }
+    // BL: a direct call, or dispatch. In a function with resume sites, a guarded call.
     [[nodiscard]] Around CallDirect(std::uint64_t target, std::uint64_t next) const override {
-        if (const std::optional<std::string> callee = Callee(target)) {
+        const std::optional<std::string> callee = Callee(target);
+        if (!resume_sites_.empty()) {
+            return {std::format("{{ const uint64_t resume = rt_guarded_call(c, {}, {}, {}, {}); {} }}",
+                                callee.value_or("0"), Hex(target), Hex(next), Hex(owner_), Resume()),
+                    ""};
+        }
+        if (callee) {
             return {std::format("{}(c, {});", *callee, Hex(next)), ""};
         }
         return {std::format("rt_call(c, {}, {});", Hex(target), Hex(next)), ""};
     }
     [[nodiscard]] Around CallIndirect(std::uint64_t next) const override {
+        if (!resume_sites_.empty()) {
+            return {"{ const uint64_t resume = rt_guarded_call(c, 0, ",
+                    std::format(", {}, {}); {} }}", Hex(next), Hex(owner_), Resume())};
+        }
         return {"rt_call(c, ", std::format(", {});", Hex(next))};
     }
     // RET: back to the caller when the target is the address it called from; anywhere else
@@ -190,6 +210,8 @@ class Emitter final : public a64::Terminators {
     EmittedFunction* emitted_ = nullptr;
     // The function, block and instruction being written.
     std::set<std::uint64_t> labels_;
+    std::uint64_t owner_ = 0;                  // the function's entry
+    std::vector<std::uint64_t> resume_sites_;  // its resume sites, each with a label
     const Block* block_ = nullptr;
     const JumpTable* table_ = nullptr;
     std::uint64_t pc_ = 0;
@@ -225,6 +247,16 @@ class Emitter final : public a64::Terminators {
     // A guest exception at this instruction: the runtime stops; the function returns if it does not.
     [[nodiscard]] std::string Stop(std::string_view kind) const {
         return std::format("{{ c->pc = {}; rt_trap(c, {}); return; }}", Hex(pc_), kind);
+    }
+
+    // After a guarded call: on to the resume site it returned, if any.
+    [[nodiscard]] std::string Resume() const {
+        std::string cases;
+        for (const std::uint64_t site : resume_sites_) {
+            cases += std::format("case {}: goto {}; ", Hex(site), Label(site));
+        }
+        return std::format("if (resume != 0) {{ switch (resume) {{ {}default: c->pc = resume; {} }} }}", cases,
+                           kDispatch);
     }
 
     [[nodiscard]] std::string TailCall(std::uint64_t target) const {
@@ -293,6 +325,19 @@ std::string EmitFile(const std::vector<const EmittedFunction*>& functions, const
     return File(functions, {}, options);
 }
 
+std::map<std::uint64_t, std::uint64_t> ResumeSites(const Analysis& analysis, const EmitOptions& options) {
+    std::map<std::uint64_t, std::uint64_t> sites;
+    for (const Function& function : analysis.functions) {
+        const std::uint64_t address = options.base + function.entry;
+        if (!options.takeovers.contains(address)) {
+            for (const std::uint64_t site : function.resume_sites) {
+                sites.try_emplace(options.base + site, address);
+            }
+        }
+    }
+    return sites;
+}
+
 std::map<std::uint64_t, std::string> TableEntries(const Analysis& analysis, const EmitOptions& options) {
     std::map<std::uint64_t, std::string> entries = options.takeovers;
     for (const Function& function : analysis.functions) {
@@ -356,6 +401,14 @@ std::string EmitTables(const ExecutableTables& tables) {
         code += "    {0, 0},\n";
     }
     code += std::format("}};\nconst unsigned biwa_hooks_count = {};\n\n", tables.hooks.size());
+    code += "const BiwaResumeSite biwa_resume_sites[] = {\n";
+    for (const auto& [address, function] : tables.resume_sites) {
+        code += std::format("    {{{}, {}}},\n", Hex(address), Hex(function));
+    }
+    if (tables.resume_sites.empty()) {
+        code += "    {0, 0},\n";
+    }
+    code += std::format("}};\nconst unsigned biwa_resume_sites_count = {};\n\n", tables.resume_sites.size());
     return code + std::format("const int biwa_strict_fp = {};\n", tables.strict_fp ? 1 : 0);
 }
 

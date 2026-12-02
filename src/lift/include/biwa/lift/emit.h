@@ -43,7 +43,8 @@ std::string FunctionName(std::uint64_t address, const EmitOptions& options);
 // The C of the analysed functions but those taken over, in address order (docs/design/04-cpu-recompiler.md,
 // "Generated C"): one function per entry, each block a label where something branches to it, each
 // instruction lowered by a64::CallWriter. B, B.cond and the others go to a label or tail-call a
-// function; BL calls one; BR is a switch over its jump table's targets, a tail call to an import
+// function; BL calls one (in a function with resume sites, through rt_guarded_call, going to the
+// resume site's label when it returns one); BR is a switch over its jump table's targets, a tail call to an import
 // guarded by the slot's value (dispatch through the slot when rtld bound it otherwise), or
 // dispatch; RET returns when its target is `ret` and goes through dispatch otherwise. Code that
 // runs on past its block (after a call that does not return) goes through dispatch too, never
@@ -69,15 +70,19 @@ struct ExecutableTables {
     std::vector<ExecutableModule> modules;
     std::map<std::uint64_t, std::string> functions;
     std::map<std::uint64_t, std::string> hooks;
+    std::map<std::uint64_t, std::uint64_t> resume_sites;  // resume site -> its function's entry
     bool strict_fp = false;
 };
 
 // The tables as a C file of their own: the prototypes, then biwa_modules, biwa_functions,
-// biwa_hooks (each sorted, with its `_count`) and biwa_strict_fp.
+// biwa_hooks, biwa_resume_sites (each sorted, with its `_count`) and biwa_strict_fp.
 std::string EmitTables(const ExecutableTables& tables);
 
 // This module's entries of the function table: its lifted functions, and the takeovers.
 std::map<std::uint64_t, std::string> TableEntries(const Analysis& analysis, const EmitOptions& options);
+
+// This module's resume sites and the entries of their functions (those not taken over).
+std::map<std::uint64_t, std::uint64_t> ResumeSites(const Analysis& analysis, const EmitOptions& options);
 
 // One file of everything: EmitFile of every function, the takeovers' prototypes and the table.
 std::string Emit(const Module& module, const Analysis& analysis, const EmitOptions& options);

@@ -330,12 +330,14 @@ int Build(const Options& options, std::ostream& out, std::ostream& err) {
                       .lifted = {},
                       .hooks = HookSources(options.port)};
     std::map<std::uint64_t, std::string> table;
+    std::map<std::uint64_t, std::uint64_t> resume_sites;
     for (std::size_t i = 0; i < lifted.size(); ++i) {
         const Lifted& m = lifted[i];
         lift::EmitOptions emit = shared;
         emit.base = linked->modules[i].base;
         const std::vector<lift::EmittedFunction> functions = lift::EmitFunctions(m.module, m.analysis, emit);
         table.merge(lift::TableEntries(m.analysis, emit));
+        resume_sites.merge(lift::ResumeSites(m.analysis, emit));
 
         std::map<std::uint64_t, std::vector<const lift::EmittedFunction*>> chunks;  // by offset
         for (const lift::EmittedFunction& function : functions) {
@@ -364,8 +366,11 @@ int Build(const Options& options, std::ostream& out, std::ostream& err) {
             RemoveStale(gen / name, {});
         }
     }
-    lift::ExecutableTables tables{
-        .modules = {}, .functions = table, .hooks = shared.hooks, .strict_fp = !shared.fast_fp};
+    lift::ExecutableTables tables{.modules = {},
+                                  .functions = table,
+                                  .hooks = shared.hooks,
+                                  .resume_sites = resume_sites,
+                                  .strict_fp = !shared.fast_fp};
     for (std::size_t i = 0; i < lifted.size(); ++i) {
         tables.modules.push_back({.name = lifted[i].name,
                                   .base = linked->modules[i].base,
