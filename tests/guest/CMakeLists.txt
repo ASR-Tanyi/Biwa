@@ -27,9 +27,35 @@ else()
     set(guest_cflags "")
 endif()
 
-# biwa_guest_program(<name> SOURCES <files...> [ARGS <runner arguments...>])
+# biwa_lifted_runner(<runner> <port> <work> <depends...>): lifts the work folder with the port into
+# <work>/build/lifted.a and links runner.cpp with it into <runner>.
+function(biwa_lifted_runner runner port work)
+    set(lifted ${work}/build/lifted.a)
+    add_custom_command(OUTPUT ${lifted}
+        COMMAND biwa build --cc ${CMAKE_C_COMPILER} --ar ${CMAKE_AR} --cflags "${guest_cflags}"
+                ${port} ${work} > ${work}/build.log
+        COMMAND ${CMAKE_MAKE_PROGRAM} -C ${work}/build >> ${work}/build.log
+        COMMAND ${CMAKE_COMMAND} -E touch ${lifted}
+        DEPENDS biwa ${ARGN}
+        COMMENT "Lifting ${runner}"
+        VERBATIM)
+    add_custom_target(${runner}_lifted DEPENDS ${lifted})
+    add_executable(${runner} runner.cpp)
+    add_dependencies(${runner} ${runner}_lifted)
+    target_compile_definitions(${runner} PRIVATE BIWA_GUEST_NSO="${work}/exefs/main")
+    target_link_libraries(${runner} PRIVATE ${lifted} biwa::rt biwa::lift)
+    biwa_warnings(${runner})
+endfunction()
+
+# biwa_guest_program(<name> SOURCES <files...> [INTERPRETED <n>])
+# guest.<name> runs the program lifted and on the interpreter; the lifted run must start the
+# interpreter n times (0 by default). With n > 0, guest.<name>.relifted runs it again after a build
+# that read the coverage of the first run: the interpreter must not start at all.
 function(biwa_guest_program name)
-    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "" "SOURCES;ARGS")
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "INTERPRETED" "SOURCES")
+    if(NOT ARG_INTERPRETED)
+        set(ARG_INTERPRETED 0)
+    endif()
     set(dir ${CMAKE_CURRENT_BINARY_DIR}/${name})
     set(objects "")
     foreach(source crt0.S support.c ${ARG_SOURCES})
@@ -51,23 +77,25 @@ function(biwa_guest_program name)
         DEPENDS guest_pack ${dir}/${name}.elf ${PROJECT_SOURCE_DIR}/ports/test/port.json.in
         COMMENT "Packing guest program ${name}"
         VERBATIM)
-    set(lifted ${dir}/work/build/lifted.a)
-    add_custom_command(OUTPUT ${lifted}
-        COMMAND biwa build --cc ${CMAKE_C_COMPILER} --ar ${CMAKE_AR} --cflags "${guest_cflags}"
-                ${dir}/port ${dir}/work > ${dir}/build.log
-        COMMAND ${CMAKE_MAKE_PROGRAM} -C ${dir}/work/build >> ${dir}/build.log
-        COMMAND ${CMAKE_COMMAND} -E touch ${lifted}
-        DEPENDS biwa ${dir}/work/exefs/main ${dir}/port/port.json
-        COMMENT "Lifting guest program ${name}"
-        VERBATIM)
-    add_custom_target(guest_${name}_lifted DEPENDS ${lifted})
+    biwa_lifted_runner(guest_${name} ${dir}/port ${dir}/work ${dir}/work/exefs/main ${dir}/port/port.json)
+    add_test(NAME guest.${name} COMMAND guest_${name} --interpreted ${ARG_INTERPRETED})
 
-    add_executable(guest_${name} runner.cpp)
-    add_dependencies(guest_${name} guest_${name}_lifted)
-    target_compile_definitions(guest_${name} PRIVATE BIWA_GUEST_NSO="${dir}/work/exefs/main")
-    target_link_libraries(guest_${name} PRIVATE ${lifted} biwa::rt biwa::lift)
-    biwa_warnings(guest_${name})
-    add_test(NAME guest.${name} COMMAND guest_${name} ${ARG_ARGS})
+    if(ARG_INTERPRETED GREATER 0)
+        # A run's coverage, then a work folder with it, lifted again.
+        set(relift ${dir}/relift)
+        add_custom_command(OUTPUT ${relift}/exefs/main ${relift}/coverage/main.tsv
+            COMMAND ${CMAKE_COMMAND} -E rm -rf ${relift}
+            COMMAND ${CMAKE_COMMAND} -E copy ${dir}/work/exefs/main ${relift}/exefs/main
+            COMMAND ${CMAKE_COMMAND} -E copy ${dir}/work/manifest.json ${relift}/manifest.json
+            COMMAND guest_${name} --interpreted ${ARG_INTERPRETED} --coverage ${relift}/coverage > ${dir}/run.log
+            DEPENDS guest_${name}
+            COMMENT "Running guest program ${name} for its coverage"
+            VERBATIM)
+        biwa_lifted_runner(guest_${name}_relifted ${dir}/port ${relift} ${relift}/exefs/main ${relift}/coverage/main.tsv
+            ${dir}/port/port.json)
+        add_test(NAME guest.${name}.relifted COMMAND guest_${name}_relifted --interpreted 0)
+    endif()
 endfunction()
 
 biwa_guest_program(calls SOURCES calls.c)
+biwa_guest_program(hidden SOURCES hidden.c INTERPRETED 1)

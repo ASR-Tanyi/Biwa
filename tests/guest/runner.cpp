@@ -6,7 +6,9 @@
 // rtld would, and runs it from its entry twice: through the runtime's dispatch with the lifted
 // code, and on the interpreter alone. Both runs must end alike; the exit code is the program's.
 //
-//   guest_<name> [--interpreted N]   N: how many times the lifted run may start the interpreter
+//   guest_<name> [--interpreted N] [--coverage <dir>]
+//     N: how many times the lifted run may start the interpreter (0 by default)
+//     <dir>: where the lifted run's coverage goes (coverage/<module>.tsv, biwa/rt/coverage.h)
 
 #include <sys/mman.h>
 
@@ -30,6 +32,7 @@
 #include "biwa/lift/module.h"
 #include "biwa/nx/nso.h"
 #include "biwa/nx/storage.h"
+#include "biwa/rt/coverage.h"
 #include "biwa/rt/dispatch.h"
 
 namespace {
@@ -168,11 +171,17 @@ std::string Differences(const Outcome& lifted, const Outcome& interpreted) {
 
 int Main(std::span<char*> args) {
     std::uint64_t expected_interpreted = 0;
-    if (args.size() == 3 && std::string_view(args[1]) == "--interpreted") {
-        expected_interpreted = std::stoull(args[2]);
-    } else if (args.size() != 1) {
-        std::fputs("usage: guest_<name> [--interpreted N]\n", stderr);
-        return 2;
+    std::optional<std::string> coverage;
+    for (std::size_t i = 1; i < args.size(); i += 2) {
+        const std::string_view option = args[i];
+        if (i + 1 < args.size() && option == "--interpreted") {
+            expected_interpreted = std::stoull(args[i + 1]);
+        } else if (i + 1 < args.size() && option == "--coverage") {
+            coverage = args[i + 1];
+        } else {
+            std::fputs("usage: guest_<name> [--interpreted N] [--coverage <dir>]\n", stderr);
+            return 2;
+        }
     }
     const biwa::lift::Module module = LoadProgram();
     if (biwa_modules_count != 1 || biwa_modules[0].base != kBase ||
@@ -182,7 +191,15 @@ int Main(std::span<char*> args) {
     }
     const std::uint64_t size = biwa_modules[0].size;
     Window window;
+    biwa::rt::ClearInterpreterStarts();
     const Outcome lifted = Run(window, module, size, std::span(biwa_functions, biwa_functions_count));
+    if (coverage) {
+        if (const biwa::Status written =
+                biwa::rt::WriteCoverage(*coverage, std::span(biwa_modules, biwa_modules_count));
+            !written) {
+            throw std::runtime_error(written.error().message());
+        }
+    }
     const Outcome interpreted = Run(window, module, size, {});
     std::printf("lifted: %llu dispatch lookups, %llu interpreter starts, %llu instructions interpreted\n",
                 static_cast<unsigned long long>(lifted.stats.lookups),
