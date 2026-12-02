@@ -40,6 +40,14 @@ std::uint64_t Opaque(std::uint64_t x) {
 }
 
 constexpr std::uint32_t kFz = SEM_FPCR_FZ;
+
+// Whether the fast path takes the cases it can: on x86 only (elsewhere every sem_fast_ core is the
+// exact one).
+#if defined(__x86_64__)
+constexpr bool kFastPath = true;
+#else
+constexpr bool kFastPath = false;
+#endif
 constexpr std::uint32_t kDn = SEM_FPCR_DN;
 
 void ExpectBinary(std::uint32_t fpcr, bool dbl, unsigned op, std::uint64_t a, std::uint64_t b, std::uint64_t expected) {
@@ -185,6 +193,117 @@ TEST(A64FastPathTest, ConvertsIntegersAsArmDoes) {
     convert(kTowardsZero, true, ~std::uint64_t{0}, 64, true, 0, 0x43EFFFFFFFFFFFFF);  // or down
     convert(0, false, 0xFFFFFFFF, 32, false, 0, 0xBF800000);                          // -1 as a W register
     convert(0, true, 24, 64, false, 4, 0x3FF8000000000000);                           // 24 / 2^4 = 1.5
+    constexpr std::uint32_t kDownwards = 2u << SEM_FPCR_RMODE_SHIFT;
+    convert(kDownwards, true, 0, 64, true, 0, 0);  // +0, not the -0 of a subtraction rounding down
+}
+
+// Four single lanes (lane 0 first) or two double ones as a vector register.
+SemVec Lanes(std::uint64_t low, std::uint64_t high) {
+    SemVec v{};
+    for (unsigned i = 0; i < 8; ++i) {
+        v.b[i] = static_cast<std::uint8_t>(Opaque(low) >> (8 * i));
+        v.b[8 + i] = static_cast<std::uint8_t>(Opaque(high) >> (8 * i));
+    }
+    return v;
+}
+std::uint64_t Low(const SemVec& v) { return sem_lane(&v, 0, 8); }
+std::uint64_t High(const SemVec& v) { return sem_lane(&v, 1, 8); }
+
+// sem_simd_fp3 and its fast version give the same register; returns whether the fast path took it.
+bool Fp3(std::uint32_t fpcr, unsigned op, bool q, bool pairwise, bool dbl, SemVec a, SemVec b, SemVec acc = {}) {
+    SemVec exact{};
+    SemVec fast{};
+    bool taken = false;
+    In(fpcr, false, [&](BiwaCpu* cpu) {
+        exact = sem_simd_fp3(cpu, op, q, false, pairwise, dbl, a, b, acc);
+        return std::uint64_t{0};
+    });
+    In(fpcr, true, [&](BiwaCpu* cpu) {
+        SemVec out{};
+        taken = sem_fast_try_simd_fp3(cpu, op, q, false, pairwise, dbl, a, b, acc, &out);
+        fast = sem_fast_simd_fp3(cpu, op, q, false, pairwise, dbl, a, b, acc);
+        return std::uint64_t{0};
+    });
+    EXPECT_EQ(Low(fast), Low(exact)) << op;
+    EXPECT_EQ(High(fast), High(exact)) << op;
+    return taken;
+}
+
+TEST(A64FastPathTest, ComputesSimdLanesAsArmDoes) {
+    // fdiv v0.2s: the upper lanes are outside the form, even when they hold 0 / 0.
+    EXPECT_EQ(kFastPath,
+              Fp3(0, SEM_VF_DIV, false, false, false, Lanes(0x4000000040400000, 0), Lanes(0x3F80000040000000, 0)));
+    // A NaN in an active lane goes to the exact core.
+    EXPECT_FALSE(Fp3(0, SEM_VF_ADD, true, false, false, Lanes(0x3F80000000000000, 0x7F800001), Lanes(0, 0)));
+    // FMAX in both orders: a signalling NaN, and zeros of both signs, differ.
+    EXPECT_FALSE(Fp3(0, SEM_VF_MAX, true, false, false, Lanes(0x40A000007F800001, 0), Lanes(0x7F80000140A00000, 0)));
+    EXPECT_FALSE(Fp3(0, SEM_VF_MIN, true, false, false, Lanes(0x80000000, 0), Lanes(0, 0)));
+    EXPECT_EQ(kFastPath,
+              Fp3(0, SEM_VF_MAX, true, false, false, Lanes(0x3F800000C0000000, 0), Lanes(0x4000000040000000, 0)));
+    // With FZ a denormal operand is a zero: FMAX(+denormal, -1) is +0, not the denormal.
+    EXPECT_EQ(kFastPath, Fp3(SEM_FPCR_FZ, SEM_VF_MAX, true, false, false, Lanes(1, 0), Lanes(0xBF800000, 0)));
+    // FADDP v0.2s: a0 + a1, b0 + b1; fmla v0.2d.
+    EXPECT_EQ(kFastPath,
+              Fp3(0, SEM_VF_ADD, false, true, false, Lanes(0x400000003F800000, 0), Lanes(0x4080000040400000, 0)));
+    EXPECT_EQ(kFastPath, Fp3(0, SEM_VF_MLA, true, false, true, Lanes(0x3FF8000000000000, 0x4000000000000000),
+                             Lanes(0x4000000000000000, 0x4000000000000000), Lanes(0x3FF0000000000000, 0)));
+    // With FZ a denormal compares equal to zero (operands flushed: Clang may test the bits instead).
+    EXPECT_EQ(kFastPath, Fp3(kFz, SEM_VF_CMEQ, true, false, true, Lanes(1, 0x8000000000000001), Lanes(0, 0)));
+    // Compares: a NaN is false, no exact core needed.
+    EXPECT_EQ(kFastPath,
+              Fp3(0, SEM_VF_CMGE, true, false, false, Lanes(0x7FC000003F800000, 0), Lanes(0x3F8000003F800000, 0)));
+}
+
+// sem_simd_fp1 and its fast version give the same register; returns whether the fast path took it.
+bool Fp1(std::uint32_t fpcr, unsigned op, bool q, bool dbl, SemVec a, unsigned rounding, unsigned fbits) {
+    SemVec exact{};
+    SemVec fast{};
+    bool taken = false;
+    In(fpcr, false, [&](BiwaCpu* cpu) {
+        exact = sem_simd_fp1(cpu, op, q, false, dbl, a, rounding, false, fbits, false);
+        return std::uint64_t{0};
+    });
+    In(fpcr, true, [&](BiwaCpu* cpu) {
+        SemVec out{};
+        taken = sem_fast_try_simd_fp1(cpu, op, q, false, dbl, a, rounding, false, fbits, false, &out);
+        fast = sem_fast_simd_fp1(cpu, op, q, false, dbl, a, rounding, false, fbits, false);
+        return std::uint64_t{0};
+    });
+    EXPECT_EQ(Low(fast), Low(exact)) << op;
+    EXPECT_EQ(High(fast), High(exact)) << op;
+    return taken;
+}
+
+TEST(A64FastPathTest, ConvertsSimdLanesAsArmDoes) {
+    // fcvtzs v0.4s: in range (up to the largest single below 2^31), then a NaN and 2^31 (INT32_MIN
+    // from x86); fixed-point.
+    EXPECT_EQ(kFastPath,
+              Fp1(0, SEM_VF1_TO_INT, true, false, Lanes(0xC0200000BFC00000, 0x4EFFFFFF4E800000), SEM_ROUND_ZERO, 0));
+    EXPECT_FALSE(Fp1(0, SEM_VF1_TO_INT, true, false, Lanes(0x7FC00000, 0), SEM_ROUND_ZERO, 0));
+    EXPECT_FALSE(Fp1(0, SEM_VF1_TO_INT, true, false, Lanes(0, 0x4F000000), SEM_ROUND_ZERO, 0));
+    EXPECT_EQ(kFastPath, Fp1(0, SEM_VF1_TO_INT, false, false, Lanes(0x3FC00000, 0), SEM_ROUND_ZERO, 4));
+    // fcmeq v0.2d, v1.2d, #0 with FZ: denormals are zero.
+    EXPECT_EQ(kFastPath, Fp1(kFz, SEM_VF1_CMEQ0, true, true, Lanes(1, 0x8000000000000001), 0, 0));
+    EXPECT_EQ(kFastPath, Fp1(0, SEM_VF1_CMEQ0, true, true, Lanes(1, 0x8000000000000000), 0, 0));
+    // frintn v0.2d; frinta has no fast path; scvtf v0.4s, #4.
+    EXPECT_EQ(kFastPath,
+              Fp1(0, SEM_VF1_ROUND, true, true, Lanes(0x4004000000000000, 0xBFE0000000000000), SEM_ROUND_NEAREST, 0));
+    EXPECT_FALSE(Fp1(0, SEM_VF1_ROUND, true, true, Lanes(0x4004000000000000, 0), SEM_ROUND_AWAY, 0));
+    EXPECT_EQ(kFastPath,
+              Fp1(0, SEM_VF1_FROM_INT, true, false, Lanes(0xFFFFFFFF00000018, 0x7FFFFFFF), SEM_ROUND_NEAREST, 4));
+    // fcvtn2 v0.4s, v1.2d keeps the low half; with FZ a lane tiny before rounding goes to the exact core.
+    const SemVec old = Lanes(0x1122334455667788, 0x99AABBCCDDEEFF00);
+    const SemVec wide = Lanes(0x3FF0000000000000, 0x380FFFFFF8000000);
+    for (const std::uint32_t fpcr : {0u, std::uint32_t{SEM_FPCR_FZ}}) {
+        const auto narrow = [&](bool fast) {
+            return In(fpcr, fast, [&](BiwaCpu* cpu) {
+                const SemVec r = fast ? sem_fast_simd_fcvtn(cpu, true, false, true, false, wide, old)
+                                      : sem_simd_fcvtn(cpu, true, false, true, false, wide, old);
+                return Low(r) == Low(old) ? High(r) : 0xBAD;
+            });
+        };
+        EXPECT_EQ(narrow(true), narrow(false)) << fpcr;
+    }
 }
 
 }  // namespace
