@@ -95,7 +95,7 @@ std::uint64_t HostCounter();
 enum class Lowered : std::uint8_t {
     kDone,       // the backend got the instruction's operations
     kUndefined,  // reserved field values: an undefined instruction (nothing given to the backend)
-    kOther,      // a form this layer does not lower (yet): AdvSIMD data processing and crypto
+    kOther,      // a form this layer does not lower (yet): AdvSIMD arithmetic and crypto
 };
 
 // A backend that carries the operations out on a BiwaCpu.
@@ -1760,6 +1760,242 @@ Lowered FloatingPoint(B& b, Op op, std::uint32_t word) {
     return Lowered::kDone;
 }
 
+// ---- Advanced SIMD: copies, permutes, immediates and bitwise forms ----
+
+// The element size (log2 of bytes) and index an imm5 field names: its lowest set bit gives the
+// size; none in the low four bits is reserved.
+struct Imm5 {
+    unsigned size;
+    unsigned index;
+};
+
+inline std::optional<Imm5> DecodeImm5(std::uint32_t imm5) {
+    if ((imm5 & 15) == 0) {
+        return std::nullopt;
+    }
+    const auto size = static_cast<unsigned>(__builtin_ctz(imm5));
+    return Imm5{size, imm5 >> (size + 1)};
+}
+
+// Vd as an operand when the form keeps or combines its old value, a zero vector when it does not
+// (so that no form reads a register it only writes).
+template <class B>
+auto OldV(B& b, bool reads, unsigned d) {
+    return reads ? b.ReadV(d) : b.Call(BIWA_SEM(sem_vzero));
+}
+
+// DUP, SMOV, UMOV, INS.
+template <class B>
+Lowered SimdCopy(B& b, Op op, std::uint32_t word) {
+    const bool q = ((word >> 30) & 1) != 0;
+    const unsigned n = (word >> 5) & 31;
+    const unsigned d = word & 31;
+    const std::optional<Imm5> imm5 = DecodeImm5((word >> 16) & 31);
+    if (!imm5) {
+        return Lowered::kUndefined;
+    }
+    const unsigned size = imm5->size;
+    const unsigned esize = 1u << size;
+    switch (op) {
+        case Op::DUP_elt_1:
+            b.WriteV(d, b.Call(BIWA_SEM(sem_dup_element), false, true, esize, b.ReadV(n), imm5->index));
+            break;
+        case Op::DUP_elt_2:
+            if (size == 3 && !q) {
+                return Lowered::kUndefined;
+            }
+            b.WriteV(d, b.Call(BIWA_SEM(sem_dup_element), q, false, esize, b.ReadV(n), imm5->index));
+            break;
+        case Op::DUP_gen:
+            if (size == 3 && !q) {
+                return Lowered::kUndefined;
+            }
+            b.WriteV(d, b.Call(BIWA_SEM(sem_dup_general), q, esize, b.ReadX(n)));
+            break;
+        case Op::SMOV:
+            if (size > (q ? 2u : 1u)) {
+                return Lowered::kUndefined;
+            }
+            b.WriteX(d, b.Call(BIWA_SEM(sem_smov), q, esize, b.ReadV(n), imm5->index));
+            break;
+        case Op::UMOV:
+            if (q ? size != 3 : size > 2) {
+                return Lowered::kUndefined;
+            }
+            b.WriteX(d, b.Call(BIWA_SEM(sem_element), b.ReadV(n), esize, imm5->index));
+            break;
+        case Op::INS_gen:
+            b.WriteV(d, b.Call(BIWA_SEM(sem_ins), b.ReadV(d), esize, imm5->index, b.ReadX(n)));
+            break;
+        default: {  // INS (element): the source index in imm4
+            const auto element = b.Call(BIWA_SEM(sem_element), b.ReadV(n), esize, ((word >> 11) & 15) >> size);
+            b.WriteV(d, b.Call(BIWA_SEM(sem_ins), b.ReadV(d), esize, imm5->index, element));
+            break;
+        }
+    }
+    return Lowered::kDone;
+}
+
+// EXT, TBL, TBX, UZP1/2, TRN1/2, ZIP1/2.
+template <class B>
+Lowered SimdPermute(B& b, Op op, std::uint32_t word) {
+    const bool q = ((word >> 30) & 1) != 0;
+    const unsigned size = (word >> 22) & 3;
+    const unsigned m = (word >> 16) & 31;
+    const unsigned n = (word >> 5) & 31;
+    const unsigned d = word & 31;
+    switch (op) {
+        case Op::EXT: {
+            const unsigned index = (word >> 11) & 15;
+            if (!q && index > 7) {
+                return Lowered::kUndefined;
+            }
+            b.WriteV(d, b.Call(BIWA_SEM(sem_ext), q, b.ReadV(n), b.ReadV(m), index));
+            return Lowered::kDone;
+        }
+        case Op::TBL:
+        case Op::TBX: {
+            const unsigned regs = ((word >> 13) & 3) + 1;  // Vn and the ones after it, wrapping
+            const bool tbx = op == Op::TBX;
+            const auto table = ReadStructure(b, n, regs);
+            b.WriteV(d, b.Call(BIWA_SEM(sem_tbl), q, tbx, table, regs, b.ReadV(m), OldV(b, tbx, d)));
+            return Lowered::kDone;
+        }
+        default:
+            break;
+    }
+    if (size == 3 && !q) {
+        return Lowered::kUndefined;
+    }
+    const unsigned kind = op == Op::UZP1   ? SEM_UZP1
+                          : op == Op::UZP2 ? SEM_UZP2
+                          : op == Op::TRN1 ? SEM_TRN1
+                          : op == Op::TRN2 ? SEM_TRN2
+                          : op == Op::ZIP1 ? SEM_ZIP1
+                                           : SEM_ZIP2;
+    b.WriteV(d, b.Call(BIWA_SEM(sem_permute), kind, q, 1u << size, b.ReadV(n), b.ReadV(m)));
+    return Lowered::kDone;
+}
+
+// MOVI, MVNI, ORR / BIC (immediate), FMOV (vector, immediate); the bitwise forms; REV, CNT, CLS,
+// CLZ, NOT, RBIT.
+template <class B>
+Lowered SimdBitwise(B& b, Op op, std::uint32_t word) {
+    const bool q = ((word >> 30) & 1) != 0;
+    const unsigned size = (word >> 22) & 3;
+    const unsigned m = (word >> 16) & 31;
+    const unsigned n = (word >> 5) & 31;
+    const unsigned d = word & 31;
+    switch (op) {
+        case Op::MOVI:
+        case Op::FMOV_2: {
+            // MOVI's pattern also covers FMOV (vector, immediate): cmode 1111 (the decoder tries
+            // MOVI first, as dynarmic does).
+            const unsigned o = (word >> 29) & 1;
+            const unsigned cmode = (word >> 12) & 15;
+            if (cmode == 15 && o != 0 && !q) {
+                return Lowered::kUndefined;  // FMOV (vector, double) needs Q
+            }
+            const unsigned imm8 = (((word >> 16) & 7) << 5) | ((word >> 5) & 31);
+            const bool logical = (cmode & 1) != 0 && cmode < 12;  // ORR, BIC: Vd changed
+            b.WriteV(d, b.Call(BIWA_SEM(sem_movi), q, o, cmode, imm8, OldV(b, logical, d)));
+            return Lowered::kDone;
+        }
+        case Op::AND_asimd:
+        case Op::BIC_asimd_reg:
+        case Op::ORR_asimd_reg:
+        case Op::ORN_asimd:
+        case Op::EOR_asimd:
+        case Op::BSL:
+        case Op::BIT:
+        case Op::BIF: {
+            const unsigned kind = op == Op::AND_asimd       ? SEM_VAND
+                                  : op == Op::BIC_asimd_reg ? SEM_VBIC
+                                  : op == Op::ORR_asimd_reg ? SEM_VORR
+                                  : op == Op::ORN_asimd     ? SEM_VORN
+                                  : op == Op::EOR_asimd     ? SEM_VEOR
+                                  : op == Op::BSL           ? SEM_VBSL
+                                  : op == Op::BIT           ? SEM_VBIT
+                                                            : SEM_VBIF;
+            const bool selects = kind == SEM_VBSL || kind == SEM_VBIT || kind == SEM_VBIF;
+            b.WriteV(d, b.Call(BIWA_SEM(sem_vlogic), kind, q, b.ReadV(n), b.ReadV(m), OldV(b, selects, d)));
+            return Lowered::kDone;
+        }
+        case Op::NOT:
+        case Op::RBIT_asimd:
+            b.WriteV(d, b.Call(BIWA_SEM(sem_vbits), op == Op::NOT ? SEM_VNOT : SEM_VRBIT, q, 1u, b.ReadV(n)));
+            return Lowered::kDone;
+        case Op::CNT:
+            if (size != 0) {
+                return Lowered::kUndefined;
+            }
+            b.WriteV(d, b.Call(BIWA_SEM(sem_vbits), SEM_VCNT, q, 1u, b.ReadV(n)));
+            return Lowered::kDone;
+        case Op::CLS_asimd:
+        case Op::CLZ_asimd:
+            if (size == 3) {
+                return Lowered::kUndefined;
+            }
+            b.WriteV(d,
+                     b.Call(BIWA_SEM(sem_vbits), op == Op::CLS_asimd ? SEM_VCLS : SEM_VCLZ, q, 1u << size, b.ReadV(n)));
+            return Lowered::kDone;
+        default: {  // REV16, REV32, REV64: the container must be wider than the lanes
+            const unsigned container = op == Op::REV16_asimd ? 2 : op == Op::REV32_asimd ? 4 : 8;
+            if ((1u << size) >= container) {
+                return Lowered::kUndefined;
+            }
+            b.WriteV(d, b.Call(BIWA_SEM(sem_vrev), q, 1u << size, container, b.ReadV(n)));
+            return Lowered::kDone;
+        }
+    }
+}
+
+// The AdvSIMD forms lowered so far, by group.
+template <class B>
+Lowered Simd(B& b, Op op, std::uint32_t word) {
+    switch (op) {
+        case Op::DUP_elt_1:
+        case Op::DUP_elt_2:
+        case Op::DUP_gen:
+        case Op::SMOV:
+        case Op::UMOV:
+        case Op::INS_gen:
+        case Op::INS_elt:
+            return SimdCopy(b, op, word);
+        case Op::EXT:
+        case Op::TBL:
+        case Op::TBX:
+        case Op::UZP1:
+        case Op::UZP2:
+        case Op::TRN1:
+        case Op::TRN2:
+        case Op::ZIP1:
+        case Op::ZIP2:
+            return SimdPermute(b, op, word);
+        case Op::MOVI:
+        case Op::FMOV_2:
+        case Op::AND_asimd:
+        case Op::BIC_asimd_reg:
+        case Op::ORR_asimd_reg:
+        case Op::ORN_asimd:
+        case Op::EOR_asimd:
+        case Op::BSL:
+        case Op::BIT:
+        case Op::BIF:
+        case Op::NOT:
+        case Op::RBIT_asimd:
+        case Op::CNT:
+        case Op::CLS_asimd:
+        case Op::CLZ_asimd:
+        case Op::REV16_asimd:
+        case Op::REV32_asimd:
+        case Op::REV64_asimd:
+            return SimdBitwise(b, op, word);
+        default:
+            return Lowered::kOther;
+    }
+}
+
 template <class B>
 Lowered LowerForm(B& b, Op op, std::uint32_t word, std::uint64_t pc) {
     switch (op) {
@@ -2000,8 +2236,10 @@ Lowered LowerForm(B& b, Op op, std::uint32_t word, std::uint64_t pc) {
         case Op::UMSUBL:
         case Op::UMULH:
             return ThreeSource(b, op, word);
-        default:
-            return System(b, op, word);
+        default: {
+            const Lowered simd = Simd(b, op, word);
+            return simd == Lowered::kOther ? System(b, op, word) : simd;
+        }
     }
 }
 

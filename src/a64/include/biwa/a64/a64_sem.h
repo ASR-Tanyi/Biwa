@@ -1693,6 +1693,16 @@ static inline void sem_vwrite(BiwaCpu* cpu, unsigned d, const SemVec* v, bool q)
     }
 }
 
+/* A result for Vd: all 128 bits, or with q false the low 64 and zeros above. */
+static inline SemVec sem_vresult(SemVec v, bool q) {
+    if (!q) {
+        for (unsigned i = 8; i < 16; ++i) {
+            v.b[i] = 0;
+        }
+    }
+    return v;
+}
+
 /* Lane i of `esize` bytes (1, 2, 4 or 8), zero-extended. */
 static inline uint64_t sem_lane(const SemVec* v, unsigned i, unsigned esize) {
     uint64_t x = 0;
@@ -1710,88 +1720,71 @@ static inline void sem_set_lane(SemVec* v, unsigned i, unsigned esize, uint64_t 
 
 /* ---- Advanced SIMD: copies, permutes, immediates, bitwise ---- */
 
-/* DUP (element): lane `index` of Vn in every lane of Vd, or (scalar) in the low lane alone. */
-static inline void sem_dup_element(BiwaCpu* cpu, bool q, bool scalar, unsigned esize, unsigned d, unsigned n,
-                                   unsigned index) {
-    const SemVec src = sem_vread(cpu, n);
-    const uint64_t x = sem_lane(&src, index, esize);
+/* DUP (element): lane `index` of `v` in every lane, or (scalar) in the low lane alone. */
+static inline SemVec sem_dup_element(bool q, bool scalar, unsigned esize, SemVec v, unsigned index) {
+    const uint64_t x = sem_lane(&v, index, esize);
     SemVec r = {{0}};
     const unsigned lanes = scalar ? 1 : (q ? 16 : 8) / esize;
     for (unsigned i = 0; i < lanes; ++i) {
         sem_set_lane(&r, i, esize, x);
     }
-    sem_vwrite(cpu, d, &r, q && !scalar);
+    return r;
 }
 
-/* DUP (general): the low esize bytes of Rn in every lane. */
-static inline void sem_dup_general(BiwaCpu* cpu, bool q, unsigned esize, unsigned d, unsigned n) {
-    const uint64_t x = sem_x(cpu, n);
+/* DUP (general): the low esize bytes of `x` in every lane. */
+static inline SemVec sem_dup_general(bool q, unsigned esize, uint64_t x) {
     SemVec r = {{0}};
     for (unsigned i = 0; i < (q ? 16 : 8) / esize; ++i) {
         sem_set_lane(&r, i, esize, x);
     }
-    sem_vwrite(cpu, d, &r, q);
+    return r;
 }
 
-/* UMOV and SMOV (`sign`: sign-extended to 32 or 64 bits as `to_x` says). */
-static inline void sem_mov_to_general(BiwaCpu* cpu, bool sign, bool to_x, unsigned esize, unsigned d, unsigned n,
-                                      unsigned index) {
-    const SemVec src = sem_vread(cpu, n);
-    uint64_t x = sem_lane(&src, index, esize);
-    if (sign) {
-        x = sem_sign_extend(x, 8 * esize);
-    }
-    sem_set_x(cpu, d, to_x ? x : (uint32_t)x);
+/* UMOV (and INS's source element): lane `index` of `v`, zero-extended. */
+static inline uint64_t sem_element(SemVec v, unsigned esize, unsigned index) { return sem_lane(&v, index, esize); }
+
+/* SMOV: lane `index` of `v`, sign-extended to 64 bits or (`to_x` false) 32. */
+static inline uint64_t sem_smov(bool to_x, unsigned esize, SemVec v, unsigned index) {
+    const uint64_t x = sem_sign_extend(sem_lane(&v, index, esize), 8 * esize);
+    return to_x ? x : (uint32_t)x;
 }
 
-/* INS (general) and INS (element): one lane of Vd replaced, the rest kept. */
-static inline void sem_ins(BiwaCpu* cpu, unsigned esize, unsigned d, unsigned index, uint64_t x) {
-    SemVec r = sem_vread(cpu, d);
-    sem_set_lane(&r, index, esize, x);
-    sem_vwrite(cpu, d, &r, true);
+/* INS (general) and INS (element): lane `index` of `v` replaced by `x`, the rest kept. */
+static inline SemVec sem_ins(SemVec v, unsigned esize, unsigned index, uint64_t x) {
+    sem_set_lane(&v, index, esize, x);
+    return v;
 }
 
-/* EXT: bytes `index` onwards of Vm:Vn (Vn low), 8 or 16 of them. */
-static inline void sem_ext(BiwaCpu* cpu, bool q, unsigned d, unsigned n, unsigned m, unsigned index) {
-    const SemVec lo = sem_vread(cpu, n);
-    const SemVec hi = sem_vread(cpu, m);
+/* EXT: bytes `index` onwards of hi:lo, 8 or 16 of them. */
+static inline SemVec sem_ext(bool q, SemVec lo, SemVec hi, unsigned index) {
     const unsigned bytes = q ? 16 : 8;
     SemVec r = {{0}};
     for (unsigned i = 0; i < bytes; ++i) {
         const unsigned k = index + i;
         r.b[i] = k < bytes ? lo.b[k] : hi.b[k - bytes];
     }
-    sem_vwrite(cpu, d, &r, q);
+    return r;
 }
 
-/* TBL and TBX: bytes of the table Vn.. (`regs` registers, wrapping at 31) picked by the bytes of Vm;
-   an index past the table gives 0 (TBL) or keeps Vd's byte (TBX). */
-static inline void sem_tbl(BiwaCpu* cpu, bool q, bool tbx, unsigned d, unsigned n, unsigned regs, unsigned m) {
-    uint8_t table[64];
-    for (unsigned r = 0; r < regs; ++r) {
-        for (unsigned i = 0; i < 16; ++i) {
-            table[r * 16 + i] = cpu->v[(n + r) % 32][i];
-        }
-    }
-    const SemVec indices = sem_vread(cpu, m);
-    SemVec r = sem_vread(cpu, d);
+/* TBL and TBX: bytes of the table (the first `regs` registers of `table`) picked by the bytes of
+   `indices`; an index past the table gives 0 (TBL) or keeps the byte of `old`, Vd (TBX). */
+static inline SemVec sem_tbl(bool q, bool tbx, SemVec4 table, unsigned regs, SemVec indices, SemVec old) {
+    SemVec r = old;
     for (unsigned i = 0; i < (q ? 16u : 8u); ++i) {
         const unsigned k = indices.b[i];
         if (k < regs * 16) {
-            r.b[i] = table[k];
+            r.b[i] = table.v[k / 16].b[k % 16];
         } else if (!tbx) {
             r.b[i] = 0;
         }
     }
-    sem_vwrite(cpu, d, &r, q);
+    return sem_vresult(r, q);
 }
 
 enum { SEM_UZP1, SEM_UZP2, SEM_TRN1, SEM_TRN2, SEM_ZIP1, SEM_ZIP2 };
 
 /* UZP1/2, TRN1/2, ZIP1/2. */
-static inline void sem_permute(BiwaCpu* cpu, unsigned op, bool q, unsigned esize, unsigned d, unsigned n, unsigned m) {
-    const SemVec a = sem_vread(cpu, n);
-    const SemVec b = sem_vread(cpu, m);
+static inline SemVec sem_permute(unsigned op, bool q, unsigned esize, SemVec a, SemVec b) {
     const unsigned lanes = (q ? 16 : 8) / esize;
     const unsigned part = op == SEM_UZP2 || op == SEM_TRN2 || op == SEM_ZIP2 ? 1 : 0;
     SemVec r = {{0}};
@@ -1800,7 +1793,7 @@ static inline void sem_permute(BiwaCpu* cpu, unsigned op, bool q, unsigned esize
         switch (op) {
             case SEM_UZP1:
             case SEM_UZP2: {
-                const unsigned k = 2 * i + part; /* of the concatenation Vm:Vn */
+                const unsigned k = 2 * i + part; /* of the concatenation b:a */
                 x = k < lanes ? sem_lane(&a, k, esize) : sem_lane(&b, k - lanes, esize);
                 break;
             }
@@ -1816,7 +1809,7 @@ static inline void sem_permute(BiwaCpu* cpu, unsigned op, bool q, unsigned esize
         }
         sem_set_lane(&r, i, esize, x);
     }
-    sem_vwrite(cpu, d, &r, q);
+    return r;
 }
 
 /* AdvSIMDExpandImm: the 64-bit pattern of MOVI, MVNI, ORR, BIC and FMOV (vector, immediate). */
@@ -1856,12 +1849,13 @@ static inline uint64_t sem_simd_expand_imm(unsigned op, unsigned cmode, unsigned
     return sem_fp_expand_imm(true, imm8);
 }
 
-/* MOVI, MVNI, ORR and BIC (vector, immediate), FMOV (vector, immediate): by cmode and op. */
-static inline void sem_movi(BiwaCpu* cpu, bool q, unsigned op, unsigned cmode, unsigned imm8, unsigned d) {
+/* MOVI, MVNI, ORR and BIC (vector, immediate), FMOV (vector, immediate): by cmode and op. `old` is
+   Vd, which ORR and BIC change. */
+static inline SemVec sem_movi(bool q, unsigned op, unsigned cmode, unsigned imm8, SemVec old) {
     const uint64_t imm = sem_simd_expand_imm(op, cmode, imm8);
     /* ORR / BIC for the shifted 32- and 16-bit forms with cmode<0> set; MVNI where op is set. */
     const bool logical = (cmode & 1) != 0 && cmode < 12;
-    SemVec r = sem_vread(cpu, d);
+    SemVec r = old;
     for (unsigned half = 0; half < 2; ++half) {
         uint64_t x = sem_lane(&r, half, 8);
         if (logical) {
@@ -1873,20 +1867,18 @@ static inline void sem_movi(BiwaCpu* cpu, bool q, unsigned op, unsigned cmode, u
         }
         sem_set_lane(&r, half, 8, x);
     }
-    sem_vwrite(cpu, d, &r, q);
+    return sem_vresult(r, q);
 }
 
 enum { SEM_VAND, SEM_VBIC, SEM_VORR, SEM_VORN, SEM_VEOR, SEM_VBSL, SEM_VBIT, SEM_VBIF };
 
-/* AND, BIC, ORR, ORN, EOR, BSL, BIT, BIF (vector, register). */
-static inline void sem_vlogic(BiwaCpu* cpu, unsigned op, bool q, unsigned d, unsigned n, unsigned m) {
-    const SemVec a = sem_vread(cpu, n);
-    const SemVec b = sem_vread(cpu, m);
-    SemVec r = sem_vread(cpu, d);
+/* AND, BIC, ORR, ORN, EOR, BSL, BIT, BIF (vector, register); `old` is Vd (BSL, BIT, BIF). */
+static inline SemVec sem_vlogic(unsigned op, bool q, SemVec a, SemVec b, SemVec old) {
+    SemVec r = {{0}};
     for (unsigned half = 0; half < 2; ++half) {
         const uint64_t x = sem_lane(&a, half, 8);
         const uint64_t y = sem_lane(&b, half, 8);
-        const uint64_t z = sem_lane(&r, half, 8);
+        const uint64_t z = sem_lane(&old, half, 8);
         uint64_t out = 0;
         switch (op) {
             case SEM_VAND:
@@ -1916,14 +1908,13 @@ static inline void sem_vlogic(BiwaCpu* cpu, unsigned op, bool q, unsigned d, uns
         }
         sem_set_lane(&r, half, 8, out);
     }
-    sem_vwrite(cpu, d, &r, q);
+    return sem_vresult(r, q);
 }
 
 enum { SEM_VNOT, SEM_VRBIT, SEM_VCNT, SEM_VCLS, SEM_VCLZ };
 
 /* NOT, RBIT, CNT (on bytes), CLS and CLZ (on lanes of esize bytes). */
-static inline void sem_vbits(BiwaCpu* cpu, unsigned op, bool q, unsigned esize, unsigned d, unsigned n) {
-    const SemVec a = sem_vread(cpu, n);
+static inline SemVec sem_vbits(unsigned op, bool q, unsigned esize, SemVec a) {
     SemVec r = {{0}};
     const unsigned width = 8 * esize;
     for (unsigned i = 0; i < 16 / esize; ++i) {
@@ -1954,19 +1945,18 @@ static inline void sem_vbits(BiwaCpu* cpu, unsigned op, bool q, unsigned esize, 
         }
         sem_set_lane(&r, i, esize, out);
     }
-    sem_vwrite(cpu, d, &r, q);
+    return sem_vresult(r, q);
 }
 
 /* REV16, REV32, REV64 (vector): the esize-byte lanes reversed within each container. */
-static inline void sem_vrev(BiwaCpu* cpu, bool q, unsigned esize, unsigned container, unsigned d, unsigned n) {
-    const SemVec a = sem_vread(cpu, n);
+static inline SemVec sem_vrev(bool q, unsigned esize, unsigned container, SemVec a) {
     SemVec r = {{0}};
     const unsigned per = container / esize;
     for (unsigned i = 0; i < 16 / esize; ++i) {
         const unsigned base = i - i % per;
         sem_set_lane(&r, i, esize, sem_lane(&a, base + (per - 1 - i % per), esize));
     }
-    sem_vwrite(cpu, d, &r, q);
+    return sem_vresult(r, q);
 }
 
 /* ---- Advanced SIMD: integer arithmetic ---- */

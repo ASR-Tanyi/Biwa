@@ -282,6 +282,22 @@ TEST(A64LoweringTest, WritesScalarFloatingPointAsC) {
                                                                                                                    // d1
 }
 
+TEST(A64LoweringTest, WritesSimdCopiesAndBitwiseFormsAsC) {
+    EXPECT_EQ(AsC(0x4E040C20), "sem_set_v(c, 0, sem_dup_general(true, 4, c->x[1]));\n");    // dup v0.4s, w1
+    EXPECT_EQ(AsC(0x0E0C3C20), "c->x[0] = sem_element(sem_v(c, 1), 4, 1);\n");              // mov w0, v1.s[1]
+    EXPECT_EQ(AsC(0x4E0C1C20), "sem_set_v(c, 0, sem_ins(sem_v(c, 0), 4, 1, c->x[1]));\n");  // mov v0.s[1], w1
+    // TBX keeps Vd's byte for an index past the table, which wraps from V31 to V0.
+    EXPECT_EQ(AsC(0x4E0233E0),
+              "sem_set_v(c, 0, sem_tbl(true, true, sem_vec4(sem_v(c, 31), sem_v(c, 0), sem_vzero(), sem_vzero()), 2, "
+              "sem_v(c, 2), sem_v(c, 0)));\n");  // tbx v0.16b, {v31.16b, v0.16b}, v2.16b
+    EXPECT_EQ(AsC(0x6E621C20),
+              "sem_set_v(c, 0, sem_vlogic(5, true, sem_v(c, 1), sem_v(c, 2), sem_v(c, 0)));\n");  // bsl v0.16b, v1.16b,
+                                                                                                  // v2.16b
+    // MOVI does not read Vd; ORR (immediate) does.
+    EXPECT_EQ(AsC(0x6F00E400), "sem_set_v(c, 0, sem_movi(true, 1, 14, 0, sem_vzero()));\n");  // movi v0.2d, #0
+    EXPECT_EQ(AsC(0x4F001420), "sem_set_v(c, 0, sem_movi(true, 0, 1, 1, sem_v(c, 0)));\n");   // orr v0.4s, #1
+}
+
 TEST(A64LoweringTest, RejectsReservedFieldsAndLeavesOtherGroups) {
     biwa::a64::CallWriter writer;
     EXPECT_EQ(biwa::a64::Lower(writer, Op::ADD_imm, 0x91800000, 0), Lowered::kUndefined);  // shift 2
@@ -339,7 +355,7 @@ TEST(A64LoweringTest, EveryFormReadsBeforeItWrites) {
         }
         lowered_forms += lowered ? 1 : 0;
     }
-    EXPECT_EQ(lowered_forms, 220u);
+    EXPECT_EQ(lowered_forms, 253u);
 }
 
 }  // namespace
