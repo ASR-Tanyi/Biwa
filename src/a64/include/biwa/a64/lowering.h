@@ -428,8 +428,9 @@ struct CallWriter {
     // Whether a64_fast.h has a sem_fast_ version of the core `name`.
     static bool HasFastPath(std::string_view name) {
         static constexpr std::string_view kFast[] = {
-            "sem_fp_binary", "sem_fp_sqrt",    "sem_fp_muladd",  "sem_fp_convert",     "sem_simd_fp3",
-            "sem_simd_fp1",  "sem_simd_fcvtl", "sem_simd_fcvtn", "sem_simd_fp_reduce",
+            "sem_fp_binary",    "sem_fp_sqrt",    "sem_fp_muladd",  "sem_fp_convert",
+            "sem_fp_round_int", "sem_fp_to_int",  "sem_int_to_fp",  "sem_simd_fp3",
+            "sem_simd_fp1",     "sem_simd_fcvtl", "sem_simd_fcvtn", "sem_simd_fp_reduce",
         };
         return std::ranges::find(kFast, name) != std::end(kFast);
     }

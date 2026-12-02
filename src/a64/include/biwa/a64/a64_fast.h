@@ -66,6 +66,11 @@ static inline bool sem_fast_ok(const BiwaCpu* cpu, bool dbl, uint64_t r) {
     X(uint64_t, fp_muladd, (BiwaCpu * cpu, bool dbl, uint64_t addend, uint64_t a, uint64_t b),                    \
       (cpu, dbl, addend, a, b))                                                                                   \
     X(uint64_t, fp_convert, (BiwaCpu * cpu, bool from_dbl, uint64_t x), (cpu, from_dbl, x))                       \
+    X(uint64_t, fp_to_int,                                                                                        \
+      (BiwaCpu * cpu, bool dbl, uint64_t x, unsigned fbits, unsigned rounding, unsigned bits, bool is_unsigned),  \
+      (cpu, dbl, x, fbits, rounding, bits, is_unsigned))                                                          \
+    X(uint64_t, fp_round_int, (BiwaCpu * cpu, bool dbl, uint64_t x, unsigned rounding, bool exact),               \
+      (cpu, dbl, x, rounding, exact))                                                                             \
     X(SemVec, simd_fp3,                                                                                           \
       (BiwaCpu * cpu, unsigned op, bool q, bool scalar, bool pairwise, bool dbl, SemVec a, SemVec b, SemVec acc), \
       (cpu, op, q, scalar, pairwise, dbl, a, b, acc))                                                             \
@@ -121,10 +126,121 @@ static inline uint64_t sem_fast_fp_muladd(BiwaCpu* cpu, bool dbl, uint64_t adden
     return sem_fast_slow_fp_muladd(cpu, dbl, addend, a, b);
 }
 
-/* The cores with only a slow path for now. */
+/* FCVT between single and double precision: CVTSD2SS rounds as MXCSR says (and with FZ flushes
+   results tiny after rounding: the smallest normal goes to the exact core), CVTSS2SD is exact. */
 static inline uint64_t sem_fast_fp_convert(BiwaCpu* cpu, bool from_dbl, uint64_t x) {
-    return sem_fast_slow_fp_convert(cpu, from_dbl, x);
+    if (from_dbl) {
+        const uint64_t r = sem_f32_bits(_mm_cvtss_f32(_mm_cvtsd_ss(_mm_setzero_ps(), _mm_set_sd(sem_f64(x)))));
+        return sem_fast_ok(cpu, false, r) ? r : sem_fast_slow_fp_convert(cpu, from_dbl, x);
+    }
+    const uint64_t r = sem_f64_bits(_mm_cvtsd_f64(_mm_cvtss_sd(_mm_setzero_pd(), _mm_set_ss(sem_f32((uint32_t)x)))));
+    return sem_fast_ok(cpu, true, r) ? r : sem_fast_slow_fp_convert(cpu, from_dbl, x);
 }
+
+/* ROUNDSD / ROUNDSS for ARM's rounding (nearest, +inf, -inf, zero; not ties away, which they do not
+   have), raising no exception. In lifted code `rounding` is a constant but for FRINTI. */
+static inline __m128d sem_fast_round_sd(__m128d x, unsigned rounding) {
+    switch (rounding) {
+        case SEM_ROUND_UP:
+            return _mm_round_sd(x, x, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC);
+        case SEM_ROUND_DOWN:
+            return _mm_round_sd(x, x, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
+        case SEM_ROUND_ZERO:
+            return _mm_round_sd(x, x, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+        default:
+            return _mm_round_sd(x, x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    }
+}
+static inline __m128 sem_fast_round_ss(__m128 x, unsigned rounding) {
+    switch (rounding) {
+        case SEM_ROUND_UP:
+            return _mm_round_ss(x, x, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC);
+        case SEM_ROUND_DOWN:
+            return _mm_round_ss(x, x, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
+        case SEM_ROUND_ZERO:
+            return _mm_round_ss(x, x, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+        default:
+            return _mm_round_ss(x, x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    }
+}
+
+/* FRINTN, FRINTP, FRINTM, FRINTZ, FRINTI, and FRINTX (`exact`: FPCR's rounding, which MXCSR has,
+   raising the inexact flag). FRINTA (ties away) and NaNs go to the exact core. */
+static inline uint64_t sem_fast_fp_round_int(BiwaCpu* cpu, bool dbl, uint64_t x, unsigned rounding, bool exact) {
+    if (rounding != SEM_ROUND_AWAY) {
+        uint64_t r = 0;
+        if (dbl) {
+            const __m128d v = _mm_set_sd(sem_f64(x));
+            r = sem_f64_bits(
+                _mm_cvtsd_f64(exact ? _mm_round_sd(v, v, _MM_FROUND_CUR_DIRECTION) : sem_fast_round_sd(v, rounding)));
+        } else {
+            const __m128 v = _mm_set_ss(sem_f32((uint32_t)x));
+            r = sem_f32_bits(
+                _mm_cvtss_f32(exact ? _mm_round_ss(v, v, _MM_FROUND_CUR_DIRECTION) : sem_fast_round_ss(v, rounding)));
+        }
+        if (sem_fp_magnitude(dbl, r) <= sem_fp_infinity(dbl)) {
+            return r;
+        }
+    }
+    return sem_fast_slow_fp_round_int(cpu, dbl, x, rounding, exact);
+}
+
+/* FCVT[NPMZ][SU] (scalar, integer and fixed-point): scaled by 2^fbits (exact), rounded with ROUNDSD,
+   converted with CVTTSD2SI to 64 bits. A 32-bit result is range-checked; a 64-bit signed one is
+   INT64_MIN for a NaN or an overflow (and -2^63 itself). Those go to the exact core, and so do ties
+   away (FCVTA*) and 64-bit unsigned results. */
+static inline uint64_t sem_fast_fp_to_int(BiwaCpu* cpu, bool dbl, uint64_t x, unsigned fbits, unsigned rounding,
+                                          unsigned bits, bool is_unsigned) {
+    if (rounding != SEM_ROUND_AWAY && !(is_unsigned && bits == 64)) {
+        int64_t i = 0;
+        if (dbl) {
+            double value = sem_f64(x);
+            if (fbits != 0) {
+                value *= sem_f64((uint64_t)(1023 + fbits) << 52);
+            }
+            const __m128d v = _mm_set_sd(value);
+            i = _mm_cvttsd_si64(rounding == SEM_ROUND_ZERO ? v : sem_fast_round_sd(v, rounding));
+        } else {
+            float value = sem_f32((uint32_t)x);
+            if (fbits != 0) {
+                value *= sem_f32((uint32_t)(127 + fbits) << 23);
+            }
+            const __m128 v = _mm_set_ss(value);
+            i = _mm_cvttss_si64(rounding == SEM_ROUND_ZERO ? v : sem_fast_round_ss(v, rounding));
+        }
+        if (bits == 64) {
+            if (i != INT64_MIN) {
+                return (uint64_t)i;
+            }
+        } else if (is_unsigned ? i >= 0 && i <= (int64_t)UINT32_MAX : i >= INT32_MIN && i <= INT32_MAX) {
+            return (uint32_t)i;
+        }
+    }
+    return sem_fast_slow_fp_to_int(cpu, dbl, x, fbits, rounding, bits, is_unsigned);
+}
+
+/* SCVTF, UCVTF (scalar): sem_int_to_fp without FENV_ACCESS, so that it inlines; the conversion
+   rounds as MXCSR says, the scaling by 2^-fbits is exact (the result is never tiny). */
+static inline uint64_t sem_fast_int_to_fp(bool dbl, uint64_t value, unsigned bits, bool is_unsigned, unsigned fbits) {
+    if (dbl) {
+        double r = 0;
+        if (is_unsigned) {
+            r = bits == 32 ? (double)(uint32_t)value : (double)value;
+        } else {
+            r = bits == 32 ? (double)(int32_t)(uint32_t)value : (double)(int64_t)value;
+        }
+        return sem_f64_bits(fbits == 0 ? r : r * sem_f64((uint64_t)(1023 - fbits) << 52));
+    }
+    float r = 0;
+    if (is_unsigned) {
+        r = bits == 32 ? (float)(uint32_t)value : (float)value;
+    } else {
+        r = bits == 32 ? (float)(int32_t)(uint32_t)value : (float)(int64_t)value;
+    }
+    return sem_f32_bits(fbits == 0 ? r : r * sem_f32((uint32_t)(127 - fbits) << 23));
+}
+
+/* The cores with only a slow path for now. */
 static inline SemVec sem_fast_simd_fp3(BiwaCpu* cpu, unsigned op, bool q, bool scalar, bool pairwise, bool dbl,
                                        SemVec a, SemVec b, SemVec acc) {
     return sem_fast_slow_simd_fp3(cpu, op, q, scalar, pairwise, dbl, a, b, acc);
@@ -156,6 +272,16 @@ static inline uint64_t sem_fast_fp_muladd(BiwaCpu* cpu, bool dbl, uint64_t adden
 }
 static inline uint64_t sem_fast_fp_convert(BiwaCpu* cpu, bool from_dbl, uint64_t x) {
     return sem_fp_convert(cpu, from_dbl, x);
+}
+static inline uint64_t sem_fast_fp_round_int(BiwaCpu* cpu, bool dbl, uint64_t x, unsigned rounding, bool exact) {
+    return sem_fp_round_int(cpu, dbl, x, rounding, exact);
+}
+static inline uint64_t sem_fast_fp_to_int(BiwaCpu* cpu, bool dbl, uint64_t x, unsigned fbits, unsigned rounding,
+                                          unsigned bits, bool is_unsigned) {
+    return sem_fp_to_int(cpu, dbl, x, fbits, rounding, bits, is_unsigned);
+}
+static inline uint64_t sem_fast_int_to_fp(bool dbl, uint64_t value, unsigned bits, bool is_unsigned, unsigned fbits) {
+    return sem_int_to_fp(dbl, value, bits, is_unsigned, fbits);
 }
 static inline SemVec sem_fast_simd_fp3(BiwaCpu* cpu, unsigned op, bool q, bool scalar, bool pairwise, bool dbl,
                                        SemVec a, SemVec b, SemVec acc) {
