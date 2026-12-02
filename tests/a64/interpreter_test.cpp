@@ -463,7 +463,8 @@ TEST(A64InterpreterTest, RunsFloatingPointConversions) {
 }
 
 // The exact operations build and compare values from bits: a host operation the compiler might
-// speculate (a conversion for the other precision) would raise flags that reach FPSR.
+// speculate (a conversion for the other precision, a signalling compare ahead of the NaN checks)
+// would raise flags that reach FPSR.
 TEST(A64InterpreterTest, ExactFloatingPointRaisesNoFlags) {
     BiwaCpu cpu = Cpu();
     // frintp d0, d1: 2^40 + 0.5 rounds up to 2^40 + 1, exactly (frintx would raise IXC).
@@ -483,6 +484,20 @@ TEST(A64InterpreterTest, ExactFloatingPointRaisesNoFlags) {
     EXPECT_EQ(RunFp(cpu, 0x1E22C020, 0, 0x00000001, 0), 0x36A0000000000000u);
     EXPECT_EQ(RunFp(cpu, 0x1EE24020, 0, 0x0001, 0), 0x33800000u);
     EXPECT_EQ(cpu.fpsr, 0u);
+    // Quiet NaNs: FCMP, FMAXNM and FCMEQ do not signal; FCMGE does. A signalling NaN always does.
+    constexpr std::uint64_t kQuiet = 0x7FF8000000000000;
+    RunFp(cpu, 0x1E622020, 0, kQuiet, 0x3FF0000000000000);  // fcmp d1, d2
+    EXPECT_EQ(cpu.nzcv, SEM_FLAG_C | SEM_FLAG_V);
+    EXPECT_EQ(cpu.fpsr, 0u);
+    EXPECT_EQ(RunFp(cpu, 0x1E626820, 0, kQuiet, 0x4014000000000000), 0x4014000000000000u);  // fmaxnm d0, d1, d2
+    EXPECT_EQ(cpu.fpsr, 0u);
+    EXPECT_EQ(RunFp(cpu, 0x1E626820, 0, 0x7FF0000000000001, 0x4014000000000000), 0x7FF8000000000001u);
+    EXPECT_EQ(cpu.fpsr, SEM_FPSR_IOC);
+    EXPECT_EQ(RunFp(cpu, 0x1E626820, 0, 0x8000000000000000, 0), 0u);       // fmaxnm(-0, +0) is +0
+    EXPECT_EQ(RunFp(cpu, 0x4E62E420, 0, kQuiet, 0x3FF0000000000000), 0u);  // fcmeq v0.2d, v1.2d, v2.2d
+    EXPECT_EQ(cpu.fpsr, 0u);
+    EXPECT_EQ(RunFp(cpu, 0x6E62E420, 0, kQuiet, 0x3FF0000000000000), 0u);  // fcmge v0.2d, v1.2d, v2.2d
+    EXPECT_EQ(cpu.fpsr, SEM_FPSR_IOC);
 }
 
 TEST(A64InterpreterTest, RunsSimdMovesAndPermutes) {
