@@ -325,6 +325,31 @@ TEST_F(DispatchTest, GivesHostCodeTheHostsFpEnvironment) {
 }
 #endif
 
+#if defined(__x86_64__)
+// The host FP scope of a takeover's entry gives the guest its MXCSR back when an exception (a stop,
+// or a resume to a guarded call further out) unwinds through it.
+void ThrowInHostScope(BiwaCpu* BIWA_RESTRICT c) {
+    BIWA_HOST_FP_SCOPE(c);
+    EXPECT_EQ(_mm_getcsr(), 0x1F80U);
+    throw GuestStop(GuestStop::Kind::kTrap, 0, 0);
+}
+
+TEST(HostFpTest, GivesTheGuestItsEnvironmentBackWhenUnwinding) {
+    const unsigned host = _mm_getcsr();
+    const unsigned guest = 0x1F80U | 0x8040U | 0x4000U;  // DAZ, FTZ, rounding downwards
+    _mm_setcsr(guest);
+    BiwaCpu cpu{};
+    try {
+        ThrowInHostScope(&cpu);
+        ADD_FAILURE() << "no stop";
+    } catch (const GuestStop& stop) {
+        EXPECT_EQ(stop.kind, GuestStop::Kind::kTrap);
+    }
+    EXPECT_EQ(_mm_getcsr(), guest);
+    _mm_setcsr(host);
+}
+#endif
+
 TEST(CounterTest, CountsAt19Point2MHz) {
     const std::uint64_t first = rt_counter();
     const std::uint64_t second = rt_counter();

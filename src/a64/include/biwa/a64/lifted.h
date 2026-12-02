@@ -91,6 +91,17 @@ uint64_t rt_guarded_call(BiwaCpu* BIWA_RESTRICT c, BiwaLifted* function, uint64_
    every takeover in them (f_takeover_<name>), and lifted code every hook. */
 uint32_t rt_host_enter(BiwaCpu* BIWA_RESTRICT c);
 void rt_host_leave(BiwaCpu* BIWA_RESTRICT c, uint32_t guest);
+
+/* The two as a scope that also ends when an exception unwinds through it (a guest stop, or a resume
+   to a guarded call further out): Clang's cleanup attribute, which generated C, built with
+   -fexceptions, runs then too. `BIWA_HOST_FP_SCOPE(c);` at the start of a block. */
+typedef struct BiwaHostFpScope {
+    BiwaCpu* cpu;
+    uint32_t guest;
+} BiwaHostFpScope;
+static inline void biwa_host_fp_scope_end(BiwaHostFpScope* scope) { rt_host_leave(scope->cpu, scope->guest); }
+#define BIWA_HOST_FP_SCOPE(c) \
+    BiwaHostFpScope biwa_host_fp_scope __attribute__((cleanup(biwa_host_fp_scope_end))) = {(c), rt_host_enter(c)}
 /* SVC #imm, with c->pc past it. */
 void rt_svc(BiwaCpu* BIWA_RESTRICT c, uint32_t imm);
 /* A guest exception at c->pc (the instruction), of `kind`. The lifted function returns right after,

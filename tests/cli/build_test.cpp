@@ -104,9 +104,7 @@ TEST_F(BuildTest, WritesTheCAndTheNinjaFile) {
                        "void port_hook(BiwaCpu* restrict c);\n"))
         << chunk;
     EXPECT_TRUE(chunk.contains("f_takeover_port_f(c, 0x1000000044ull);")) << chunk;
-    EXPECT_TRUE(chunk.contains(
-        "c->pc = 0x1000000048ull; { const uint32_t fp = rt_host_enter(c); port_hook(c); rt_host_leave(c, fp); }"))
-        << chunk;
+    EXPECT_TRUE(chunk.contains("c->pc = 0x1000000048ull; { BIWA_HOST_FP_SCOPE(c); port_hook(c); }")) << chunk;
     const std::string table = Read(work_ / "gen" / "functions.c");
     EXPECT_TRUE(
         table.contains("    {0x1000000000ull, f_0000001000000000},\n"

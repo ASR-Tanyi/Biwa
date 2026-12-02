@@ -229,9 +229,7 @@ class Emitter final : public a64::Terminators {
         std::memcpy(&word, module_.image.data() + at, 4);
         writer.text += std::format("/* {:#x}: {:08x} */\n", pc_, word);
         if (const auto hook = options_.hooks.find(pc_); hook != options_.hooks.end()) {
-            writer.text +=
-                std::format("c->pc = {}; {{ const uint32_t fp = rt_host_enter(c); {}(c); rt_host_leave(c, fp); }}\n",
-                            Hex(pc_), hook->second);
+            writer.text += std::format("c->pc = {}; {{ BIWA_HOST_FP_SCOPE(c); {}(c); }}\n", Hex(pc_), hook->second);
             emitted_->hooks.insert(hook->second);
         }
         const std::optional<a64::Op> op = a64::Decode(word);
@@ -350,9 +348,8 @@ std::string TakeoverWrappers(std::string_view prefix, const std::set<std::string
         code += std::format(
             "void {0}(BiwaCpu* restrict c, uint64_t ret);\n"
             "void {1}(BiwaCpu* restrict c, uint64_t ret) {{\n"
-            "    const uint32_t fp = rt_host_enter(c);\n"
+            "    BIWA_HOST_FP_SCOPE(c);\n"
             "    {0}(c, ret);\n"
-            "    rt_host_leave(c, fp);\n"
             "}}\n\n",
             name, TakeoverEntry(prefix, name));
     }

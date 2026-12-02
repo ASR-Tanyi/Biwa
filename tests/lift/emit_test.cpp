@@ -96,14 +96,12 @@ TEST(EmitTest, WritesPortHooksTakeoversAndImports) {
     EXPECT_NE(code.find("    {0x70000400ull, strict_f_takeover_test_takeover},\n"), std::string::npos);
     EXPECT_NE(code.find("void test_takeover(BiwaCpu* restrict c, uint64_t ret);\n"
                         "void strict_f_takeover_test_takeover(BiwaCpu* restrict c, uint64_t ret) {\n"
-                        "    const uint32_t fp = rt_host_enter(c);\n"
+                        "    BIWA_HOST_FP_SCOPE(c);\n"
                         "    test_takeover(c, ret);\n"
-                        "    rt_host_leave(c, fp);\n"
                         "}\n"),
               std::string::npos);
     EXPECT_NE(Function(code, biwa::test::kHooked)
-                  .find("c->pc = 0x70000504ull; { const uint32_t fp = rt_host_enter(c); test_hook(c); "
-                        "rt_host_leave(c, fp); }\n{\nc->x[0] ="),
+                  .find("c->pc = 0x70000504ull; { BIWA_HOST_FP_SCOPE(c); test_hook(c); }\n{\nc->x[0] ="),
               std::string::npos);
     // A PLT stub the build resolved tail-calls the function when the slot holds it, and goes
     // through dispatch otherwise; one it did not resolve always goes through its GOT slot.
@@ -333,8 +331,7 @@ TEST(EmitTest, GuardsTheCallsOfFunctionsWithResumeSites) {
     EXPECT_TRUE(biwa::lift::ResumeSites(analysis, options).empty());
 }
 
-// The tables file defines the takeovers' entries: the port's function between rt_host_enter and
-// rt_host_leave.
+// The tables file defines the takeovers' entries: the port's function in a host FP scope.
 TEST(EmitTest, WrapsTakeoversInTheTables) {
     biwa::lift::ExecutableTables tables;
     tables.functions = {{0x1000, "f_takeover_port_copy"}, {0x2000, "f_0000000000002000"}};
@@ -344,9 +341,8 @@ TEST(EmitTest, WrapsTakeoversInTheTables) {
         code.contains("void f_0000000000002000(BiwaCpu* restrict c, uint64_t ret);\n\n"
                       "void port_copy(BiwaCpu* restrict c, uint64_t ret);\n"
                       "void f_takeover_port_copy(BiwaCpu* restrict c, uint64_t ret) {\n"
-                      "    const uint32_t fp = rt_host_enter(c);\n"
+                      "    BIWA_HOST_FP_SCOPE(c);\n"
                       "    port_copy(c, ret);\n"
-                      "    rt_host_leave(c, fp);\n"
                       "}\n"))
         << code;
     EXPECT_FALSE(code.contains("void f_takeover_port_copy(BiwaCpu* restrict c, uint64_t ret);")) << code;
