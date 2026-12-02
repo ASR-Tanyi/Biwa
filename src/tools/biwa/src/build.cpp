@@ -28,6 +28,7 @@
 #include "biwa/lift/link.h"
 #include "biwa/lift/module.h"
 #include "biwa/lift/port.h"
+#include "biwa/rt/coverage.h"
 #include "commands.h"
 
 namespace biwa::cli {
@@ -59,6 +60,7 @@ constexpr std::string_view kIncludeDir;
 struct Lifted {
     std::string name;
     lift::Module module;
+    std::size_t covered = 0;  // entries from the coverage file
     lift::Analysis analysis;
 };
 
@@ -254,7 +256,7 @@ int Build(const Options& options, std::ostream& out, std::ostream& err) {
         if (!module) {
             return Report("build", module.error(), err);
         }
-        lifted.push_back({.name = name, .module = std::move(*module), .analysis = {}});
+        lifted.push_back({.name = name, .module = std::move(*module), .covered = 0, .analysis = {}});
     }
     if (lifted.empty()) {
         return Report("build",
@@ -284,6 +286,18 @@ int Build(const Options& options, std::ostream& out, std::ostream& err) {
         std::vector<lift::Entry> seeds = lift::SeedEntries(m.module);
         const std::vector<lift::Entry> profile = lift::ProfileEntries(*port, m.name);
         seeds.insert(seeds.end(), profile.begin(), profile.end());
+        // Where earlier runs started the interpreter (docs/design/04-cpu-recompiler.md, "Interpreter and coverage").
+        const fs::path coverage = options.work / "coverage" / (m.name + ".tsv");
+        if (std::error_code ec; fs::exists(coverage, ec)) {
+            Result<std::vector<std::uint64_t>> offsets = rt::ReadCoverage(coverage);
+            if (!offsets) {
+                return Report("build", offsets.error(), err);
+            }
+            for (const std::uint64_t offset : *offsets) {
+                seeds.push_back({.address = offset, .source = lift::EntrySource::kCoverage, .from = 0});
+            }
+            m.covered = offsets->size();
+        }
         m.analysis = lift::Analyze(m.module, seeds, lift::ProfileAnalysisOptions(*port, m.name));
     }
     Result<lift::Linked> linked = lift::Link(modules, *port);
@@ -340,8 +354,9 @@ int Build(const Options& options, std::ostream& out, std::ostream& err) {
             ninja.lifted.push_back(fs::path(m.name) / name);
         }
         RemoveStale(gen / m.name, names);
-        out << std::format("  {:<8} at {:#x}: {} functions in {} files ({} rewritten)\n", m.name, emit.base,
-                           functions.size(), chunks.size(), written);
+        out << std::format("  {:<8} at {:#x}: {} functions in {} files ({} rewritten){}\n", m.name, emit.base,
+                           functions.size(), chunks.size(), written,
+                           m.covered == 0 ? "" : std::format(", {} entries from coverage", m.covered));
     }
     // Folders of modules this work folder no longer has.
     for (const std::string& name : lift::ModuleNames()) {

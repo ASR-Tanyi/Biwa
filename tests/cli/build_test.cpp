@@ -161,6 +161,24 @@ TEST_F(BuildTest, CompilesWithNinja) {
 #endif
 }
 
+// Offsets where earlier runs started the interpreter are entries: 0x4c, a RET inside the first
+// function, becomes a function of its own.
+TEST_F(BuildTest, TakesEntriesFromTheCoverageFile) {
+    Write(work_ / "coverage" / "main.tsv", "# from a run\n0x4c\n");
+    const auto r = Build();
+    ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;
+    EXPECT_TRUE(
+        r.out.contains("  main     at 0x1000000000: 2 functions in 1 files (1 rewritten), 1 entries from "
+                       "coverage\n"))
+        << r.out;
+    EXPECT_TRUE(Read(work_ / "gen" / "main" / "00000000.c").contains("void f_000000100000004c(")) << r.out;
+
+    Write(work_ / "coverage" / "main.tsv", "4c\n");
+    const auto bad = Build();
+    EXPECT_EQ(bad.code, biwa::cli::kExitDamaged);
+    EXPECT_TRUE(bad.err.ends_with("main.tsv:1: '4c' is not an offset like 0x1234\n")) << bad.err;
+}
+
 TEST_F(BuildTest, StopsBeforeLiftingWhenTheProfileDoesNotFit) {
     // Another build of main.
     const std::string other = std::string(64, '0');
