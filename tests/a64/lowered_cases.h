@@ -37,6 +37,19 @@ typedef struct BiwaLoweredCase {
 extern const BiwaLoweredCase biwa_lowered_cases[];
 extern const unsigned biwa_lowered_case_count;
 
+/* A sequence of instructions that touch only registers and the FP control registers, written as
+   one function the way a block is: from `pc`, each after the one before. */
+#define BIWA_SEQUENCE_LENGTH 12
+
+typedef struct BiwaLoweredSequence {
+    uint32_t words[BIWA_SEQUENCE_LENGTH];
+    uint64_t pc;
+    int (*run)(BiwaCpu* c);
+} BiwaLoweredSequence;
+
+extern const BiwaLoweredSequence biwa_lowered_sequences[];
+extern const unsigned biwa_lowered_sequence_count;
+
 #ifdef __cplusplus
 }
 #endif

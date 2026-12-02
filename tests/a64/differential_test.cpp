@@ -221,4 +221,43 @@ TEST(A64DifferentialTest, LiftedCodeMatchesTheInterpreter) {
                            memory.All().begin() + static_cast<std::ptrdiff_t>(high)));
 }
 
+// Sequences of register-only instructions written as one block: the FP environment carried from
+// one to the next (MSR FPCR in the middle of FP code, MRS FPSR after it), flags and values feeding
+// later instructions.
+TEST(A64DifferentialTest, LiftedSequencesMatchTheInterpreter) {
+    ASSERT_GT(biwa_lowered_sequence_count, 100u);
+    std::mt19937_64 rng(std::hash<std::string>{}("LiftedSequencesMatchTheInterpreter"));
+    std::size_t failures = 0;
+    for (unsigned i = 0; i < biwa_lowered_sequence_count && failures < 20; ++i) {
+        const BiwaLoweredSequence& sequence = biwa_lowered_sequences[i];
+        for (int k = 0; k < kStatesPerCase; ++k) {
+            biwa::test::CpuState state = biwa::test::RandomState(rng);
+            state.pc = sequence.pc;
+            const BiwaCpu start = biwa::test::ToBiwa(state);
+            BiwaCpu interpreted = start;
+            const int interpreted_outcome = Guarded(interpreted, [&] {
+                for (const std::uint32_t word : sequence.words) {
+                    const StepResult result = biwa::a64::Step(interpreted, word);
+                    if (result != StepResult::kOk) {
+                        return Outcome(result);
+                    }
+                }
+                return int{BIWA_CASE_OK};
+            });
+            BiwaCpu lifted = start;
+            const int lifted_outcome = Guarded(lifted, [&] { return sequence.run(&lifted); });
+            const std::string differences = Differences(interpreted, lifted);
+            if (interpreted_outcome != lifted_outcome || !differences.empty()) {
+                ++failures;
+                std::string words;
+                for (const std::uint32_t word : sequence.words) {
+                    words += std::format(" {:08x}", word);
+                }
+                ADD_FAILURE() << std::format("sequence {} ({}): outcome {} / {}\n{}", i, words, interpreted_outcome,
+                                             lifted_outcome, differences);
+            }
+        }
+    }
+}
+
 }  // namespace
