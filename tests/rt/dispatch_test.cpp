@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "biwa/a64/a64_sem.h"
+#include "biwa/rt/coverage.h"
 
 namespace {
 
@@ -84,6 +85,7 @@ class DispatchTest : public testing::Test {
         memory_.Code(0x00, kMain);
         memory_.Code(0x20, kAddTen);
         biwa::rt::ResetThreadStats();
+        biwa::rt::ClearInterpreterStarts();
     }
     void TearDown() override {
         biwa::rt::SetCode({});
@@ -131,6 +133,7 @@ TEST_F(DispatchTest, InterpretsAroundLiftedFunctions) {
     EXPECT_EQ(cpu.pc, kStop);
     EXPECT_EQ(biwa::rt::ThreadStats().interpreted, 1U);
     EXPECT_EQ(biwa::rt::ThreadStats().steps, 7U);  // main's five and the two of add-ten
+    EXPECT_EQ(biwa::rt::InterpreterStarts(), (std::vector<std::uint64_t>{memory_.base()}));
 }
 
 // Lifted code that branches to code with no function: the interpreter runs it until it returns.

@@ -12,6 +12,7 @@
 #include "biwa/a64/a64_fast.h"
 #include "biwa/a64/interpreter.h"
 #include "biwa/a64/lowering.h"
+#include "biwa/rt/coverage.h"
 
 namespace biwa::rt {
 namespace {
@@ -72,6 +73,7 @@ void SwitchToLifted(BiwaCpu& c) {
 void Interpret(BiwaCpu& c, std::uint64_t ret) {
     Stats& stats = t_state.stats;
     ++stats.interpreted;
+    RecordInterpreterStart(c.pc);
     SwitchToInterpreter(c);
     bool branched = false;
     while (c.pc != ret) {

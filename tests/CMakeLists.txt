@@ -100,7 +100,7 @@ biwa_add_test(lift_test
             lift/link_test.cpp lift/module_test.cpp lift/port_test.cpp
     DEPS lift)
 
-biwa_add_test(rt_test SOURCES rt/dispatch_test.cpp DEPS rt)
+biwa_add_test(rt_test SOURCES rt/coverage_test.cpp rt/dispatch_test.cpp DEPS rt)
 
 biwa_add_test(nx_test
     SOURCES nx/bucket_tree_test.cpp nx/compressed_test.cpp nx/content_test.cpp nx/crypto_test.cpp
