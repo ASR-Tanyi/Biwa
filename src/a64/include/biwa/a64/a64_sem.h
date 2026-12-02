@@ -2075,10 +2075,10 @@ static inline uint64_t sem_int3_lane(BiwaCpu* cpu, bool u, unsigned opcode, unsi
 }
 
 /* The integer three-same forms, vector or scalar (one lane, the rest of Vd cleared). The pairwise
-   ones (SMAXP, SMINP, UMAXP, UMINP, ADDP: opcodes 0x14, 0x15, 0x17) take adjacent lanes of Vm:Vn. */
-static inline void sem_simd_int3_v(BiwaCpu* cpu, bool u, unsigned opcode, bool q, bool scalar, unsigned esize,
-                                   unsigned d, SemVec a, SemVec b) {
-    const SemVec acc = sem_vread(cpu, d);
+   ones (SMAXP, SMINP, UMAXP, UMINP, ADDP: opcodes 0x14, 0x15, 0x17) take adjacent lanes of b:a.
+   `acc` is Vd (ABA, MLA, MLS). */
+static inline SemVec sem_simd_int3(BiwaCpu* cpu, bool u, unsigned opcode, bool q, bool scalar, unsigned esize, SemVec a,
+                                   SemVec b, SemVec acc) {
     const unsigned bits = 8 * esize;
     const unsigned lanes = scalar ? 1 : (q ? 16 : 8) / esize;
     SemVec r = {{0}};
@@ -2101,21 +2101,14 @@ static inline void sem_simd_int3_v(BiwaCpu* cpu, bool u, unsigned opcode, bool q
         }
         sem_set_lane(&r, i, esize, out);
     }
-    sem_vwrite(cpu, d, &r, q && !scalar);
-}
-
-static inline void sem_simd_int3(BiwaCpu* cpu, bool u, unsigned opcode, bool q, bool scalar, unsigned esize, unsigned d,
-                                 unsigned n, unsigned m) {
-    sem_simd_int3_v(cpu, u, opcode, q, scalar, esize, d, sem_vread(cpu, n), sem_vread(cpu, m));
+    return r;
 }
 
 /* The integer two-register forms on lanes of one size, vector or scalar; `opcode` is bits 16..12:
-   SUQADD / USQADD (0x03), SQABS / SQNEG (0x07), CMGT / CMGE (0x08), CMEQ / CMLE (0x09), CMLT (0x0A)
-   against zero, ABS / NEG (0x0B). */
-static inline void sem_simd_int2(BiwaCpu* cpu, bool u, unsigned opcode, bool q, bool scalar, unsigned esize, unsigned d,
-                                 unsigned n) {
-    const SemVec a = sem_vread(cpu, n);
-    const SemVec acc = sem_vread(cpu, d);
+   SUQADD / USQADD (0x03, adding to `acc`, Vd), SQABS / SQNEG (0x07), CMGT / CMGE (0x08), CMEQ /
+   CMLE (0x09), CMLT (0x0A) against zero, ABS / NEG (0x0B). */
+static inline SemVec sem_simd_int2(BiwaCpu* cpu, bool u, unsigned opcode, bool q, bool scalar, unsigned esize, SemVec a,
+                                   SemVec acc) {
     const unsigned bits = 8 * esize;
     const uint64_t mask = sem_lane_mask(bits);
     const unsigned lanes = scalar ? 1 : (q ? 16 : 8) / esize;
@@ -2150,14 +2143,12 @@ static inline void sem_simd_int2(BiwaCpu* cpu, bool u, unsigned opcode, bool q, 
         }
         sem_set_lane(&r, i, esize, out);
     }
-    sem_vwrite(cpu, d, &r, q && !scalar);
+    return r;
 }
 
-/* SADDLP, UADDLP, SADALP, UADALP (`accumulate`): adjacent lanes added into lanes twice as wide. */
-static inline void sem_simd_addlp(BiwaCpu* cpu, bool u, bool accumulate, bool q, unsigned esize, unsigned d,
-                                  unsigned n) {
-    const SemVec a = sem_vread(cpu, n);
-    const SemVec acc = sem_vread(cpu, d);
+/* SADDLP, UADDLP, SADALP, UADALP (`accumulate` into `acc`, Vd): adjacent lanes added into lanes
+   twice as wide. */
+static inline SemVec sem_simd_addlp(bool u, bool accumulate, bool q, unsigned esize, SemVec a, SemVec acc) {
     const unsigned bits = 8 * esize;
     SemVec r = {{0}};
     for (unsigned i = 0; i < (q ? 16 : 8) / (2 * esize); ++i) {
@@ -2165,20 +2156,19 @@ static inline void sem_simd_addlp(BiwaCpu* cpu, bool u, bool accumulate, bool q,
                              sem_lane_value(sem_lane(&a, 2 * i + 1, esize), bits, u);
         sem_set_lane(&r, i, 2 * esize, (uint64_t)sum + (accumulate ? sem_lane(&acc, i, 2 * esize) : 0));
     }
-    sem_vwrite(cpu, d, &r, q);
+    return r;
 }
 
 enum { SEM_XTN, SEM_SQXTN, SEM_UQXTN, SEM_SQXTUN };
 
 /* XTN, SQXTN, UQXTN, SQXTUN: lanes of 2 * esize narrowed to esize. The vector forms write the low
-   half of Vd (clearing the upper) or, with q (the "2" forms), the upper half keeping the low one;
-   the scalar forms write one lane. */
-static inline void sem_simd_narrow(BiwaCpu* cpu, unsigned op, bool q, bool scalar, unsigned esize, unsigned d,
-                                   unsigned n) {
-    const SemVec a = sem_vread(cpu, n);
+   half of Vd (clearing the upper) or, with q (the "2" forms), the upper half keeping the low one of
+   `old`, Vd; the scalar forms write one lane. */
+static inline SemVec sem_simd_narrow(BiwaCpu* cpu, unsigned op, bool q, bool scalar, unsigned esize, SemVec a,
+                                     SemVec old) {
     SemVec r = {{0}};
     if (q && !scalar) {
-        r = sem_vread(cpu, d);
+        r = old;
     }
     const unsigned bits = 8 * esize;
     const unsigned lanes = scalar ? 1 : 8 / esize;
@@ -2202,26 +2192,24 @@ static inline void sem_simd_narrow(BiwaCpu* cpu, unsigned op, bool q, bool scala
         }
         sem_set_lane(&r, first + i, esize, out);
     }
-    sem_vwrite(cpu, d, &r, true);
+    return r;
 }
 
 /* SHLL, SHLL2 (`upper`): lanes of the low or upper half widened and shifted left by their width. */
-static inline void sem_simd_shll(BiwaCpu* cpu, bool upper, unsigned esize, unsigned d, unsigned n) {
-    const SemVec a = sem_vread(cpu, n);
+static inline SemVec sem_simd_shll(bool upper, unsigned esize, SemVec a) {
     SemVec r = {{0}};
     const unsigned lanes = 8 / esize;
     for (unsigned i = 0; i < lanes; ++i) {
         sem_set_lane(&r, i, 2 * esize, sem_lane(&a, (upper ? lanes : 0) + i, esize) << (8 * esize));
     }
-    sem_vwrite(cpu, d, &r, true);
+    return r;
 }
 
 enum { SEM_ADDV, SEM_SMAXV, SEM_UMAXV, SEM_SMINV, SEM_UMINV, SEM_SADDLV, SEM_UADDLV };
 
-/* ADDV, SMAXV, UMAXV, SMINV, UMINV, SADDLV, UADDLV: all lanes into one, in the low lane of Vd (twice
-   as wide for the long sums), the rest cleared. */
-static inline void sem_simd_across(BiwaCpu* cpu, unsigned op, bool q, unsigned esize, unsigned d, unsigned n) {
-    const SemVec a = sem_vread(cpu, n);
+/* ADDV, SMAXV, UMAXV, SMINV, UMINV, SADDLV, UADDLV: all lanes into one, in the low lane (twice as
+   wide for the long sums), the rest cleared. */
+static inline SemVec sem_simd_across(unsigned op, bool q, unsigned esize, SemVec a) {
     const unsigned bits = 8 * esize;
     const bool is_unsigned = op == SEM_UMAXV || op == SEM_UMINV || op == SEM_UADDLV;
     __int128 acc = sem_lane_value(sem_lane(&a, 0, esize), bits, is_unsigned);
@@ -2244,14 +2232,13 @@ static inline void sem_simd_across(BiwaCpu* cpu, unsigned op, bool q, unsigned e
     const unsigned out = op == SEM_SADDLV || op == SEM_UADDLV ? 2 * esize : esize;
     SemVec r = {{0}};
     sem_set_lane(&r, 0, out, (uint64_t)acc & sem_lane_mask(8 * out));
-    sem_vwrite(cpu, d, &r, false);
+    return r;
 }
 
 /* ---- Advanced SIMD: long, wide, narrowing, by-element and shift-by-immediate integer forms ---- */
 
-/* Lane `index` of Vm in every lane (the by-element forms). */
-static inline SemVec sem_broadcast(const BiwaCpu* cpu, unsigned m, unsigned index, unsigned esize) {
-    const SemVec v = sem_vread(cpu, m);
+/* Lane `index` of `v` in every lane (the by-element forms). */
+static inline SemVec sem_broadcast(SemVec v, unsigned index, unsigned esize) {
     const uint64_t x = sem_lane(&v, index, esize);
     SemVec r = {{0}};
     for (unsigned i = 0; i < 16 / esize; ++i) {
@@ -2262,7 +2249,7 @@ static inline SemVec sem_broadcast(const BiwaCpu* cpu, unsigned m, unsigned inde
 
 /* PMULL, PMULL2: carry-less products of bytes into halfwords, or (esize 8, the crypto extension) of
    one doubleword pair into 128 bits. */
-static inline void sem_pmull(BiwaCpu* cpu, bool q, unsigned esize, unsigned d, SemVec a, SemVec b) {
+static inline SemVec sem_pmull(bool q, unsigned esize, SemVec a, SemVec b) {
     SemVec r = {{0}};
     const unsigned first = q ? 8 / esize : 0;
     if (esize == 8) {
@@ -2291,18 +2278,18 @@ static inline void sem_pmull(BiwaCpu* cpu, bool q, unsigned esize, unsigned d, S
             sem_set_lane(&r, i, 2, p);
         }
     }
-    sem_vwrite(cpu, d, &r, true);
+    return r;
 }
 
 /* The three-different forms (opcode: bits 15..12) and the long by-element ones, vector or scalar:
    SADDL / UADDL (0), SADDW / UADDW (1), SSUBL / USUBL (2), SSUBW / USUBW (3), ADDHN / RADDHN (4),
    SABAL / UABAL (5), SUBHN / RSUBHN (6), SABDL / UABDL (7), SMLAL / UMLAL (8), SQDMLAL (9),
    SMLSL / UMLSL (10), SQDMLSL (11), SMULL / UMULL (12), SQDMULL (13). Lanes of esize widen to
-   2 * esize (the W forms take wide lanes from Vn); the "2" forms (q) read the upper halves; the
-   HN forms narrow the high halves of wide sums into the low or (q) upper half of Vd. */
-static inline void sem_simd_long(BiwaCpu* cpu, bool u, unsigned opcode, bool q, bool scalar, unsigned esize, unsigned d,
-                                 SemVec a, SemVec b) {
-    const SemVec acc = sem_vread(cpu, d);
+   2 * esize (the W forms take wide lanes from a); the "2" forms (q) read the upper halves; the
+   HN forms narrow the high halves of wide sums into the low or (q) upper half. `acc` is Vd (the
+   accumulating forms, and the low half the HN2 forms keep). */
+static inline SemVec sem_simd_long(BiwaCpu* cpu, bool u, unsigned opcode, bool q, bool scalar, unsigned esize, SemVec a,
+                                   SemVec b, SemVec acc) {
     const unsigned bits = 8 * esize;
     const unsigned wide = 2 * esize;
     SemVec r = {{0}};
@@ -2319,8 +2306,7 @@ static inline void sem_simd_long(BiwaCpu* cpu, bool u, unsigned opcode, bool q, 
             }
             sem_set_lane(&r, (q ? 8 / esize : 0) + i, esize, (sum >> bits) & sem_lane_mask(bits));
         }
-        sem_vwrite(cpu, d, &r, true);
-        return;
+        return r;
     }
     const unsigned first = q && !scalar ? 8 / esize : 0;
     const unsigned lanes = scalar ? 1 : 8 / esize;
@@ -2368,17 +2354,15 @@ static inline void sem_simd_long(BiwaCpu* cpu, bool u, unsigned opcode, bool q, 
         }
         sem_set_lane(&r, i, wide, (uint64_t)out & sem_lane_mask(2 * bits));
     }
-    sem_vwrite(cpu, d, &r, !scalar);
+    return r;
 }
 
 /* The shift-by-immediate forms (opcode: bits 15..11), vector or scalar, lanes of esize:
    SSHR / USHR (0x00), SSRA / USRA (0x02), SRSHR / URSHR (0x04), SRSRA / URSRA (0x06), SRI (0x08),
    SHL / SLI (0x0A), SQSHLU (0x0C), SQSHL / UQSHL (0x0E) by `shift` (right shifts 1..bits, left
-   0..bits - 1). */
-static inline void sem_simd_shift_imm(BiwaCpu* cpu, bool u, unsigned opcode, bool q, bool scalar, unsigned esize,
-                                      unsigned shift, unsigned d, unsigned n) {
-    const SemVec a = sem_vread(cpu, n);
-    const SemVec acc = sem_vread(cpu, d);
+   0..bits - 1). `acc` is Vd (the accumulating and inserting forms). */
+static inline SemVec sem_simd_shift_imm(BiwaCpu* cpu, bool u, unsigned opcode, bool q, bool scalar, unsigned esize,
+                                        unsigned shift, SemVec a, SemVec acc) {
     const unsigned bits = 8 * esize;
     const uint64_t mask = sem_lane_mask(bits);
     const unsigned lanes = scalar ? 1 : (q ? 16 : 8) / esize;
@@ -2415,16 +2399,15 @@ static inline void sem_simd_shift_imm(BiwaCpu* cpu, bool u, unsigned opcode, boo
         }
         sem_set_lane(&r, i, esize, out);
     }
-    sem_vwrite(cpu, d, &r, q && !scalar);
+    return r;
 }
 
 /* The narrowing shifts (opcode: bits 15..11): SHRN / SQSHRUN (0x10), RSHRN / SQRSHRUN (0x11),
    SQSHRN / UQSHRN (0x12), SQRSHRN / UQRSHRN (0x13): lanes of 2 * esize shifted right by `shift`
-   (1..8 * esize) into esize, in the low half of Vd or (q, the "2" forms) its upper half; scalar:
-   one lane. */
-static inline void sem_simd_shift_narrow(BiwaCpu* cpu, bool u, unsigned opcode, bool q, bool scalar, unsigned esize,
-                                         unsigned shift, unsigned d, unsigned n) {
-    const SemVec a = sem_vread(cpu, n);
+   (1..8 * esize) into esize, in the low half or (q, the "2" forms) the upper half, keeping the low
+   half of `old`, Vd; scalar: one lane. */
+static inline SemVec sem_simd_shift_narrow(BiwaCpu* cpu, bool u, unsigned opcode, bool q, bool scalar, unsigned esize,
+                                           unsigned shift, SemVec a, SemVec old) {
     const unsigned bits = 8 * esize;
     const bool rounding = (opcode & 1) != 0;
     /* SHRN / RSHRN truncate; SQSHRUN / SQRSHRUN read signed and saturate unsigned; the others read
@@ -2433,7 +2416,7 @@ static inline void sem_simd_shift_narrow(BiwaCpu* cpu, bool u, unsigned opcode, 
     const bool source_unsigned = opcode >= 0x12 && u;
     SemVec r = {{0}};
     if (q && !scalar) {
-        r = sem_vread(cpu, d);
+        r = old;
     }
     const unsigned lanes = scalar ? 1 : 8 / esize;
     const unsigned first = q && !scalar ? lanes : 0;
@@ -2443,20 +2426,18 @@ static inline void sem_simd_shift_narrow(BiwaCpu* cpu, bool u, unsigned opcode, 
         const uint64_t out = plain ? (uint64_t)shifted & sem_lane_mask(bits) : sem_saturate(cpu, shifted, bits, u);
         sem_set_lane(&r, first + i, esize, out);
     }
-    sem_vwrite(cpu, d, &r, true);
+    return r;
 }
 
 /* SSHLL, USHLL (and "2"): lanes of the low or upper half widened and shifted left by `shift`. */
-static inline void sem_simd_shll_imm(BiwaCpu* cpu, bool u, bool q, unsigned esize, unsigned shift, unsigned d,
-                                     unsigned n) {
-    const SemVec a = sem_vread(cpu, n);
+static inline SemVec sem_simd_shll_imm(bool u, bool q, unsigned esize, unsigned shift, SemVec a) {
     SemVec r = {{0}};
     const unsigned lanes = 8 / esize;
     for (unsigned i = 0; i < lanes; ++i) {
         const __int128 x = sem_lane_value(sem_lane(&a, (q ? lanes : 0) + i, esize), 8 * esize, u);
         sem_set_lane(&r, i, 2 * esize, (uint64_t)(x * ((__int128)1 << shift)));
     }
-    sem_vwrite(cpu, d, &r, true);
+    return r;
 }
 
 /* ---- Advanced SIMD: floating point ---- */

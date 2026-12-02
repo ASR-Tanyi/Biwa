@@ -1950,6 +1950,298 @@ Lowered SimdBitwise(B& b, Op op, std::uint32_t word) {
     }
 }
 
+// ---- Advanced SIMD: integer arithmetic ----
+
+// The integer three-same forms, vector (scalar false) and scalar: u is bit 29, the opcode bits
+// 15..11. The cores that can saturate set FPSR.QC: Accesses, like the FP cores.
+template <class B>
+Lowered SimdIntThreeSame(B& b, std::uint32_t word, bool scalar) {
+    const bool q = ((word >> 30) & 1) != 0;
+    const bool u = ((word >> 29) & 1) != 0;
+    const unsigned size = (word >> 22) & 3;
+    const unsigned opcode = (word >> 11) & 31;
+    bool allowed = true;
+    if (scalar) {
+        switch (opcode) {
+            case 0x01:  // SQADD, UQADD
+            case 0x05:  // SQSUB, UQSUB
+            case 0x09:  // SQSHL, UQSHL
+            case 0x0B:  // SQRSHL, UQRSHL
+                break;
+            case 0x16:  // SQDMULH, SQRDMULH
+                allowed = size == 1 || size == 2;
+                break;
+            default:  // CMGT, CMGE, SSHL, SRSHL, ADD, SUB, CMTST, CMEQ: doublewords only
+                allowed = size == 3;
+                break;
+        }
+    } else {
+        switch (opcode) {
+            case 0x00:  // halving adds and subtracts
+            case 0x02:
+            case 0x04:
+            case 0x0C:  // MAX, MIN, ABD, ABA
+            case 0x0D:
+            case 0x0E:
+            case 0x0F:
+            case 0x12:  // MLA, MLS
+            case 0x14:  // MAXP, MINP
+            case 0x15:
+                allowed = size != 3;
+                break;
+            case 0x13:  // MUL; PMUL on bytes only
+                allowed = u ? size == 0 : size != 3;
+                break;
+            case 0x16:
+                allowed = size == 1 || size == 2;
+                break;
+            default:
+                break;
+        }
+        allowed = allowed && (q || size != 3);
+    }
+    if (!allowed) {
+        return Lowered::kUndefined;
+    }
+    const unsigned d = word & 31;
+    const bool accumulates = opcode == 0x0F || opcode == 0x12;  // ABA, MLA, MLS
+    const auto result = b.Access(BIWA_SEM(sem_simd_int3), kState, u, opcode, q, scalar, 1u << size,
+                                 b.ReadV((word >> 5) & 31), b.ReadV((word >> 16) & 31), OldV(b, accumulates, d));
+    b.WriteV(d, result);
+    return Lowered::kDone;
+}
+
+// Integer two-register forms, vector and scalar: u is bit 29, the opcode bits 16..12.
+template <class B>
+Lowered SimdIntTwoReg(B& b, std::uint32_t word, bool scalar) {
+    const bool q = ((word >> 30) & 1) != 0;
+    const bool u = ((word >> 29) & 1) != 0;
+    const unsigned size = (word >> 22) & 3;
+    const unsigned opcode = (word >> 12) & 31;
+    const unsigned n = (word >> 5) & 31;
+    const unsigned d = word & 31;
+    const unsigned esize = 1u << size;
+    switch (opcode) {
+        case 0x02:  // SADDLP, UADDLP
+        case 0x06:  // SADALP, UADALP
+            if (size == 3) {
+                return Lowered::kUndefined;
+            }
+            b.WriteV(d, b.Call(BIWA_SEM(sem_simd_addlp), u, opcode == 0x06, q, esize, b.ReadV(n),
+                               OldV(b, opcode == 0x06, d)));
+            return Lowered::kDone;
+        case 0x12:    // XTN, SQXTUN
+        case 0x14: {  // SQXTN, UQXTN
+            if (size == 3 || (scalar && opcode == 0x12 && !u)) {
+                return Lowered::kUndefined;
+            }
+            const unsigned kind = opcode == 0x12 ? (u ? SEM_SQXTUN : SEM_XTN) : (u ? SEM_UQXTN : SEM_SQXTN);
+            const auto result = b.Access(BIWA_SEM(sem_simd_narrow), kState, kind, q, scalar, esize, b.ReadV(n),
+                                         OldV(b, q && !scalar, d));
+            b.WriteV(d, result);
+            return Lowered::kDone;
+        }
+        case 0x13:  // SHLL
+            if (size == 3) {
+                return Lowered::kUndefined;
+            }
+            b.WriteV(d, b.Call(BIWA_SEM(sem_simd_shll), q, esize, b.ReadV(n)));
+            return Lowered::kDone;
+        default:
+            break;
+    }
+    // SUQADD / USQADD and SQABS / SQNEG: any size; the compares with zero, ABS and NEG: doublewords
+    // only as scalars.
+    const bool any_size = opcode == 0x03 || opcode == 0x07;
+    if (scalar ? !any_size && size != 3 : size == 3 && !q) {
+        return Lowered::kUndefined;
+    }
+    const auto result =
+        b.Access(BIWA_SEM(sem_simd_int2), kState, u, opcode, q, scalar, esize, b.ReadV(n), OldV(b, opcode == 0x03, d));
+    b.WriteV(d, result);
+    return Lowered::kDone;
+}
+
+// ADDV, SMAXV, UMAXV, SMINV, UMINV, SADDLV, UADDLV; ADDP (scalar).
+template <class B>
+Lowered SimdAcross(B& b, Op op, std::uint32_t word) {
+    const bool q = ((word >> 30) & 1) != 0;
+    const unsigned size = (word >> 22) & 3;
+    const unsigned n = (word >> 5) & 31;
+    const unsigned d = word & 31;
+    if (op == Op::ADDP_pair) {
+        if (size != 3) {
+            return Lowered::kUndefined;
+        }
+        b.WriteV(d, b.Call(BIWA_SEM(sem_simd_across), unsigned{SEM_ADDV}, true, 8u, b.ReadV(n)));
+        return Lowered::kDone;
+    }
+    if (size == 3 || (size == 2 && !q)) {
+        return Lowered::kUndefined;
+    }
+    const unsigned kind = op == Op::ADDV     ? SEM_ADDV
+                          : op == Op::SMAXV  ? SEM_SMAXV
+                          : op == Op::UMAXV  ? SEM_UMAXV
+                          : op == Op::SMINV  ? SEM_SMINV
+                          : op == Op::UMINV  ? SEM_UMINV
+                          : op == Op::SADDLV ? SEM_SADDLV
+                                             : SEM_UADDLV;
+    b.WriteV(d, b.Call(BIWA_SEM(sem_simd_across), kind, q, 1u << size, b.ReadV(n)));
+    return Lowered::kDone;
+}
+
+// Shifts by immediate, vector and scalar: the lane size from the highest set bit of immh
+// (bits 22..19; none is reserved), the shift from immh:immb (bits 22..16), the opcode bits 15..11.
+template <class B>
+Lowered SimdShiftImmediate(B& b, std::uint32_t word, bool scalar) {
+    const bool q = !scalar && ((word >> 30) & 1) != 0;
+    const bool u = ((word >> 29) & 1) != 0;
+    const unsigned immh = (word >> 19) & 15;
+    const unsigned immhb = (word >> 16) & 127;
+    const unsigned opcode = (word >> 11) & 31;
+    const unsigned n = (word >> 5) & 31;
+    const unsigned d = word & 31;
+    if (immh == 0) {
+        return Lowered::kUndefined;
+    }
+    const unsigned size = 31u - static_cast<unsigned>(__builtin_clz(immh));
+    const unsigned esize = 1u << size;
+    const unsigned bits = 8 * esize;
+    const unsigned right = 2 * bits - immhb;  // right shifts: 1..bits
+    const unsigned left = immhb - bits;       // left shifts: 0..bits - 1
+    switch (opcode) {
+        case 0x10:    // SHRN / SQSHRUN
+        case 0x11:    // RSHRN / SQRSHRUN
+        case 0x12:    // SQSHRN / UQSHRN
+        case 0x13: {  // SQRSHRN / UQRSHRN
+            if (size == 3 || (scalar && opcode <= 0x11 && !u)) {
+                return Lowered::kUndefined;
+            }
+            const auto result = b.Access(BIWA_SEM(sem_simd_shift_narrow), kState, u, opcode, q, scalar, esize, right,
+                                         b.ReadV(n), OldV(b, q && !scalar, d));
+            b.WriteV(d, result);
+            return Lowered::kDone;
+        }
+        case 0x14:  // SSHLL, USHLL
+            if (size == 3 || scalar) {
+                return Lowered::kUndefined;
+            }
+            b.WriteV(d, b.Call(BIWA_SEM(sem_simd_shll_imm), u, q, esize, left, b.ReadV(n)));
+            return Lowered::kDone;
+        case 0x1C:  // SCVTF, UCVTF (fixed-point): their own forms
+        case 0x1F:  // FCVTZS, FCVTZU (fixed-point)
+            return Lowered::kOther;
+        default:
+            break;
+    }
+    // Same-size shifts: as scalars, only SQSHL / UQSHL / SQSHLU take sizes below 64 bits.
+    const bool saturating_left = opcode == 0x0C || opcode == 0x0E;
+    if (scalar ? !saturating_left && size != 3 : size == 3 && !q) {
+        return Lowered::kUndefined;
+    }
+    if (opcode == 0x0C && !u) {
+        return Lowered::kUndefined;
+    }
+    const bool left_shift = opcode == 0x0A || saturating_left;
+    // SSRA / USRA / SRSRA / URSRA add to Vd; SRI and SLI keep some of its bits.
+    const bool reads_d = opcode == 0x02 || opcode == 0x06 || opcode == 0x08 || (opcode == 0x0A && u);
+    const auto result = b.Access(BIWA_SEM(sem_simd_shift_imm), kState, u, opcode, q, scalar, esize,
+                                 left_shift ? left : right, b.ReadV(n), OldV(b, reads_d, d));
+    b.WriteV(d, result);
+    return Lowered::kDone;
+}
+
+// The element index and Vm of the by-element forms: halfwords take H:L:M and a 4-bit Rm, words
+// H:L and M:Rm; other sizes are reserved for the integer forms.
+struct ByElement {
+    unsigned index;
+    unsigned m;
+};
+
+inline std::optional<ByElement> DecodeByElement(std::uint32_t word) {
+    const unsigned size = (word >> 22) & 3;
+    const unsigned h = (word >> 11) & 1;
+    const unsigned l = (word >> 21) & 1;
+    const unsigned m_bit = (word >> 20) & 1;
+    const unsigned rm = (word >> 16) & 15;
+    switch (size) {
+        case 1:
+            return ByElement{(h << 2) | (l << 1) | m_bit, rm};
+        case 2:
+            return ByElement{(h << 1) | l, (m_bit << 4) | rm};
+        default:
+            return std::nullopt;
+    }
+}
+
+inline bool IsScalarSimd(std::uint32_t word) { return (word >> 28) == 5 || (word >> 28) == 7; }  // 01x1 1110 / 1111
+
+// Three-different (long, wide, narrowing) and the integer by-element forms.
+template <class B>
+Lowered SimdLong(B& b, std::uint32_t word) {
+    const bool scalar = IsScalarSimd(word);
+    const bool q = !scalar && ((word >> 30) & 1) != 0;
+    const bool u = ((word >> 29) & 1) != 0;
+    const unsigned size = (word >> 22) & 3;
+    const unsigned n = (word >> 5) & 31;
+    const unsigned d = word & 31;
+    const unsigned esize = 1u << size;
+    const unsigned opcode = (word >> 12) & 15;
+    if (((word >> 24) & 1) != 0) {  // by element
+        const std::optional<ByElement> element = DecodeByElement(word);
+        if (!element) {
+            return Lowered::kUndefined;
+        }
+        const auto a = b.ReadV(n);
+        const auto m = b.Call(BIWA_SEM(sem_broadcast), b.ReadV(element->m), element->index, esize);
+        switch (opcode) {
+            case 0x0:  // MLA (U = 1)
+            case 0x4:  // MLS (U = 1)
+                b.WriteV(d, b.Access(BIWA_SEM(sem_simd_int3), kState, opcode == 0x4, 0x12u, q, false, esize, a, m,
+                                     b.ReadV(d)));
+                return Lowered::kDone;
+            case 0x8:  // MUL
+                b.WriteV(d, b.Access(BIWA_SEM(sem_simd_int3), kState, false, 0x13u, q, false, esize, a, m,
+                                     b.Call(BIWA_SEM(sem_vzero))));
+                return Lowered::kDone;
+            case 0xC:  // SQDMULH
+            case 0xD:  // SQRDMULH
+                b.WriteV(d, b.Access(BIWA_SEM(sem_simd_int3), kState, opcode == 0xD, 0x16u, q, scalar, esize, a, m,
+                                     b.Call(BIWA_SEM(sem_vzero))));
+                return Lowered::kDone;
+            default: {  // SMLAL / UMLAL (2), SQDMLAL (3), SMLSL / UMLSL (6), SQDMLSL (7), SMULL / UMULL (A),
+                        // SQDMULL (B)
+                const unsigned kind = opcode == 0x2   ? 8
+                                      : opcode == 0x3 ? 9
+                                      : opcode == 0x6 ? 10
+                                      : opcode == 0x7 ? 11
+                                      : opcode == 0xA ? 12
+                                                      : 13;
+                b.WriteV(d, b.Access(BIWA_SEM(sem_simd_long), kState, u, kind, q, scalar, esize, a, m,
+                                     OldV(b, kind < 12, d)));
+                return Lowered::kDone;
+            }
+        }
+    }
+    const auto a = b.ReadV(n);
+    const auto m = b.ReadV((word >> 16) & 31);
+    if (opcode == 0xE) {  // PMULL: bytes, or doublewords with the crypto extension
+        if (size == 1 || size == 2) {
+            return Lowered::kUndefined;
+        }
+        b.WriteV(d, b.Call(BIWA_SEM(sem_pmull), q, esize, a, m));
+        return Lowered::kDone;
+    }
+    const bool doubling = opcode == 0x9 || opcode == 0xB || opcode == 0xD;
+    if (size == 3 || (doubling && size == 0)) {
+        return Lowered::kUndefined;
+    }
+    // ABAL and the accumulating forms add to Vd; ADDHN2 / SUBHN2 keep its low half.
+    const bool reads_d = opcode == 5 || (opcode >= 8 && opcode <= 11) || ((opcode == 4 || opcode == 6) && q);
+    b.WriteV(d, b.Access(BIWA_SEM(sem_simd_long), kState, u, opcode, q, scalar, esize, a, m, OldV(b, reads_d, d)));
+    return Lowered::kDone;
+}
+
 // The AdvSIMD forms lowered so far, by group.
 template <class B>
 Lowered Simd(B& b, Op op, std::uint32_t word) {
@@ -1991,6 +2283,215 @@ Lowered Simd(B& b, Op op, std::uint32_t word) {
         case Op::REV32_asimd:
         case Op::REV64_asimd:
             return SimdBitwise(b, op, word);
+        case Op::SHADD:
+        case Op::UHADD:
+        case Op::SQADD_2:
+        case Op::UQADD_2:
+        case Op::SRHADD:
+        case Op::URHADD:
+        case Op::SHSUB:
+        case Op::UHSUB:
+        case Op::SQSUB_2:
+        case Op::UQSUB_2:
+        case Op::CMGT_reg_2:
+        case Op::CMHI_2:
+        case Op::CMGE_reg_2:
+        case Op::CMHS_2:
+        case Op::SSHL_2:
+        case Op::USHL_2:
+        case Op::SQSHL_reg_2:
+        case Op::UQSHL_reg_2:
+        case Op::SRSHL_2:
+        case Op::URSHL_2:
+        case Op::SQRSHL_2:
+        case Op::UQRSHL_2:
+        case Op::SMAX:
+        case Op::UMAX:
+        case Op::SMIN:
+        case Op::UMIN:
+        case Op::SABD:
+        case Op::UABD:
+        case Op::SABA:
+        case Op::UABA:
+        case Op::ADD_vector:
+        case Op::SUB_2:
+        case Op::CMTST_2:
+        case Op::CMEQ_reg_2:
+        case Op::MLA_vec:
+        case Op::MLS_vec:
+        case Op::MUL_vec:
+        case Op::PMUL:
+        case Op::SMAXP:
+        case Op::UMAXP:
+        case Op::SMINP:
+        case Op::UMINP:
+        case Op::SQDMULH_vec_2:
+        case Op::SQRDMULH_vec_2:
+        case Op::ADDP_vec:
+            return SimdIntThreeSame(b, word, false);
+        case Op::SQADD_1:
+        case Op::UQADD_1:
+        case Op::SQSUB_1:
+        case Op::UQSUB_1:
+        case Op::CMGT_reg_1:
+        case Op::CMHI_1:
+        case Op::CMGE_reg_1:
+        case Op::CMHS_1:
+        case Op::SSHL_1:
+        case Op::USHL_1:
+        case Op::SQSHL_reg_1:
+        case Op::UQSHL_reg_1:
+        case Op::SRSHL_1:
+        case Op::URSHL_1:
+        case Op::SQRSHL_1:
+        case Op::UQRSHL_1:
+        case Op::ADD_1:
+        case Op::SUB_1:
+        case Op::CMTST_1:
+        case Op::CMEQ_reg_1:
+        case Op::SQDMULH_vec_1:
+        case Op::SQRDMULH_vec_1:
+            return SimdIntThreeSame(b, word, true);
+        case Op::SADDLP:
+        case Op::UADDLP:
+        case Op::SADALP:
+        case Op::UADALP:
+        case Op::SUQADD_2:
+        case Op::USQADD_2:
+        case Op::SQABS_2:
+        case Op::SQNEG_2:
+        case Op::CMGT_zero_2:
+        case Op::CMGE_zero_2:
+        case Op::CMEQ_zero_2:
+        case Op::CMLE_2:
+        case Op::CMLT_2:
+        case Op::ABS_2:
+        case Op::NEG_2:
+        case Op::XTN:
+        case Op::SQXTUN_2:
+        case Op::SQXTN_2:
+        case Op::UQXTN_2:
+        case Op::SHLL:
+            return SimdIntTwoReg(b, word, false);
+        case Op::SUQADD_1:
+        case Op::USQADD_1:
+        case Op::SQABS_1:
+        case Op::SQNEG_1:
+        case Op::CMGT_zero_1:
+        case Op::CMGE_zero_1:
+        case Op::CMEQ_zero_1:
+        case Op::CMLE_1:
+        case Op::CMLT_1:
+        case Op::ABS_1:
+        case Op::NEG_1:
+        case Op::SQXTUN_1:
+        case Op::SQXTN_1:
+        case Op::UQXTN_1:
+            return SimdIntTwoReg(b, word, true);
+        case Op::ADDV:
+        case Op::SMAXV:
+        case Op::UMAXV:
+        case Op::SMINV:
+        case Op::UMINV:
+        case Op::SADDLV:
+        case Op::UADDLV:
+        case Op::ADDP_pair:
+            return SimdAcross(b, op, word);
+        case Op::SSHR_2:
+        case Op::SSRA_2:
+        case Op::SRSHR_2:
+        case Op::SRSRA_2:
+        case Op::SHL_2:
+        case Op::SQSHL_imm_2:
+        case Op::SHRN:
+        case Op::RSHRN:
+        case Op::SQSHRN_2:
+        case Op::SQRSHRN_2:
+        case Op::SSHLL:
+        case Op::USHR_2:
+        case Op::USRA_2:
+        case Op::URSHR_2:
+        case Op::URSRA_2:
+        case Op::SRI_2:
+        case Op::SLI_2:
+        case Op::SQSHLU_2:
+        case Op::UQSHL_imm_2:
+        case Op::SQSHRUN_2:
+        case Op::SQRSHRUN_2:
+        case Op::UQSHRN_2:
+        case Op::UQRSHRN_2:
+        case Op::USHLL:
+            return SimdShiftImmediate(b, word, false);
+        case Op::SSHR_1:
+        case Op::SSRA_1:
+        case Op::SRSHR_1:
+        case Op::SRSRA_1:
+        case Op::SHL_1:
+        case Op::SQSHL_imm_1:
+        case Op::SQSHRN_1:
+        case Op::SQRSHRN_1:
+        case Op::USHR_1:
+        case Op::USRA_1:
+        case Op::URSHR_1:
+        case Op::URSRA_1:
+        case Op::SRI_1:
+        case Op::SLI_1:
+        case Op::SQSHLU_1:
+        case Op::UQSHL_imm_1:
+        case Op::SQSHRUN_1:
+        case Op::SQRSHRUN_1:
+        case Op::UQSHRN_1:
+        case Op::UQRSHRN_1:
+            return SimdShiftImmediate(b, word, true);
+        case Op::SADDL:
+        case Op::SADDW:
+        case Op::SSUBL:
+        case Op::SSUBW:
+        case Op::ADDHN:
+        case Op::SABAL:
+        case Op::SUBHN:
+        case Op::SABDL:
+        case Op::SMLAL_vec:
+        case Op::SMLSL_vec:
+        case Op::SMULL_vec:
+        case Op::PMULL:
+        case Op::UADDL:
+        case Op::UADDW:
+        case Op::USUBL:
+        case Op::USUBW:
+        case Op::RADDHN:
+        case Op::UABAL:
+        case Op::RSUBHN:
+        case Op::UABDL:
+        case Op::UMLAL_vec:
+        case Op::UMLSL_vec:
+        case Op::UMULL_vec:
+        case Op::SQDMULL_vec_2:
+        case Op::SQDMLAL_vec_2:
+        case Op::SQDMLSL_vec_2:
+        case Op::SQDMULL_vec_1:
+        case Op::SQDMLAL_vec_1:
+        case Op::SQDMLSL_vec_1:
+        case Op::SMLAL_elt:
+        case Op::SMLSL_elt:
+        case Op::MUL_elt:
+        case Op::SMULL_elt:
+        case Op::SQDMULL_elt_2:
+        case Op::SQDMULH_elt_2:
+        case Op::SQRDMULH_elt_2:
+        case Op::MLA_elt:
+        case Op::UMLAL_elt:
+        case Op::MLS_elt:
+        case Op::UMLSL_elt:
+        case Op::UMULL_elt:
+        case Op::SQDMLAL_elt_2:
+        case Op::SQDMLSL_elt_2:
+        case Op::SQDMLAL_elt_1:
+        case Op::SQDMLSL_elt_1:
+        case Op::SQDMULL_elt_1:
+        case Op::SQDMULH_elt_1:
+        case Op::SQRDMULH_elt_1:
+            return SimdLong(b, word);
         default:
             return Lowered::kOther;
     }

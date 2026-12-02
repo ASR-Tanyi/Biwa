@@ -298,10 +298,30 @@ TEST(A64LoweringTest, WritesSimdCopiesAndBitwiseFormsAsC) {
     EXPECT_EQ(AsC(0x4F001420), "sem_set_v(c, 0, sem_movi(true, 0, 1, 1, sem_v(c, 0)));\n");   // orr v0.4s, #1
 }
 
+// The integer cores take the CPU state for FPSR.QC; like the FP cores, they are statements in order.
+TEST(A64LoweringTest, WritesSimdIntegerFormsAsC) {
+    EXPECT_EQ(AsC(0x4EA28420),
+              "const SemVec t0 = sem_simd_int3(c, false, 16, true, false, 4, sem_v(c, 1), sem_v(c, 2), sem_vzero());\n"
+              "sem_set_v(c, 0, t0);\n");  // add v0.4s, v1.4s, v2.4s
+    EXPECT_EQ(AsC(0x4EA29420),
+              "const SemVec t0 = sem_simd_int3(c, false, 18, true, false, 4, sem_v(c, 1), sem_v(c, 2), sem_v(c, 0));\n"
+              "sem_set_v(c, 0, t0);\n");  // mla v0.4s, v1.4s, v2.4s
+    EXPECT_EQ(AsC(0x7F7F1420),
+              "const SemVec t0 = sem_simd_shift_imm(c, true, 2, false, true, 8, 1, sem_v(c, 1), sem_v(c, 0));\n"
+              "sem_set_v(c, 0, t0);\n");  // usra d0, d1, #1
+    EXPECT_EQ(AsC(0x4E614820),
+              "const SemVec t0 = sem_simd_narrow(c, 1, true, false, 2, sem_v(c, 1), sem_v(c, 0));\n"
+              "sem_set_v(c, 0, t0);\n");  // sqxtn2 v0.8h, v1.4s: the low half kept
+    EXPECT_EQ(
+        AsC(0x0F722020),
+        "const SemVec t0 = sem_simd_long(c, false, 8, false, false, 2, sem_v(c, 1), sem_broadcast(sem_v(c, 2), 3, "
+        "2), sem_v(c, 0));\nsem_set_v(c, 0, t0);\n");  // smlal v0.4s, v1.4h, v2.h[3]
+}
+
 TEST(A64LoweringTest, RejectsReservedFieldsAndLeavesOtherGroups) {
     biwa::a64::CallWriter writer;
     EXPECT_EQ(biwa::a64::Lower(writer, Op::ADD_imm, 0x91800000, 0), Lowered::kUndefined);  // shift 2
-    EXPECT_EQ(biwa::a64::Lower(writer, Op::ADD_vector, 0x4EA28420, 0), Lowered::kOther);   // add v0.4s, v1.4s, v2.4s
+    EXPECT_EQ(biwa::a64::Lower(writer, Op::FADD_2, 0x4E22D420, 0), Lowered::kOther);       // fadd v0.4s, v1.4s, v2.4s
     writer.Commit();
     EXPECT_EQ(writer.text, "");
 }
@@ -355,7 +375,7 @@ TEST(A64LoweringTest, EveryFormReadsBeforeItWrites) {
         }
         lowered_forms += lowered ? 1 : 0;
     }
-    EXPECT_EQ(lowered_forms, 253u);
+    EXPECT_EQ(lowered_forms, 454u);
 }
 
 }  // namespace
