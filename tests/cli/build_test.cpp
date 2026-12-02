@@ -90,8 +90,8 @@ TEST_F(BuildTest, WritesTheCAndTheNinjaFile) {
               "  main     at 0x1000000000: 1 functions in 1 files (1 rewritten)\n"
               "2 functions, 0 of 0 import slots bound, 1 hook files\n"
               "wrote " +
-                  PathText(work_ / "build" / "build.ninja") + "; compile with: ninja -C " + PathText(work_ / "build") +
-                  "\n");
+                  PathText(work_ / "build" / "build.ninja") + "; build lifted.a with: ninja -C " +
+                  PathText(work_ / "build") + "\n");
     EXPECT_FALSE(fs::exists(work_ / "gen" / "main" / "00ff0000.c"));
     EXPECT_FALSE(fs::exists(work_ / "gen" / "sdk" / "00000000.c"));
 
@@ -124,6 +124,10 @@ TEST_F(BuildTest, WritesTheCAndTheNinjaFile) {
                        "build obj/functions.o: lifted ../gen/functions.c\n"))
         << ninja;
     EXPECT_TRUE(ninja.contains("build obj/hooks/hooks.o: hook_c ")) << ninja;
+    EXPECT_TRUE(
+        ninja.contains("build lifted.a: archive obj/main/00000000.o obj/functions.o obj/hooks/hooks.o\n"
+                       "default lifted.a\n"))
+        << ninja;
 
     // Again: nothing to rewrite.
     const fs::file_time_type before = fs::last_write_time(work_ / "gen" / "main" / "00000000.c");
@@ -142,13 +146,18 @@ TEST_F(BuildTest, CompilesWithNinja) {
     if (Shell("ninja --version > /dev/null 2>&1") != 0 || Shell("clang --version > /dev/null 2>&1") != 0) {
         GTEST_SKIP() << "no ninja or clang";
     }
-    const auto r = Build();
+    // The hooks check that --cflags reaches them.
+    std::string hooks = Read(port_ / "hooks" / "hooks.c");
+    Write(port_ / "hooks" / "hooks.c", "#if PORT_FLAG != 1\n#error no PORT_FLAG\n#endif\n" + hooks);
+    const auto r = RunBiwa(
+        {"build", "--ar", BIWA_TEST_AR, "--cflags", "-DPORT_FLAG=1", PathText(port_.path()), PathText(work_.path())});
     ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;
     const std::string command = "ninja -C '" + PathText(work_ / "build") + "' > /dev/null 2>&1";
     EXPECT_EQ(Shell(command), 0) << "ninja failed in " << PathText(work_ / "build");
     EXPECT_TRUE(fs::exists(work_ / "build" / "obj" / "main" / "00000000.o"));
     EXPECT_TRUE(fs::exists(work_ / "build" / "obj" / "functions.o"));
     EXPECT_TRUE(fs::exists(work_ / "build" / "obj" / "hooks" / "hooks.o"));
+    EXPECT_TRUE(fs::exists(work_ / "build" / "lifted.a"));
 #endif
 }
 

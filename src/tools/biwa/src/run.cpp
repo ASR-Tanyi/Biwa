@@ -28,7 +28,7 @@ int RunVersion(Args args, std::ostream& out, std::ostream& err);
 int RunHelp(Args args, std::ostream& out, std::ostream& err);
 
 constexpr std::array kCommands = {
-    Command{"build", "[--cc <clang>] [--include <dir>] <port> <work>",
+    Command{"build", "[--cc <clang>] [--ar <llvm-ar>] [--cflags <flags>] [--include <dir>] <port> <work>",
             "lift a work folder's modules with a port's profile into C and write the Ninja file that compiles it",
             RunBuild},
     Command{"extract", "-k <prod.keys> -o <work> [--no-verify] [-j N] <nsp>...",

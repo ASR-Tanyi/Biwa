@@ -88,12 +88,12 @@ Generated C uses none of these modules directly: it includes only plain C header
 
 ## How a game is built
 
-`biwa build [--cc <clang>] <port> <work folder>` drives everything after extraction:
+`biwa build [--cc <clang>] [--ar <llvm-ar>] [--cflags <flags>] <port> <work folder>` drives everything after extraction:
 
 1. It reads the port's profile and checks it against the work folder before lifting anything: the title ID, each pinned module's build ID, and every place in the profile against its module ([10](10-game-bring-up.md)).
 2. It applies the profile's patches, analyses every ExeFS module with the profile's extra entries, ignored ranges and jump tables, lays the modules out in the code region and binds their imports as `rtld` will ([04](04-cpu-recompiler.md)).
 3. It writes C for each module into `<work>/gen/<module>/`, one file per 64 KiB of guest code (named by its offset, `00120000.c`; about 16,000 instructions, a few MB of C), so the files compile in parallel and a re-lift that changes ten functions changes only their files. Each file declares only what its functions call. A file is rewritten only when its text changes, so Ninja recompiles nothing else; files of slices that no longer hold functions are removed. The function table across all modules is `<work>/gen/functions.c`.
-4. It writes `<work>/build/build.ninja`: the lifted C with `-std=gnu17 -O2 -march=x86-64-v3 -fno-strict-aliasing -fexceptions` (a guest resume unwinds host frames through it, [04](04-cpu-recompiler.md)) and `-Werror` for C that is wrong rather than odd (implicit declarations, incompatible pointers, int-pointer conversions), but no blanket `-w`; the port's hooks (`<port>/hooks/*.c`, `*.cpp`) with `-Wall -Wextra`. `ninja -C <work>/build` compiles them with the pinned Clang.
+4. It writes `<work>/build/build.ninja`: the lifted C with `-std=gnu17 -O2 -march=x86-64-v3 -fno-strict-aliasing -fexceptions` (a guest resume unwinds host frames through it, [04](04-cpu-recompiler.md)) and `-Werror` for C that is wrong rather than odd (implicit declarations, incompatible pointers, int-pointer conversions), but no blanket `-w`; the port's hooks (`<port>/hooks/*.c`, `*.cpp`) with `-Wall -Wextra`. `ninja -C <work>/build` compiles them with the pinned Clang (`--cc`; `--cflags` adds flags to both) and archives the objects into `lifted.a` (`--ar`), the part of the game executable that comes from the port and the game.
 5. Everything links into one executable, `<work>/build/<title id>.exe`: the runtime library, the port's hooks and every lifted module, with one table of guest addresses and host functions across modules. Calls between modules are direct C calls ([04](04-cpu-recompiler.md)). The link, and running Ninja from `biwa build`, come with the runtime library.
 
 Until the runtime and its headers ship beside the `biwa` command, `biwa build` points the compiler at this repository's `src/a64/include` (or `--include <dir>`).

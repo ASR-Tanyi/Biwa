@@ -91,6 +91,7 @@ biwa_warnings(a64_sweep)
 
 biwa_add_test(cli_test SOURCES cli/build_test.cpp cli/extract_test.cpp cli/lift_test.cpp cli/run_test.cpp DEPS cli)
 target_link_libraries(cli_test PRIVATE LZ4::lz4)  # the builders compress test data
+target_compile_definitions(cli_test PRIVATE BIWA_TEST_AR="${CMAKE_AR}")  # for biwa build's archive
 
 biwa_add_test(lift_test
     SOURCES lift/emit_program.cpp lift/emit_test.cpp lift/entries_test.cpp lift/functions_test.cpp
