@@ -235,6 +235,15 @@ TEST(ModuleTest, ReadsTheFdesTheHeaderLists) {
     EXPECT_EQ(module->fdes, expected);
 }
 
+// An FDE for no code is left out.
+TEST(ModuleTest, LeavesOutEmptyFdes) {
+    ModuleBuilder builder;
+    builder.Put<std::uint32_t>(builder.plain_fde() + 12, 0);
+    const auto module = builder.Load();
+    ASSERT_TRUE(module.has_value()) << module.error();
+    EXPECT_EQ(module->fdes, (std::vector<biwa::lift::Fde>{{0x200, 0x40, 0x1F00}}));
+}
+
 TEST(ModuleTest, RejectsUnwindDataItCannotRead) {
     const auto load = [](auto edit) {
         ModuleBuilder builder;
@@ -258,6 +267,10 @@ TEST(ModuleTest, RejectsUnwindDataItCannotRead) {
     EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint8_t>(b.lsda_cie() + 9, 'e'); }),
               Errc::kUnsupported);  // augmentation "ePLR"
     EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint8_t>(kFrames + 8, 2); }), Errc::kCorrupt);  // CIE version
+    EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint32_t>(b.plain_fde() + 12, 0x101); }),
+              Errc::kCorrupt);  // the first FDE runs into the second
+    EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint8_t>(kFrames + 15, 0x7F); }),
+              Errc::kCorrupt);  // the CIE's augmentation data runs past its end
     EXPECT_EQ(load([](ModuleBuilder& b) { b.nso().mod0->eh_frame_hdr_end = kFrameHeader; }), std::nullopt);
 }
 
@@ -303,6 +316,13 @@ TEST(ModuleTest, RejectsWhatItCannotRead) {
     EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint32_t>(kRela + 12, 3); }), Errc::kCorrupt);      // symbol
     EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint64_t>(kRela, 0x3800); }), Errc::kCorrupt);      // place
     EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint64_t>(kRelr, 0x2FFC); }), Errc::kCorrupt);
+    EXPECT_EQ(load([](ModuleBuilder& b) { b.Put<std::uint64_t>(kRelr, 0b1011); }),
+              Errc::kCorrupt);  // RELR starting with a bitmap: no address to continue from
+    EXPECT_EQ(load([](ModuleBuilder& b) {
+                  b.nso().mod0->bss_start = 0x3800;
+                  b.nso().mod0->bss_end = 0x3000;
+              }),
+              Errc::kCorrupt);
     EXPECT_EQ(load([](ModuleBuilder& b) { b.Set(18, 16); }), Errc::kUnsupported);               // REL
     EXPECT_EQ(load([](ModuleBuilder& b) { b.Set(20, 17); }), Errc::kUnsupported);               // PLT as REL
     EXPECT_EQ(load([](ModuleBuilder& b) { b.nso().mod0->dynamic = 0x2FF8; }), Errc::kCorrupt);  // no DT_NULL

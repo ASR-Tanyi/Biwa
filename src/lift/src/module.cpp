@@ -218,6 +218,7 @@ Status ReadRela(const Image& image, Range table, std::uint64_t memory_end, std::
 // Appends the RELR entries in `table` as R_AARCH64_RELATIVE, each addend read from its place.
 Status ReadRelr(const Image& image, Range table, std::vector<Relocation>& out) {
     std::uint64_t where = 0;
+    bool have_where = false;  // a bitmap continues from an address entry
     const auto add = [&](std::uint64_t place) -> Status {
         if (!image.Fits(place, 8)) {
             return Failf(Errc::kCorrupt, "a RELR relocation at {:#x} is outside the image", place);
@@ -230,7 +231,11 @@ Status ReadRelr(const Image& image, Range table, std::vector<Relocation>& out) {
         if ((entry & 1) == 0) {  // an address
             BIWA_RETURN_IF_ERROR(add(entry));
             where = entry + 8;
+            have_where = true;
             continue;
+        }
+        if (!have_where) {
+            return Failf(Errc::kCorrupt, "the RELR table at {:#x} starts with a bitmap", table.begin);
         }
         for (std::uint64_t bit = 1; bit < 64; ++bit) {  // a bitmap of the next 63 places
             if (((entry >> bit) & 1) != 0) {
@@ -390,7 +395,14 @@ class Cursor {
         }
     }
 
-    void Seek(std::uint64_t at) { at_ = at; }
+    // Moves forward to `at`, within the end; anything else fails (a corrupt length can wrap).
+    void Seek(std::uint64_t at) {
+        if (at < at_ || at > end_) {
+            failed_ = true;
+        } else {
+            at_ = at;
+        }
+    }
 
    private:
     const Image& image_;
@@ -447,6 +459,9 @@ Result<Cie> ReadCie(const Image& image, std::uint64_t at) {
     if (augmentation.starts_with('z')) {
         cie.augmented = true;
         const std::uint64_t length = cursor.Uleb();
+        if (length > body->end - std::min(cursor.at(), body->end)) {
+            return Failf(Errc::kCorrupt, "the CIE at {:#x} is malformed", at);
+        }
         const std::uint64_t data_end = cursor.at() + length;
         for (const char c : augmentation.substr(1)) {
             if (c == 'R') {
@@ -496,6 +511,9 @@ Result<Fde> ReadFde(const Image& image, std::uint64_t at, std::map<std::uint64_t
     fde.size = cursor.Pointer(cie->second.fde_encoding & 0x0F, 0);
     if (cie->second.augmented) {
         const std::uint64_t length = cursor.Uleb();
+        if (length > body->end - std::min(cursor.at(), body->end)) {
+            return Failf(Errc::kCorrupt, "the FDE at {:#x} is malformed", at);
+        }
         if (length != 0 && cie->second.lsda_encoding != kPointerOmit) {
             fde.lsda = cursor.Pointer(cie->second.lsda_encoding, 0);
         }
@@ -545,11 +563,16 @@ Result<std::vector<Fde>> ReadFdes(const Image& image, Range header, Range text) 
             return std::unexpected(std::move(fde).error());
         }
         if (fde->begin != begin || !text.Contains(begin) || fde->size > text.end - begin ||
+            (!fdes.empty() && begin < fdes.back().begin + fdes.back().size) ||
             (!fdes.empty() && begin <= fdes.back().begin)) {
-            return Failf(Errc::kCorrupt, "the FDE at {:#x} ({:#x}, {:#x} bytes) does not match .eh_frame_hdr", at,
-                         fde->begin, fde->size);
+            return Failf(
+                Errc::kCorrupt,
+                "the FDE at {:#x} ({:#x}, {:#x} bytes) does not match .eh_frame_hdr or overlaps the one before", at,
+                fde->begin, fde->size);
         }
-        fdes.push_back(*fde);
+        if (fde->size != 0) {  // an FDE for no code says nothing about functions
+            fdes.push_back(*fde);
+        }
     }
     return fdes;
 }
@@ -566,6 +589,9 @@ Result<Module> LoadModule(nx::Nso nso) {
         return Fail(Errc::kCorrupt, "the module has no MOD0 header");
     }
     const nx::Mod0 mod0 = *nso.mod0;
+    if (mod0.bss_start > mod0.bss_end) {
+        return Failf(Errc::kCorrupt, "MOD0's .bss ends ({:#x}) before it starts ({:#x})", mod0.bss_end, mod0.bss_start);
+    }
     Module module;
     module.build_id = nso.build_id;
     module.text = SegmentRange(nso, nx::NsoSegmentKind::kText);
