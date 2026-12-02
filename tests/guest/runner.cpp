@@ -6,8 +6,10 @@
 // rtld would, and runs it from its entry twice: through the runtime's dispatch with the lifted
 // code, and on the interpreter alone. Both runs must end alike; the exit code is the program's.
 //
-//   guest_<name> [--interpreted N] [--coverage <dir>]
+//   guest_<name> [--interpreted N] [--most-guards G] [--coverage <dir>]
 //     N: how many times the lifted run may start the interpreter (0 by default)
+//     G: how many guarded calls may be in progress at once (no limit by default): a resume that
+//        left them behind would show here
 //     <dir>: where the lifted run's coverage goes (coverage/<module>.tsv, biwa/rt/coverage.h)
 
 #include <sys/mman.h>
@@ -176,15 +178,18 @@ std::string Differences(const Outcome& lifted, const Outcome& interpreted) {
 
 int Main(std::span<char*> args) {
     std::uint64_t expected_interpreted = 0;
+    std::optional<std::uint64_t> most_guards;
     std::optional<std::string> coverage;
     for (std::size_t i = 1; i < args.size(); i += 2) {
         const std::string_view option = args[i];
         if (i + 1 < args.size() && option == "--interpreted") {
             expected_interpreted = std::stoull(args[i + 1]);
+        } else if (i + 1 < args.size() && option == "--most-guards") {
+            most_guards = std::stoull(args[i + 1]);
         } else if (i + 1 < args.size() && option == "--coverage") {
             coverage = args[i + 1];
         } else {
-            std::fputs("usage: guest_<name> [--interpreted N] [--coverage <dir>]\n", stderr);
+            std::fputs("usage: guest_<name> [--interpreted N] [--most-guards G] [--coverage <dir>]\n", stderr);
             return 2;
         }
     }
@@ -224,6 +229,12 @@ int Main(std::span<char*> args) {
                      static_cast<unsigned long long>(lifted.stats.interpreted),
                      static_cast<unsigned long long>(expected_interpreted));
         return 101;
+    }
+    if (most_guards && lifted.stats.deepest_guards > *most_guards) {
+        std::fprintf(stderr, "the lifted run had %llu guarded calls in progress at once, more than %llu\n",
+                     static_cast<unsigned long long>(lifted.stats.deepest_guards),
+                     static_cast<unsigned long long>(*most_guards));
+        return 103;
     }
     if (lifted.stop) {
         std::fprintf(stderr, "the program stopped at %#llx: %s (%u)\n",

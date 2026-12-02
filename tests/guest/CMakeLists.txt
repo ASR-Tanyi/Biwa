@@ -18,7 +18,10 @@ target_link_libraries(guest_pack PRIVATE biwa::core LZ4::lz4)
 biwa_warnings(guest_pack)
 
 set(guest_flags --target=aarch64-none-elf -mcpu=cortex-a57 -O2 -ffreestanding -fPIE -fno-stack-protector
-    -funwind-tables -std=c17 -Wall -Wextra -Werror)
+    -funwind-tables -Wall -Wextra -Werror)
+set(guest_c_flags ${guest_flags} -std=c17)
+# C++ with exceptions; the program brings its own runtime for them (unwind.c, cxa.c).
+set(guest_cxx_flags ${guest_flags} -std=c++20 -fexceptions -fno-rtti -nostdinc++)
 set(guest_link_flags -pie --no-dynamic-linker --hash-style=sysv --eh-frame-hdr --build-id=sha1
     -z max-page-size=0x1000 -z norelro --export-dynamic -e __module_start -T ${CMAKE_CURRENT_SOURCE_DIR}/link.ld)
 if(BIWA_GUEST_OFFSET)
@@ -47,12 +50,12 @@ function(biwa_lifted_runner runner port work)
     biwa_warnings(${runner})
 endfunction()
 
-# biwa_guest_program(<name> SOURCES <files...> [INTERPRETED <n>])
+# biwa_guest_program(<name> SOURCES <files...> [INTERPRETED <n>] [ARGS <runner arguments...>])
 # guest.<name> runs the program lifted and on the interpreter; the lifted run must start the
 # interpreter n times (0 by default). With n > 0, guest.<name>.relifted runs it again after a build
 # that read the coverage of the first run: the interpreter must not start at all.
 function(biwa_guest_program name)
-    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "INTERPRETED" "SOURCES")
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "INTERPRETED" "SOURCES;ARGS")
     if(NOT ARG_INTERPRETED)
         set(ARG_INTERPRETED 0)
     endif()
@@ -60,9 +63,14 @@ function(biwa_guest_program name)
     set(objects "")
     foreach(source crt0.S support.c ${ARG_SOURCES})
         set(object ${dir}/obj/${source}.o)
+        if(source MATCHES "\\.cpp$")
+            set(compile ${CMAKE_CXX_COMPILER} ${guest_cxx_flags})
+        else()
+            set(compile ${CMAKE_C_COMPILER} ${guest_c_flags})
+        endif()
         add_custom_command(OUTPUT ${object}
-            COMMAND ${CMAKE_C_COMPILER} ${guest_flags} -c ${CMAKE_CURRENT_SOURCE_DIR}/${source} -o ${object}
-            DEPENDS ${source}
+            COMMAND ${compile} -c ${CMAKE_CURRENT_SOURCE_DIR}/${source} -o ${object}
+            DEPENDS ${source} unwind.h
             COMMENT "Building guest object ${name}/${source}"
             VERBATIM)
         list(APPEND objects ${object})
@@ -78,7 +86,7 @@ function(biwa_guest_program name)
         COMMENT "Packing guest program ${name}"
         VERBATIM)
     biwa_lifted_runner(guest_${name} ${dir}/port ${dir}/work ${dir}/work/exefs/main ${dir}/port/port.json)
-    add_test(NAME guest.${name} COMMAND guest_${name} --interpreted ${ARG_INTERPRETED})
+    add_test(NAME guest.${name} COMMAND guest_${name} --interpreted ${ARG_INTERPRETED} ${ARG_ARGS})
 
     if(ARG_INTERPRETED GREATER 0)
         # A run's coverage, then a work folder with it, lifted again.
@@ -99,4 +107,5 @@ endfunction()
 
 biwa_guest_program(calls SOURCES calls.c)
 biwa_guest_program(hidden SOURCES hidden.c INTERPRETED 1)
-biwa_guest_program(longjmp SOURCES longjmp.c setjmp.S)
+biwa_guest_program(longjmp SOURCES longjmp.c setjmp.S ARGS --most-guards 1)
+biwa_guest_program(exceptions SOURCES exceptions.cpp cxa.c unwind.c unwind_install.S ARGS --most-guards 2)
