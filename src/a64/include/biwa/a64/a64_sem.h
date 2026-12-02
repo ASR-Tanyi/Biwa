@@ -911,8 +911,14 @@ static inline uint64_t sem_fp_operand(BiwaCpu* cpu, bool dbl, uint64_t x) {
     return x;
 }
 
-/* A non-NaN operand as a host double (exact for single precision too). */
-static inline double sem_fp_value(bool dbl, uint64_t x) { return dbl ? sem_f64(x) : (double)sem_f32((uint32_t)x); }
+/* A non-NaN value as a signed integer in the same order, both zeros 0. The exact cores compare
+   and build values from bits, never with host arithmetic: outside FENV_ACCESS the compiler may
+   speculate a host operation (a conversion for the other precision, say), and the flags it raises
+   would reach FPSR. */
+static inline int64_t sem_fp_order(bool dbl, uint64_t x) {
+    const int64_t magnitude = (int64_t)(x & (sem_fp_sign_bit(dbl) - 1));
+    return (x & sem_fp_sign_bit(dbl)) != 0 ? -magnitude : magnitude;
+}
 
 /* FMOV (immediate): VFPExpandImm of imm8. */
 static inline uint64_t sem_fp_expand_imm(bool dbl, uint32_t imm8) {
@@ -940,8 +946,8 @@ static inline uint32_t sem_fcmp(BiwaCpu* cpu, bool dbl, uint64_t a, uint64_t b, 
         }
         return SEM_FLAG_C | SEM_FLAG_V;
     }
-    const double x = sem_fp_value(dbl, a);
-    const double y = sem_fp_value(dbl, b);
+    const int64_t x = sem_fp_order(dbl, a);
+    const int64_t y = sem_fp_order(dbl, b);
     if (x == y) {
         return SEM_FLAG_Z | SEM_FLAG_C;
     }
@@ -1179,8 +1185,8 @@ static inline uint64_t sem_fp_max(BiwaCpu* cpu, bool dbl, uint64_t a, uint64_t b
     if (sem_fp_is_zero(dbl, a) && sem_fp_is_zero(dbl, b)) {
         return max ? (a & b) : (a | b);
     }
-    const double x = sem_fp_value(dbl, a);
-    const double y = sem_fp_value(dbl, b);
+    const int64_t x = sem_fp_order(dbl, a);
+    const int64_t y = sem_fp_order(dbl, b);
     if (max) {
         return x > y ? a : b;
     }
@@ -1230,6 +1236,15 @@ static inline bool sem_round_up(unsigned rounding, bool negative, bool odd, unsi
         default:
             return false;
     }
+}
+
+/* m * 2^e with m nonzero and below 2^53 (2^24 for single precision), when that is a normal value
+   of the precision: built from bits (see sem_fp_order). */
+static inline uint64_t sem_fp_pack(bool dbl, uint64_t sign, uint64_t m, int e) {
+    const unsigned fraction_bits = dbl ? 52 : 23;
+    const int top = 63 - __builtin_clzll(m);
+    const uint64_t fraction = (m << (fraction_bits - (unsigned)top)) & (((uint64_t)1 << fraction_bits) - 1);
+    return sign | ((uint64_t)(top + e + (dbl ? 1023 : 127)) << fraction_bits) | fraction;
 }
 
 /* A finite nonzero value as m * 2^e, m an integer below 2^53 (2^24 for single precision). */
@@ -1327,7 +1342,7 @@ static inline uint64_t sem_int_to_fp(bool dbl, uint64_t value, unsigned bits, bo
 
 /* FRINTN, FRINTP, FRINTM, FRINTZ, FRINTA (`rounding`), FRINTI and FRINTX (FPCR's rounding;
    `exact` for FRINTX raises IXC when the value changes): the nearest integral value. A result of
-   zero keeps the operand's sign. Exact arithmetic: no host flags. */
+   zero keeps the operand's sign. Exact: no host arithmetic. */
 static inline uint64_t sem_fp_round_int(BiwaCpu* cpu, bool dbl, uint64_t x, unsigned rounding, bool exact) {
     x = sem_fp_operand(cpu, dbl, x);
     if (sem_fp_is_nan(dbl, x)) {
@@ -1354,8 +1369,21 @@ static inline uint64_t sem_fp_round_int(BiwaCpu* cpu, bool dbl, uint64_t x, unsi
     if (n == 0) {
         return sign;
     }
-    /* n < 2^53: exact as a double, and as a single when it came from one. */
-    return (dbl ? sem_f64_bits((double)n) : sem_f32_bits((float)n)) | sign;
+    return sem_fp_pack(dbl, sign, n, 0);
+}
+
+/* A single-precision number (not a NaN) as a double: exact, from bits. */
+static inline uint64_t sem_fp_widen(uint64_t x) {
+    const uint64_t sign = (x & 0x80000000u) << 32;
+    const unsigned exponent = (unsigned)(x >> 23) & 0xFF;
+    const uint64_t frac = x & 0x7FFFFFu;
+    if (exponent == 0xFF) {
+        return sign | sem_fp_infinity(true);
+    }
+    if (exponent == 0) {
+        return frac == 0 ? sign : sem_fp_pack(true, sign, frac, -149);
+    }
+    return sign | ((uint64_t)(exponent + 896) << 52) | (frac << 29);
 }
 
 /* FCVT between single and double precision. Widening is exact; narrowing rounds like arithmetic.
@@ -1375,7 +1403,7 @@ static inline uint64_t sem_fp_convert(BiwaCpu* cpu, bool from_dbl, uint64_t x) {
         return sign | sem_fp_infinity(to_dbl) | sem_fp_quiet_bit(to_dbl) | payload;
     }
     if (to_dbl) {
-        return sem_f64_bits((double)sem_f32((uint32_t)x));
+        return sem_fp_widen(x);
     }
     return sem_fp_arith(cpu, false, SEM_FP_NARROW, x, 0, 0);
 }
@@ -1477,16 +1505,9 @@ static inline uint64_t sem_fp_from_half(BiwaCpu* cpu, bool dbl, uint64_t h) {
     if (exponent == 0 && frac == 0) {
         return sign;
     }
-    /* m * 2^e with m < 2^11: build the double directly (always normal). */
+    /* m * 2^e with m < 2^11: normal in single and double precision. */
     const uint64_t m = exponent == 0 ? frac : frac | 0x400u;
-    const int e = (exponent == 0 ? 1 : (int)exponent) - 25;
-    const int top = 63 - __builtin_clzll(m);
-    const uint64_t mantissa = (m << (52 - top)) & 0xFFFFFFFFFFFFFu;
-    const uint64_t as_double = ((uint64_t)(top + e + 1023) << 52) | mantissa;
-    if (dbl) {
-        return sign | as_double;
-    }
-    return (negative ? sem_fp_sign_bit(false) : 0) | sem_f32_bits((float)sem_f64(as_double));
+    return sem_fp_pack(dbl, sign, m, (exponent == 0 ? 1 : (int)exponent) - 25);
 }
 
 /* ---- Advanced SIMD: registers and lanes ---- */
@@ -2610,12 +2631,10 @@ static inline uint64_t sem_fp_compare_mask(BiwaCpu* cpu, bool dbl, unsigned cmp,
         }
         return 0;
     }
-    double x = sem_fp_value(dbl, a);
-    double y = sem_fp_value(dbl, b);
-    if (cmp == SEM_FAC_GE || cmp == SEM_FAC_GT) {
-        x = __builtin_fabs(x);
-        y = __builtin_fabs(y);
-    }
+    const bool absolute = cmp == SEM_FAC_GE || cmp == SEM_FAC_GT;
+    const uint64_t keep = absolute ? ~sem_fp_sign_bit(dbl) : ~(uint64_t)0;
+    const int64_t x = sem_fp_order(dbl, a & keep);
+    const int64_t y = sem_fp_order(dbl, b & keep);
     bool holds = false;
     switch (cmp) {
         case SEM_FCM_EQ:
@@ -2646,7 +2665,7 @@ static inline uint64_t sem_fp_convert_odd(BiwaCpu* cpu, uint64_t x) {
     sem_host_set_rounding(fpcr);
     /* Inexact: the low bit set, also on a result truncated to zero (but not on one flushed by FZ). */
     const bool flushed_to_zero = (fpcr & SEM_FPCR_FZ) != 0 && sem_fp_is_zero(false, r);
-    if (!flushed_to_zero && sem_f64_bits((double)sem_f32((uint32_t)r)) != flushed) {
+    if (!flushed_to_zero && sem_fp_widen(r) != flushed) {
         r |= 1;
     }
     return r;

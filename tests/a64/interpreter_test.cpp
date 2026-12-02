@@ -462,6 +462,29 @@ TEST(A64InterpreterTest, RunsFloatingPointConversions) {
     EXPECT_EQ(cpu.fpsr, SEM_FPSR_IXC);
 }
 
+// The exact operations build and compare values from bits: a host operation the compiler might
+// speculate (a conversion for the other precision) would raise flags that reach FPSR.
+TEST(A64InterpreterTest, ExactFloatingPointRaisesNoFlags) {
+    BiwaCpu cpu = Cpu();
+    // frintp d0, d1: 2^40 + 0.5 rounds up to 2^40 + 1, exactly (frintx would raise IXC).
+    EXPECT_EQ(RunFp(cpu, 0x1E64C020, 0, 0x4270000000000800, 0), 0x4270000000001000u);
+    EXPECT_EQ(cpu.fpsr, 0u);
+    EXPECT_EQ(RunFp(cpu, 0x1E674020, 0, 0x4270000000000800, 0), 0x4270000000000000u);  // frintx d0, d1
+    EXPECT_EQ(cpu.fpsr, SEM_FPSR_IXC);
+    EXPECT_EQ(RunFp(cpu, 0x1E264020, 0, 0x40200000, 0), 0x40400000u);  // frinta s0, s1: 2.5 gives 3
+    EXPECT_EQ(cpu.fpsr, 0u);
+    // fcmp d1, d2 and fmax d0, d1, d2 on doubles whose low halves read as signalling NaNs.
+    RunFp(cpu, 0x1E622020, 0, 0x3FF000007F800001, 0x3FF000007F800001);
+    EXPECT_EQ(cpu.nzcv, SEM_FLAG_Z | SEM_FLAG_C);
+    EXPECT_EQ(cpu.fpsr, 0u);
+    EXPECT_EQ(RunFp(cpu, 0x1E624820, 0, 0x3FF000007F800001, 0x3FF000007F800002), 0x3FF000007F800002u);
+    EXPECT_EQ(cpu.fpsr, 0u);
+    // Denormals widened: fcvt d0, s1 (2^-149) and fcvt s0, h1 (2^-24).
+    EXPECT_EQ(RunFp(cpu, 0x1E22C020, 0, 0x00000001, 0), 0x36A0000000000000u);
+    EXPECT_EQ(RunFp(cpu, 0x1EE24020, 0, 0x0001, 0), 0x33800000u);
+    EXPECT_EQ(cpu.fpsr, 0u);
+}
+
 TEST(A64InterpreterTest, RunsSimdMovesAndPermutes) {
     BiwaCpu cpu = Cpu();
     for (std::uint8_t i = 0; i < 16; ++i) {
