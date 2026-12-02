@@ -36,8 +36,14 @@ using biwa::a64::Op;
 using biwa::a64::StepResult;
 
 constexpr int kStatesPerCase = 6;
-// Every store lands within this distance of the middle of the memory (bases are set near it).
-constexpr std::uint64_t kWindow = 0x10000;
+// Bases sit within kBaseRange of the middle of the memory and index registers below kIndexLimit,
+// so every store lands within kWindow of the middle: the farthest is a Q register at the largest
+// scaled offset, 4095 * 16 past a base (a scaled index reaches 0x3FF << 4 at most).
+constexpr std::uint64_t kBaseRange = 0x4000;
+constexpr std::uint64_t kIndexLimit = 0x400;
+constexpr std::uint64_t kWindow = 0x18000;
+static_assert(kBaseRange + std::uint64_t{4095} * 16 + 16 <= kWindow && (kIndexLimit << 4) + kBaseRange <= kWindow);
+static_assert(BIWA_CASE_MEMORY_SIZE / 2 >= kWindow);
 
 // The memory the cases expect, at its fixed address, filled with random bytes.
 class GuestMemory {
@@ -70,6 +76,7 @@ class GuestMemory {
     [[nodiscard]] std::span<std::uint8_t> Window() const {
         return {data_ + BIWA_CASE_MEMORY_SIZE / 2 - kWindow, 2 * kWindow};
     }
+    [[nodiscard]] std::span<std::uint8_t> All() const { return {data_, BIWA_CASE_MEMORY_SIZE}; }
 
    private:
     std::uint8_t* data_ = nullptr;
@@ -104,7 +111,7 @@ bool IndexesWithRm(Op op) {
 std::optional<BiwaCpu> StateFor(Op op, std::uint32_t word, std::uint64_t pc, std::mt19937_64& rng) {
     biwa::test::CpuState state = biwa::test::RandomState(rng);
     state.pc = pc;
-    const std::uint64_t base = GuestMemory::Middle() - 0x4000 + rng() % 0x8000;
+    const std::uint64_t base = GuestMemory::Middle() - kBaseRange + rng() % (2 * kBaseRange);
     const std::uint64_t address = rng() % 2 == 0 ? base & ~std::uint64_t{15} : base;
     state.sp = address & ~std::uint64_t{15};
     const char address_letter = op == Op::DC_ZVA ? 't' : 'n';
@@ -121,7 +128,7 @@ std::optional<BiwaCpu> StateFor(Op op, std::uint32_t word, std::uint64_t pc, std
             return std::nullopt;
         }
         if (m != 31) {
-            state.x[m] = rng() % 0x2000;  // small either way: zero- or sign-extended, W or X
+            state.x[m] = rng() % kIndexLimit;  // small either way: zero- or sign-extended, W or X
         }
     }
     BiwaCpu cpu = biwa::test::ToBiwa(state);
@@ -172,6 +179,7 @@ TEST(A64DifferentialTest, LiftedCodeMatchesTheInterpreter) {
     ASSERT_GT(biwa_lowered_case_count, 1000u);
     std::mt19937_64 rng(std::hash<std::string>{}("LiftedCodeMatchesTheInterpreter"));
     const std::span<std::uint8_t> window = memory.Window();
+    const std::vector<std::uint8_t> initial(memory.All().begin(), memory.All().end());
     std::vector<std::uint8_t> before(window.size());
     std::vector<std::uint8_t> interpreted_memory(window.size());
     std::size_t runs = 0;
@@ -205,6 +213,12 @@ TEST(A64DifferentialTest, LiftedCodeMatchesTheInterpreter) {
         }
     }
     EXPECT_GT(runs, std::size_t{biwa_lowered_case_count} * 4);
+    // No store left the window, where it would have escaped both the restore and the comparison.
+    const std::size_t low = BIWA_CASE_MEMORY_SIZE / 2 - kWindow;
+    const std::size_t high = BIWA_CASE_MEMORY_SIZE / 2 + kWindow;
+    EXPECT_TRUE(std::equal(initial.begin(), initial.begin() + static_cast<std::ptrdiff_t>(low), memory.All().begin()));
+    EXPECT_TRUE(std::equal(initial.begin() + static_cast<std::ptrdiff_t>(high), initial.end(),
+                           memory.All().begin() + static_cast<std::ptrdiff_t>(high)));
 }
 
 }  // namespace
