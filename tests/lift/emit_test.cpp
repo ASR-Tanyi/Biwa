@@ -7,10 +7,15 @@
 
 #include <algorithm>
 #include <cstring>
+#include <format>
+#include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "biwa/lift/link.h"
+#include "biwa/lift/port.h"
 #include "lift/emit_program.h"
 
 namespace {
@@ -179,6 +184,70 @@ TEST(EmitTest, WritesTheTableApart) {
               "    {0x3000ull, f_a},\n"
               "};\n"
               "const unsigned biwa_functions_count = 3;\n");
+}
+
+// A symbol taken over by name, through Link: in the importing module the PLT stub's guard compares
+// the slot with the export rtld will write there and calls the takeover; in the exporting module
+// the body is gone, and BLs and the table reach the takeover.
+TEST(EmitTest, TakesOverASymbolForImportsCallsAndDispatch) {
+    using biwa::lift::Symbol;
+    biwa::lift::Module main = biwa::test::Program();  // its first PLT stub's slot imports `square`
+    main.symbols = {Symbol{}, Symbol{.name = "square",
+                                     .value = 0,
+                                     .size = 0,
+                                     .type = biwa::lift::kSymbolFunction,
+                                     .binding = biwa::lift::kBindingGlobal,
+                                     .defined = false}};
+    main.relocations = {
+        {.offset = biwa::test::kResolvedSlot, .type = biwa::lift::kRelocJumpSlot, .symbol = 1, .addend = 0}};
+    biwa::lift::Module sdk = biwa::test::Program();  // exports `square`
+    sdk.symbols = {Symbol{}, Symbol{.name = "square",
+                                    .value = biwa::test::kSquare,
+                                    .size = 8,
+                                    .type = biwa::lift::kSymbolFunction,
+                                    .binding = biwa::lift::kBindingGlobal,
+                                    .defined = true}};
+    biwa::lift::Port port;
+    port.takeovers = {{.symbol = "square", .at = std::nullopt, .with = "port_square"}};
+    const biwa::Result<biwa::lift::Linked> linked = biwa::lift::Link({{"main", &main}, {"sdk", &sdk}}, port);
+    ASSERT_TRUE(linked) << linked.error();
+    const std::uint64_t main_base = linked->modules[0].base;
+    const std::uint64_t sdk_base = linked->modules[1].base;
+    const std::uint64_t square = sdk_base + biwa::test::kSquare;
+    ASSERT_EQ(linked->slots.size(), 1U);
+    EXPECT_EQ(linked->slots.at(main_base + biwa::test::kResolvedSlot), square);  // what rtld writes
+
+    const auto emit = [&](const biwa::lift::Module& module, std::uint64_t base) {
+        biwa::lift::EmitOptions options;
+        options.base = base;
+        options.fast_fp = false;
+        options.takeovers = linked->takeovers;
+        options.imports = linked->slots;
+        const biwa::lift::Analysis analysis = biwa::lift::Analyze(module, biwa::test::ProgramSeeds());
+        return std::pair{biwa::lift::EmitFunctions(module, analysis, options),
+                         biwa::lift::TableEntries(analysis, options)};
+    };
+    const auto find = [](const std::vector<biwa::lift::EmittedFunction>& functions, std::uint64_t address) {
+        const auto found = std::ranges::find(functions, address, &biwa::lift::EmittedFunction::address);
+        return found == functions.end() ? std::string() : found->code;
+    };
+
+    const auto [main_functions, main_table] = emit(main, main_base);
+    EXPECT_NE(
+        find(main_functions, main_base + 0xA00)
+            .find(std::format("if (target == {:#x}ull) __attribute__((musttail)) return port_square(c, ret);", square)),
+        std::string::npos);
+    // main's own square is no export: still lifted, still called.
+    EXPECT_NE(find(main_functions, main_base + biwa::test::kSquare), "");
+    EXPECT_NE(find(main_functions, main_base)
+                  .find(std::format("f_{:016x}(c, {:#x}ull);", main_base + biwa::test::kSquare, main_base + 8)),
+              std::string::npos);
+
+    const auto [sdk_functions, sdk_table] = emit(sdk, sdk_base);
+    EXPECT_EQ(find(sdk_functions, square), "");
+    EXPECT_NE(find(sdk_functions, sdk_base).find(std::format("port_square(c, {:#x}ull);", sdk_base + 8)),
+              std::string::npos);
+    EXPECT_EQ(sdk_table.at(square), "port_square");
 }
 
 }  // namespace
