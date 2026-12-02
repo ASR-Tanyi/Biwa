@@ -97,7 +97,7 @@ Then recursive descent builds each function's control-flow graph:
 
 ## Generated C
 
-One C function per guest function: `void f_0000000008123450(BiwaCpu *restrict c, uint64_t ret)`, with each block a label. `c` is `restrict`: guest memory never holds the CPU state, so guest stores do not force registers to be reloaded. `ret` is the guest address the function must return to: the address after the `BL` that called it, passed on unchanged through tail calls. `rt_jump` has the same signature (the target goes in `c->pc`), as `musttail` requires.
+One C function per guest function: `void f_0000000008123450(BiwaCpu *restrict c, uint64_t ret)`, named by its guest address (the module's base plus the analysis's offset, as every address in the C is), with a label at each block something branches to and each instruction in braces of its own, so its temporaries end with it. `c` is `restrict`: guest memory never holds the CPU state, so guest stores do not force registers to be reloaded. `ret` is the guest address the function must return to: the address after the `BL` that called it, passed on unchanged through tail calls. `rt_jump` and a port's takeovers have the same signature (the target goes in `c->pc`), as `musttail` requires. `biwa/a64/lifted.h` declares the runtime's side (`rt_jump`, `rt_call`, `rt_svc`, `rt_trap`, `rt_counter`) and the function table (guest address, host function) the emitter (`biwa/lift/emit.h`) writes for dispatch; the emitter also gives the prototypes of every function apart, for a header the other files of a build include.
 
 | Guest | Generated C |
 |---|---|
@@ -106,21 +106,26 @@ One C function per guest function: `void f_0000000008123450(BiwaCpu *restrict c,
 | Load / store | `sem_load(addr, size, opc)`, `sem_store(addr, size, v)`: identity-mapped, volatile, `may_alias` and unaligned-safe, compiled to one `mov` |
 | `BL` known target | `c->x[30] = next; f_target(c, next);` then the next block. `X30` is always written: callees save it, and the unwinder and backtraces read it |
 | `BLR` | `c->x[30] = next; rt_call(c, target, next);` through dispatch |
-| `B` to another function | `[[clang::musttail]] return f_target(c, ret);` |
-| `BR` (not a jump table) | `c->pc = target; [[clang::musttail]] return rt_jump(c, ret);` |
-| `RET Xn` | `if (Xn == ret) return;` otherwise `c->pc = Xn; [[clang::musttail]] return rt_jump(c, ret);`: `longjmp` and the unwinder return through a restored `X30` |
+| `B`, `B.cond`, `CBZ`, ... in the function | `goto L_<address>;` |
+| `B` to another function | `__attribute__((musttail)) return f_target(c, ret);` |
+| `BR` through a jump table | `switch (target)` with a `goto` per target found and `default:` dispatch |
+| PLT stub's `BR` | A tail call to what the build resolved the GOT slot's symbol to; dispatch through the slot otherwise |
+| `BR` (other) | `c->pc = target; __attribute__((musttail)) return rt_jump(c, ret);` |
+| `RET Xn` | `const uint64_t r = Xn; if (r == ret) return;` otherwise `c->pc = r;` and dispatch: `longjmp` and the unwinder return through a restored `X30` |
+| Code past the end of its block (after a call that does not return, at its FDE's end) | `c->pc = end;` and dispatch, as the CPU would run on; never into the next label |
 | Port override | The port's host function instead of a lifted body, for direct calls, PLT stubs and dispatch alike |
 | Port hook | A call to the port's hook function, with `c`, before the instruction at that address |
-| `SVC #n` | `rt_svc(c, n);`, which also clears the exclusive monitor, as returning from the kernel does on the console |
+| `SVC #n` | The exclusive monitor cleared (as returning from the kernel does on the console), `c->pc` past it, `rt_svc(c, n);` |
 | `LDXR` / `STXR` and pairs | Monitor in `c->excl`; the store is a compare-and-swap against the loaded value (`cmpxchg16b` for 128-bit pairs); unaligned addresses raise an alignment fault, as on the A57 |
 | `LDAR` / `STLR` | Acquire load; sequentially consistent store, since `STLR` may not pass a later `LDAR` (a C release store could) |
 | `DMB` / `DSB` / `ISB` | `atomic_thread_fence` of the matching strength |
 | `DC ZVA` | Zero the 64-byte block (`DCZID_EL0` reports 64 bytes) |
 | `DC` / `IC` maintenance, `YIELD`, `WFE`, `SEV` | No-ops or `_mm_pause` |
-| `BRK`, undefined | `rt_trap(c, pc)`: a stop with a report |
+| `BRK`, undefined, an alignment fault | `c->pc = pc; rt_trap(c, kind); return;`: a stop with a report (the `return` in case it returns) |
+| `MSR FPCR` | An out-of-line call taking `c` (`biwa_write_fpcr` / `_fast`): no FP operation moves across it |
 | `MRS CNTPCT_EL0` | Host counter scaled to 19.2 MHz |
 
-Generated code is C17 compiled with `-fno-strict-aliasing`, so guest memory accesses and the CPU state never break type-based alias rules, and with `-fexceptions`, so a guest resume can unwind through it (below).
+Generated code is GNU C17 (`return f(c, ret);` of a `void` call, which `musttail` needs, is a GNU extension) compiled with `-fno-strict-aliasing`, so guest memory accesses and the CPU state never break type-based alias rules, and with `-fexceptions`, so a guest resume can unwind through it (below).
 
 ## Floating point and SIMD
 

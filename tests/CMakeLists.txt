@@ -56,6 +56,25 @@ if(NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     biwa_add_test(a64_differential_test
         SOURCES a64/differential_test.cpp a64/cpu_state.cpp ${lowered_cases}
         DEPS a64)
+
+    # The emitter end to end: lift_emit_gen writes a test program's functions as C, built with the
+    # flags of lifted code and run against the interpreter at the program's fixed address.
+    add_executable(lift_emit_gen lift/emit_gen.cpp lift/emit_program.cpp)
+    target_include_directories(lift_emit_gen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(lift_emit_gen PRIVATE biwa::lift)
+    biwa_warnings(lift_emit_gen)
+    set(emitted ${CMAKE_CURRENT_BINARY_DIR}/emitted_strict.c ${CMAKE_CURRENT_BINARY_DIR}/emitted_fast.c)
+    add_custom_command(OUTPUT ${emitted}
+        COMMAND lift_emit_gen ${CMAKE_CURRENT_BINARY_DIR}
+        DEPENDS lift_emit_gen
+        COMMENT "Writing the emitter's test program as C"
+        VERBATIM)
+    set_source_files_properties(${emitted} PROPERTIES
+        COMPILE_OPTIONS "-O2;-march=x86-64-v3;-fno-strict-aliasing;-fexceptions;-w"
+        SKIP_LINTING ON)  # generated; lift_test checks the emitter's C
+    biwa_add_test(lift_emit_test
+        SOURCES lift/emit_e2e_test.cpp lift/emit_program.cpp ${emitted}
+        DEPS lift)
 endif()
 
 # The full 2^32 comparison with Capstone; run by hand (it takes minutes).
@@ -67,7 +86,10 @@ biwa_warnings(a64_sweep)
 biwa_add_test(cli_test SOURCES cli/extract_test.cpp cli/lift_test.cpp cli/run_test.cpp DEPS cli)
 target_link_libraries(cli_test PRIVATE LZ4::lz4)  # the builders compress test data
 
-biwa_add_test(lift_test SOURCES lift/entries_test.cpp lift/functions_test.cpp lift/module_test.cpp DEPS lift)
+biwa_add_test(lift_test
+    SOURCES lift/emit_program.cpp lift/emit_test.cpp lift/entries_test.cpp lift/functions_test.cpp
+            lift/module_test.cpp
+    DEPS lift)
 
 biwa_add_test(nx_test
     SOURCES nx/bucket_tree_test.cpp nx/compressed_test.cpp nx/content_test.cpp nx/crypto_test.cpp

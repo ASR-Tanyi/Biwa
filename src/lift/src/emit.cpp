@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+#include "biwa/lift/emit.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <format>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "biwa/a64/decoder.h"
+#include "biwa/a64/lowering.h"
+
+namespace biwa::lift {
+namespace {
+
+using a64::CallWriter;
+
+constexpr std::string_view kDispatch = "__attribute__((musttail)) return rt_jump(c, ret);";
+
+std::string Hex(std::uint64_t value) { return CallWriter::Hex(value); }
+std::string Label(std::uint64_t address) { return std::format("L_{:016x}", address); }
+
+// Writes the functions, one at a time, and what their branches become.
+class Emitter final : public a64::Terminators {
+   public:
+    Emitter(const Module& module, const Analysis& analysis, const EmitOptions& options)
+        : module_(module), options_(options) {
+        for (const Function& function : analysis.functions) {
+            lifted_.insert(options.base + function.entry);
+        }
+    }
+
+    // The function's name: a takeover's, a lifted function's, or nothing for code that is neither.
+    [[nodiscard]] std::optional<std::string> Callee(std::uint64_t target) const {
+        if (const auto takeover = options_.takeovers.find(target); takeover != options_.takeovers.end()) {
+            return takeover->second;
+        }
+        if (lifted_.contains(target)) {
+            return FunctionName(target, options_);
+        }
+        return std::nullopt;
+    }
+
+    std::string Write(const Function& function) {
+        const std::uint64_t base = options_.base;
+        std::set<std::uint64_t> begins;
+        for (const Block& block : function.blocks) {
+            begins.insert(base + block.begin);
+        }
+        // Labels for the blocks something branches to.
+        labels_.clear();
+        const auto label = [&](std::uint64_t address) {
+            if (begins.contains(address)) {
+                labels_.insert(address);
+            }
+        };
+        for (std::size_t i = 0; i < function.blocks.size(); ++i) {
+            const Block& block = function.blocks[i];
+            if (block.exit == BlockExit::kBranch || block.exit == BlockExit::kConditional) {
+                label(base + block.target);
+            }
+            if ((block.exit == BlockExit::kFallthrough || block.exit == BlockExit::kConditional) &&
+                !Follows(function, i)) {
+                label(base + block.end);
+            }
+        }
+        for (const JumpTable& table : function.jump_tables) {
+            for (const std::uint64_t target : table.targets) {
+                label(base + target);
+            }
+        }
+
+        CallWriter writer;
+        writer.terminators = this;
+        writer.fast_fp = options_.fast_fp;
+        writer.text = std::format("void {}(BiwaCpu* restrict c, uint64_t ret) {{\n",
+                                  FunctionName(base + function.entry, options_));
+        for (std::size_t i = 0; i < function.blocks.size(); ++i) {
+            const Block& block = function.blocks[i];
+            block_ = &block;
+            table_ = nullptr;
+            for (const JumpTable& table : function.jump_tables) {
+                if (table.branch + 4 == block.end) {
+                    table_ = &table;
+                }
+            }
+            if (labels_.contains(base + block.begin)) {
+                writer.text += Label(base + block.begin) + ":;\n";
+            }
+            for (std::uint64_t at = block.begin; at < block.end; at += 4) {
+                Instruction(writer, at, at + 4 == block.end);
+            }
+            const std::uint64_t next = base + block.end;
+            switch (block.exit) {
+                case BlockExit::kFallthrough:
+                case BlockExit::kConditional:
+                    if (!Follows(function, i)) {
+                        writer.text += labels_.contains(next) ? std::format("goto {};\n", Label(next))
+                                                              : std::format("c->pc = {}; {}\n", Hex(next), kDispatch);
+                    }
+                    break;
+                case BlockExit::kOutOfRange:  // on to the code after it, as the CPU would go
+                    writer.text += std::format("c->pc = {}; {}\n", Hex(next), kDispatch);
+                    break;
+                default:  // the last instruction branched, returned or trapped
+                    break;
+            }
+        }
+        writer.text += "}\n\n";
+        return std::move(writer.text);
+    }
+
+    // B: a label in the function, or a tail call.
+    [[nodiscard]] Around Jump(std::uint64_t target) const override {
+        if (!(last_ && block_->exit == BlockExit::kTailCall) && labels_.contains(target)) {
+            return {std::format("goto {};", Label(target)), ""};
+        }
+        return {TailCall(target), ""};
+    }
+    [[nodiscard]] Around JumpIf(std::uint64_t target) const override {
+        if (labels_.contains(target)) {
+            return {"if (", std::format(") goto {};", Label(target))};
+        }
+        return {"if (", std::format(") {{ {} }}", TailCall(target))};
+    }
+    // BR: a switch over its jump table's targets, a tail call to an import, or dispatch.
+    [[nodiscard]] Around JumpIndirect() const override {
+        if (last_ && block_->exit == BlockExit::kImport) {
+            const auto import = options_.imports.find(options_.base + block_->target);
+            if (import != options_.imports.end()) {
+                return {"{ (void)(", std::format("); {} }}", TailCall(import->second))};
+            }
+        }
+        if (last_ && block_->exit == BlockExit::kJumpTable && table_ != nullptr) {
+            std::string cases;
+            for (const std::uint64_t target : table_->targets) {
+                if (labels_.contains(options_.base + target)) {
+                    cases +=
+                        std::format("case {}: goto {}; ", Hex(options_.base + target), Label(options_.base + target));
+                }
+            }
+            return {"{ const uint64_t target = ",
+                    std::format("; switch (target) {{ {}default: c->pc = target; {} }} }}", cases, kDispatch)};
+        }
+        return {"c->pc = ", std::format("; {}", kDispatch)};
+    }
+    [[nodiscard]] Around CallDirect(std::uint64_t target, std::uint64_t next) const override {
+        if (const std::optional<std::string> callee = Callee(target)) {
+            return {std::format("{}(c, {});", *callee, Hex(next)), ""};
+        }
+        return {std::format("rt_call(c, {}, {});", Hex(target), Hex(next)), ""};
+    }
+    [[nodiscard]] Around CallIndirect(std::uint64_t next) const override {
+        return {"rt_call(c, ", std::format(", {});", Hex(next))};
+    }
+    // RET: back to the caller when the target is the address it called from; anywhere else
+    // (longjmp, the unwinder, a changed X30) through dispatch.
+    [[nodiscard]] Around Return() const override {
+        return {"{ const uint64_t r = ", std::format("; if (r == ret) return; c->pc = r; {} }}", kDispatch)};
+    }
+    [[nodiscard]] Around SupervisorCall(unsigned imm) const override {
+        return {std::format("c->pc = {}; rt_svc(c, {});", Hex(pc_ + 4), imm), ""};
+    }
+    [[nodiscard]] std::string Trap(a64::Trap trap) const override {
+        return Stop(trap == a64::Trap::kBreakpoint ? "BIWA_TRAP_BREAKPOINT" : "BIWA_TRAP_ALIGNMENT");
+    }
+
+   private:
+    const Module& module_;
+    const EmitOptions& options_;
+    std::set<std::uint64_t> lifted_;  // the lifted functions' addresses
+    // The function, block and instruction being written.
+    std::set<std::uint64_t> labels_;
+    const Block* block_ = nullptr;
+    const JumpTable* table_ = nullptr;
+    std::uint64_t pc_ = 0;
+    bool last_ = false;
+
+    // Whether the block after block i in the function is where block i runs on to.
+    static bool Follows(const Function& function, std::size_t i) {
+        return i + 1 < function.blocks.size() && function.blocks[i + 1].begin == function.blocks[i].end;
+    }
+
+    void Instruction(CallWriter& writer, std::uint64_t at, bool last) {
+        pc_ = options_.base + at;
+        last_ = last;
+        std::uint32_t word = 0;
+        std::memcpy(&word, module_.image.data() + at, 4);
+        writer.text += std::format("/* {:#x}: {:08x} */\n", pc_, word);
+        if (const auto hook = options_.hooks.find(pc_); hook != options_.hooks.end()) {
+            writer.text += std::format("c->pc = {}; {}(c);\n", Hex(pc_), hook->second);
+        }
+        const std::optional<a64::Op> op = a64::Decode(word);
+        if (!op) {
+            writer.text += Stop("BIWA_TRAP_UNDEFINED") + "\n";
+            return;
+        }
+        writer.text += "{\n";
+        if (a64::Lower(writer, *op, word, pc_) != a64::Lowered::kDone) {
+            writer.text += Stop("BIWA_TRAP_UNDEFINED") + "\n";
+        }
+        writer.text += "}\n";
+    }
+
+    // A guest exception at this instruction: the runtime stops; the function returns if it does not.
+    [[nodiscard]] std::string Stop(std::string_view kind) const {
+        return std::format("{{ c->pc = {}; rt_trap(c, {}); return; }}", Hex(pc_), kind);
+    }
+
+    [[nodiscard]] std::string TailCall(std::uint64_t target) const {
+        if (const std::optional<std::string> callee = Callee(target)) {
+            return std::format("__attribute__((musttail)) return {}(c, ret);", *callee);
+        }
+        return std::format("c->pc = {}; {}", Hex(target), kDispatch);
+    }
+};
+
+}  // namespace
+
+std::string FunctionName(std::uint64_t address, const EmitOptions& options) {
+    return std::format("{}{:016x}", options.prefix, address);
+}
+
+Emitted Emit(const Module& module, const Analysis& analysis, const EmitOptions& options) {
+    Emitted emitted;
+    // address -> host function, for the table: lifted functions and takeovers
+    std::map<std::uint64_t, std::string> table;
+    for (const Function& function : analysis.functions) {
+        const std::uint64_t address = options.base + function.entry;
+        if (!options.takeovers.contains(address)) {
+            table.emplace(address, FunctionName(address, options));
+        }
+    }
+    for (const auto& [address, name] : options.takeovers) {
+        table.emplace(address, name);
+    }
+    std::set<std::string> declared;
+    for (const auto& [address, name] : table) {
+        if (declared.insert(name).second) {
+            emitted.declarations += std::format("void {}(BiwaCpu* restrict c, uint64_t ret);\n", name);
+        }
+    }
+    for (const auto& [address, name] : options.hooks) {
+        if (declared.insert(name).second) {
+            emitted.declarations += std::format("void {}(BiwaCpu* restrict c);\n", name);
+        }
+    }
+
+    emitted.code = std::format(
+        "/* Generated by biwa: {} functions of the module at {:#x}{}. */\n\n"
+        "#include \"biwa/a64/{}\"\n"
+        "#include \"biwa/a64/lifted.h\"\n\n"
+        "#define BIWA_READ_FPSR() sem_get_fpsr(c)\n"
+        "#define BIWA_WRITE_FPSR(v) sem_set_fpsr(c, (v))\n"
+        "#define BIWA_WRITE_FPCR(v) {}(c, (v))\n"
+        "#define BIWA_READ_CNTPCT() rt_counter()\n\n",
+        analysis.functions.size(), options.base, options.fast_fp ? "" : ", strict_fp",
+        options.fast_fp ? "a64_fast.h" : "a64_sem.h", options.fast_fp ? "biwa_write_fpcr_fast" : "biwa_write_fpcr");
+    emitted.code += emitted.declarations + "\n";
+    Emitter emitter(module, analysis, options);
+    for (const Function& function : analysis.functions) {
+        if (!options.takeovers.contains(options.base + function.entry)) {
+            emitted.code += emitter.Write(function);
+        }
+    }
+    emitted.code += std::format("const BiwaLiftedFunction {}[] = {{\n", options.table);
+    for (const auto& [address, name] : table) {
+        emitted.code += std::format("    {{{}, {}}},\n", Hex(address), name);
+    }
+    if (table.empty()) {
+        emitted.code += "    {0, 0},\n";
+    }
+    emitted.code += std::format("}};\nconst unsigned {}_count = {};\n", options.table, table.size());
+    return emitted;
+}
+
+}  // namespace biwa::lift
