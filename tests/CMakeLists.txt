@@ -82,7 +82,6 @@ if(NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         SOURCES rt/lifted_test.cpp lift/emit_program.cpp ${emitted}
         DEPS lift rt)
 
-    add_subdirectory(guest)  # the homebrew test programs
 endif()
 
 # The full 2^32 comparison with Capstone; run by hand (it takes minutes).
@@ -109,3 +108,9 @@ biwa_add_test(nx_test
             nx/storage_test.cpp nx/ticket_test.cpp
     DEPS nx)
 target_link_libraries(nx_test PRIVATE LZ4::lz4)  # the builders compress test data
+
+# The homebrew test programs: on x86-64 Linux, and on Windows (natively, or cross-built and run
+# under Wine).
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND CMAKE_SYSTEM_NAME MATCHES "Linux|Windows")
+    add_subdirectory(guest)
+endif()

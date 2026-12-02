@@ -12,7 +12,11 @@
 //        left them behind would show here
 //     <dir>: where the lifted run's coverage goes (coverage/<module>.tsv, biwa/rt/coverage.h)
 
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <sys/mman.h>
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -59,6 +63,25 @@ biwa::lift::Module LoadProgram() {
     return std::move(*module);
 }
 
+// Memory for the guest at `at` (null: anywhere), or null.
+void* MapMemory(void* at) {
+#ifdef _WIN32
+    return VirtualAlloc(at, kWindowSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+    void* p = mmap(at, kWindowSize, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | (at != nullptr ? MAP_FIXED_NOREPLACE : 0), -1, 0);
+    return p == MAP_FAILED ? nullptr : p;
+#endif
+}
+
+void UnmapMemory(void* p) {
+#ifdef _WIN32
+    VirtualFree(p, 0, MEM_RELEASE);
+#else
+    munmap(p, kWindowSize);
+#endif
+}
+
 // The guest window's first 16 MiB: at the code region's start, or anywhere in builds that reach
 // guest memory at an offset.
 class Window {
@@ -66,13 +89,14 @@ class Window {
     Window() {
 #ifdef BIWA_GUEST_OFFSET
         void* const at = nullptr;
-        const int fixed = 0;
 #else
         void* const at = reinterpret_cast<void*>(kBase);  // NOLINT(performance-no-int-to-ptr): its address
-        const int fixed = MAP_FIXED_NOREPLACE;
 #endif
-        void* p = mmap(at, kWindowSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | fixed, -1, 0);
-        if (p == MAP_FAILED || (at != nullptr && p != at)) {
+        void* p = MapMemory(at);
+        if (p == nullptr || (at != nullptr && p != at)) {
+            if (p != nullptr) {
+                UnmapMemory(p);
+            }
             throw std::runtime_error("cannot map guest memory");
         }
         data_ = static_cast<std::uint8_t*>(p);
@@ -80,7 +104,7 @@ class Window {
         biwa_guest_offset = reinterpret_cast<std::uintptr_t>(p) - kBase;
 #endif
     }
-    ~Window() { munmap(data_, kWindowSize); }
+    ~Window() { UnmapMemory(data_); }
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
     Window(Window&&) = delete;

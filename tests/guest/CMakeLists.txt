@@ -6,7 +6,8 @@
 # and the test port (ports/test), lifted by `biwa build`, compiled by Ninja into lifted.a, and run
 # by guest_<name>, which links that archive and compares the lifted run with the interpreter's.
 
-find_program(BIWA_LLD NAMES ld.lld ld.lld-18 HINTS /usr/lib/llvm-18/bin)
+get_filename_component(biwa_compiler_dir ${CMAKE_C_COMPILER} DIRECTORY)
+find_program(BIWA_LLD NAMES ld.lld ld.lld-18 HINTS ${biwa_compiler_dir} /usr/lib/llvm-18/bin)
 if(NOT BIWA_LLD OR NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
     message(STATUS "Homebrew test programs: off (they need Clang and LLD)")
     return()
