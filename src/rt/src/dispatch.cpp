@@ -8,6 +8,9 @@
 #include <atomic>
 #include <cfenv>
 #include <cstddef>
+#include <exception>
+#include <span>
+#include <vector>
 
 #include "biwa/a64/a64_fast.h"
 #include "biwa/a64/interpreter.h"
@@ -29,10 +32,25 @@ struct CacheEntry {
     BiwaLifted* function = nullptr;
 };
 
+// A guarded call in progress: the guest SP at the call and the function that made it.
+struct Guard {
+    std::uint64_t sp = 0;
+    std::uint64_t owner = 0;
+};
+
 struct ThreadState {
     std::array<CacheEntry, kCacheSize> cache{};
     std::uint64_t generation = 0;
     Stats stats;
+    std::vector<Guard> guards;  // innermost last
+};
+
+// Thrown to the guarded call at `depth` in the thread's guards: resume at `pc`.
+struct GuestResume : std::exception {
+    GuestResume(std::size_t resume_depth, std::uint64_t resume_pc) : depth(resume_depth), pc(resume_pc) {}
+    [[nodiscard]] const char* what() const noexcept override { return "a non-local resume in guest code"; }
+    std::size_t depth;
+    std::uint64_t pc;
 };
 
 thread_local ThreadState t_state;
@@ -45,6 +63,24 @@ BiwaLifted* Search(std::uint64_t address) {
 BiwaHook* HookAt(std::uint64_t address) {
     const auto found = std::ranges::lower_bound(g_code.hooks, address, {}, &BiwaHookEntry::address);
     return found != g_code.hooks.end() && found->address == address ? found->hook : nullptr;
+}
+
+// A branch to `c.pc`: when that is a resume site, the unwinder or longjmp has restored a frame of
+// the function it belongs to. The innermost guarded call of that function and SP takes it (the
+// host frames since unwind); with none, the code stops.
+void CheckResume(const BiwaCpu& c) {
+    const std::span<const BiwaResumeSite> sites = g_code.resume_sites;
+    const auto site = std::ranges::lower_bound(sites, c.pc, {}, &BiwaResumeSite::address);
+    if (site == sites.end() || site->address != c.pc) {
+        return;
+    }
+    const std::vector<Guard>& guards = t_state.guards;
+    for (std::size_t i = guards.size(); i-- > 0;) {
+        if (guards[i].owner == site->function && guards[i].sp == c.sp) {
+            throw GuestResume(i, c.pc);
+        }
+    }
+    throw GuestStop(GuestStop::Kind::kResume, 0, c.pc);
 }
 
 // Lifted code's FP environment (the exact model, or the fast path's) and the interpreter's (exact):
@@ -78,6 +114,7 @@ void Interpret(BiwaCpu& c, std::uint64_t ret) {
     bool branched = false;
     while (c.pc != ret) {
         if (branched) {
+            CheckResume(c);
             if (BiwaLifted* function = Lookup(c.pc)) {
                 const std::uint64_t back = c.x[30];
                 SwitchToLifted(c);
@@ -187,6 +224,7 @@ void ResetThreadStats() { t_state.stats = {}; }
 extern "C" {
 
 void rt_jump(BiwaCpu* BIWA_RESTRICT c, uint64_t ret) {
+    biwa::rt::CheckResume(*c);
     if (BiwaLifted* function = biwa::rt::Lookup(c->pc)) {
         [[clang::musttail]] return function(c, ret);
     }
@@ -196,6 +234,35 @@ void rt_jump(BiwaCpu* BIWA_RESTRICT c, uint64_t ret) {
 void rt_call(BiwaCpu* BIWA_RESTRICT c, uint64_t target, uint64_t ret) {
     c->pc = target;
     rt_jump(c, ret);
+}
+
+uint64_t rt_guarded_call(BiwaCpu* BIWA_RESTRICT c, BiwaLifted* function, uint64_t target, uint64_t ret,
+                         uint64_t owner) {
+    biwa::rt::ThreadState& state = biwa::rt::t_state;
+    const std::size_t depth = state.guards.size();
+    state.guards.push_back({.sp = c->sp, .owner = owner});
+    state.stats.deepest_guards = std::max<std::uint64_t>(state.stats.deepest_guards, depth + 1);
+    try {
+        if (function != nullptr) {
+            function(c, ret);
+        } else {
+            c->pc = target;
+            rt_jump(c, ret);
+        }
+    } catch (const biwa::rt::GuestResume& resume) {
+        state.guards.resize(depth);
+        if (resume.depth != depth) {
+            throw;  // for a guarded call further out
+        }
+        ++state.stats.resumes;
+        biwa::rt::SwitchToLifted(*c);  // it may come from the interpreter
+        return resume.pc;
+    } catch (...) {
+        state.guards.resize(depth);
+        throw;
+    }
+    state.guards.resize(depth);
+    return 0;
 }
 
 void rt_svc(BiwaCpu* BIWA_RESTRICT c, uint32_t imm) {

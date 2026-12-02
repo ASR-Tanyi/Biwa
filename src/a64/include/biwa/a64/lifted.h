@@ -38,6 +38,13 @@ typedef struct BiwaHookEntry {
     BiwaHook* hook;
 } BiwaHookEntry;
 
+/* A resume site (a landing pad, or where setjmp returns a second time) and the entry of the lifted
+   function it belongs to, sorted by address. */
+typedef struct BiwaResumeSite {
+    uint64_t address;
+    uint64_t function;
+} BiwaResumeSite;
+
 /* A module of the game: where it was lifted for, and its build ID. */
 typedef struct BiwaModule {
     const char* name;
@@ -53,6 +60,8 @@ extern const BiwaLiftedFunction biwa_functions[];
 extern const unsigned biwa_functions_count;
 extern const BiwaHookEntry biwa_hooks[];
 extern const unsigned biwa_hooks_count;
+extern const BiwaResumeSite biwa_resume_sites[];
+extern const unsigned biwa_resume_sites_count;
 extern const int biwa_strict_fp; /* the port's strict_fp: lifted code uses the exact FP model */
 
 /* Why lifted code stops: rt_trap's `kind`. */
@@ -69,6 +78,12 @@ enum {
 void rt_jump(BiwaCpu* BIWA_RESTRICT c, uint64_t ret);
 /* BLR: the guest code at `target`, returning to `ret` (X30 already holds it). */
 void rt_call(BiwaCpu* BIWA_RESTRICT c, uint64_t target, uint64_t ret);
+/* A call from a function with resume sites (`owner`, its entry): `function` (a lifted function or
+   takeover; null to dispatch to `target`) returning to `ret`, with the guest SP recorded. Returns 0
+   when the call returns, or the address of one of owner's resume sites when an unwinder or
+   longjmp branches there with that SP: the host frames in between are gone, and the caller goes to
+   that site's label (docs/design/04-cpu-recompiler.md, "Leaving functions other than by RET"). */
+uint64_t rt_guarded_call(BiwaCpu* BIWA_RESTRICT c, BiwaLifted* function, uint64_t target, uint64_t ret, uint64_t owner);
 /* SVC #imm, with c->pc past it. */
 void rt_svc(BiwaCpu* BIWA_RESTRICT c, uint32_t imm);
 /* A guest exception at c->pc (the instruction), of `kind`. The lifted function returns right after,

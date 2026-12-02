@@ -18,9 +18,10 @@ namespace biwa::rt {
 
 // The game executable's code (biwa/a64/lifted.h, "The game executable's tables").
 struct Code {
-    std::span<const BiwaLiftedFunction> functions;  // sorted by address
-    std::span<const BiwaHookEntry> hooks;           // sorted by address; the interpreter runs them too
-    bool strict_fp = false;                         // lifted code's FP model: exact, or the fast path
+    std::span<const BiwaLiftedFunction> functions{};  // sorted by address
+    std::span<const BiwaHookEntry> hooks{};           // sorted by address; the interpreter runs them too
+    bool strict_fp = false;                           // lifted code's FP model: exact, or the fast path
+    std::span<const BiwaResumeSite> resume_sites{};   // sorted by address
 };
 
 // Makes `code` what dispatch runs; every thread's cache starts again. Called before guest code
@@ -39,14 +40,23 @@ void Run(BiwaCpu& c, std::uint64_t ret);
 // with -fexceptions) and the interpreter, to whoever started the code.
 struct GuestStop : std::exception {
     enum class Kind : std::uint8_t {
-        kTrap,           // rt_trap: `detail` is BIWA_TRAP_*
-        kSupervisorCall  // an SVC with no handler: `detail` is its immediate
+        kTrap,            // rt_trap: `detail` is BIWA_TRAP_*
+        kSupervisorCall,  // an SVC with no handler: `detail` is its immediate
+        kResume,          // a branch to a resume site with no guarded call of its SP on this thread
     };
     GuestStop() = default;
     GuestStop(Kind stop_kind, std::uint32_t stop_detail, std::uint64_t stop_pc)
         : kind(stop_kind), detail(stop_detail), pc(stop_pc) {}
     [[nodiscard]] const char* what() const noexcept override {
-        return kind == Kind::kTrap ? "guest code stopped at a trap" : "guest code made an SVC nothing handles";
+        switch (kind) {
+            case Kind::kTrap:
+                return "guest code stopped at a trap";
+            case Kind::kSupervisorCall:
+                return "guest code made an SVC nothing handles";
+            case Kind::kResume:
+                return "guest code resumed where no call of its stack pointer can take it";
+        }
+        return "guest code stopped";
     }
 
     Kind kind = Kind::kTrap;
@@ -60,10 +70,12 @@ void SetSupervisorCall(SupervisorCall handler);
 
 // The calling thread's dispatch counters, for tests and reports.
 struct Stats {
-    std::uint64_t lookups = 0;      // Lookup calls
-    std::uint64_t searches = 0;     // ... that missed the cache and searched the table
-    std::uint64_t interpreted = 0;  // times the interpreter started at an address with no function
-    std::uint64_t steps = 0;        // instructions it ran
+    std::uint64_t lookups = 0;         // Lookup calls
+    std::uint64_t searches = 0;        // ... that missed the cache and searched the table
+    std::uint64_t interpreted = 0;     // times the interpreter started at an address with no function
+    std::uint64_t steps = 0;           // instructions it ran
+    std::uint64_t resumes = 0;         // non-local resumes to a guarded call
+    std::uint64_t deepest_guards = 0;  // the most guarded calls on the thread at once
 };
 Stats ThreadStats();
 void ResetThreadStats();

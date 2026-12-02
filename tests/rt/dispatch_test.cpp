@@ -17,6 +17,7 @@
 namespace {
 
 using biwa::rt::GuestStop;
+using biwa::rt::Lookup;
 
 constexpr std::uint64_t kStop = 0x7FFF'FFF0;  // where Run's code returns to: never fetched
 
@@ -206,6 +207,91 @@ TEST_F(DispatchTest, StopsAtTrapsAndUnhandledSupervisorCalls) {
     EXPECT_EQ(cpu.x[0], 0x51U);
     EXPECT_EQ(svc.pc, memory_.base() + 0x84);  // then the BRK
     EXPECT_EQ(svc.kind, GuestStop::Kind::kTrap);
+}
+
+// A function with a resume site, as the emitter writes one (at 0x100, its site at 0x108): its call
+// is guarded, and a resume comes back out of the guarded call with the site's address. Its callee
+// is lifted (three frames deep, at 0x200) or guest code (0x80: BR to x2).
+constexpr std::uint64_t kOwner = 0x100;
+constexpr std::uint64_t kSite = 0x108;
+std::uint64_t g_callee = 0;  // the callee's address
+unsigned g_iterations = 1;
+
+void Owner(BiwaCpu* BIWA_RESTRICT c, uint64_t /*ret*/) {
+    for (unsigned i = 0; i < g_iterations; ++i) {
+        c->x[0] += 1;
+        const uint64_t resume = rt_guarded_call(c, Lookup(g_callee), g_callee, g_base + kOwner + 4, g_base + kOwner);
+        if (resume == g_base + kSite) {
+            c->x[0] += 100;
+        } else {
+            c->x[0] += 10;
+        }
+    }
+}
+
+// What an unwinder does at its end: branch to the landing pad, the frame's SP restored (here: as
+// it was, with x1 telling how to change it).
+void Deepest(BiwaCpu* BIWA_RESTRICT c, uint64_t ret) {
+    c->x[0] += 1000;
+    c->sp += c->x[1];
+    c->pc = g_base + kSite;
+    [[clang::musttail]] return rt_jump(c, ret);
+}
+void Middle(BiwaCpu* BIWA_RESTRICT c, uint64_t ret) {
+    Deepest(c, ret);
+    c->x[0] += 0x10000;  // never: Deepest does not return here
+}
+void Outer(BiwaCpu* BIWA_RESTRICT c, uint64_t ret) {
+    Middle(c, ret);
+    c->x[0] += 0x20000;
+}
+
+TEST_F(DispatchTest, ResumesAtTheGuardedCallOfTheSitesFunction) {
+    const std::array<BiwaLiftedFunction, 2> table = {
+        {{memory_.base() + kOwner, Owner}, {memory_.base() + 0x200, Outer}}};
+    const std::array<BiwaResumeSite, 1> sites = {{{memory_.base() + kSite, memory_.base() + kOwner}}};
+    biwa::rt::SetCode({.functions = table, .hooks = {}, .strict_fp = false, .resume_sites = sites});
+    BiwaCpu cpu{};
+    cpu.x[30] = kStop;
+    cpu.sp = 0x8000;
+    const auto run = [&](std::uint64_t callee) {
+        g_callee = callee;
+        cpu.x[0] = 0;
+        cpu.pc = memory_.base() + kOwner;
+        biwa::rt::ResetThreadStats();
+        biwa::rt::Run(cpu, kStop);
+        return cpu.x[0];
+    };
+    // From three lifted frames, none of them with a resume site: they are gone.
+    EXPECT_EQ(run(memory_.base() + 0x200), 1101U);
+    EXPECT_EQ(biwa::rt::ThreadStats().resumes, 1U);
+    // From interpreted code.
+    const std::array<std::uint32_t, 1> branch = {0xD61F0040};  // br x2
+    memory_.Code(0x80, branch);
+    cpu.x[2] = memory_.base() + kSite;
+    EXPECT_EQ(run(memory_.base() + 0x80), 101U);
+    EXPECT_EQ(biwa::rt::ThreadStats().interpreted, 1U);
+
+    // Many times over: the host stack does not grow, and the guards come off.
+    g_iterations = 100000;
+    EXPECT_EQ(run(memory_.base() + 0x200), 1101U * 100000);
+    EXPECT_EQ(biwa::rt::ThreadStats().resumes, 100000U);
+    EXPECT_EQ(biwa::rt::ThreadStats().deepest_guards, 1U);
+    g_iterations = 1;
+
+    // Another SP: no guarded call can take it.
+    cpu.x[1] = 0x10;
+    try {
+        run(memory_.base() + 0x200);
+        ADD_FAILURE() << "did not stop";
+    } catch (const GuestStop& stop) {
+        EXPECT_EQ(stop.kind, GuestStop::Kind::kResume);
+        EXPECT_EQ(stop.pc, memory_.base() + kSite);
+    }
+    cpu.x[1] = 0;
+    // And after that, nothing left over: the next resume works.
+    cpu.sp = 0x8000;
+    EXPECT_EQ(run(memory_.base() + 0x200), 1101U);
 }
 
 TEST(CounterTest, CountsAt19Point2MHz) {
