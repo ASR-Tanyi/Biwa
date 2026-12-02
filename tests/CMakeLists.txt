@@ -99,6 +99,8 @@ biwa_add_test(lift_test
             lift/link_test.cpp lift/module_test.cpp lift/port_test.cpp
     DEPS lift)
 
+biwa_add_test(platform_test SOURCES platform/virtual_memory_test.cpp DEPS platform)
+
 biwa_add_test(rt_test SOURCES rt/coverage_test.cpp rt/dispatch_test.cpp DEPS rt)
 
 biwa_add_test(nx_test
