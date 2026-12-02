@@ -81,6 +81,8 @@ if(NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     biwa_add_test(rt_lifted_test
         SOURCES rt/lifted_test.cpp lift/emit_program.cpp ${emitted}
         DEPS lift rt)
+
+    add_subdirectory(guest)  # the homebrew test programs
 endif()
 
 # The full 2^32 comparison with Capstone; run by hand (it takes minutes).

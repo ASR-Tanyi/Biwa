@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 #include "biwa/core/sha256.h"
@@ -23,6 +24,7 @@ struct NsoBuildOptions {
     bool compress = true;
     bool hash = true;
     std::uint8_t build_id_seed = 0x11;
+    std::optional<std::array<std::uint8_t, 0x20>> build_id;  // instead of one made from the seed
 };
 
 // An NSO with the given segments, each LZ4-compressed (if `compress`) and hashed (if `hash`).
@@ -55,7 +57,7 @@ inline std::vector<std::byte> BuildNso(const NsoBuildOptions& options) {
     PutU32(out, 0x0C, flags);
     PutU32(out, 0x3C, options.bss_size);
     for (std::size_t i = 0; i < 0x20; ++i) {
-        out[0x40 + i] = static_cast<std::byte>(options.build_id_seed + i);
+        out[0x40 + i] = static_cast<std::byte>(options.build_id ? (*options.build_id)[i] : options.build_id_seed + i);
     }
     return out;
 }

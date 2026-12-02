@@ -1,0 +1,4 @@
+{
+  "title_id": "0100000000001000",
+  "versions": [{ "version": "test", "modules": { "main": "@MAIN_BUILD_ID@" } }]
+}

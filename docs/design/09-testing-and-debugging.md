@@ -28,7 +28,7 @@ Builders in the tests create PFS0, NCA, tickets, IVFC trees, BKTR patches, compr
 
 ### Homebrew test programs
 
-Small AArch64 programs in `tests/guest/`, assembled and linked with the same LLVM (`--target=aarch64-none-elf`), then packed into Biwa's module format by a test tool. They run through the real pipeline (lift, build with the test port `ports/test`, run) on the real runtime with the `null` platform. Each one checks one behaviour and exits with a code:
+Small AArch64 programs in `tests/guest/`, compiled and linked with the same LLVM (`--target=aarch64-none-elf`, LLD, `tests/guest/link.ld`), with a start file that gives them a module's header (`crt0.S`: the branch to the entry and MOD0). `guest_pack` turns the ELF file into a work folder (the program as `exefs/main`, an NSO with the ELF's build ID) and the test port `ports/test` with that build ID. They then go through the real pipeline: `biwa build` lifts them, Ninja builds `lifted.a`, and `guest_<name>` links it with the runtime. The runner maps the program at the code region's start (at an offset in AddressSanitizer builds), applies its relative relocations as `rtld` would, and runs it from its entry twice, through dispatch with the lifted code and on the interpreter alone: registers and memory must end alike, the lifted run must start the interpreter only as often as the test says, and the exit code is `main`'s. Until the kernel exists the runner has no SVCs; the programs that need them come with it, and then run on the real runtime with the `null` platform. Each one checks one behaviour and exits with a code:
 
 - Calls, tail calls, jump tables, indirect calls into unknown code (interpreter fallback and coverage file).
 - C++ exceptions across three frames, `setjmp` / `longjmp`.

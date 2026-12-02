@@ -13,7 +13,7 @@ When unsure, a fix starts in the port and moves into the core once a second game
 
 ## Port layout
 
-Ports live in their own repositories, since each names a game. This repository has one, `ports/test`, for the homebrew test programs ([09](09-testing-and-debugging.md)).
+Ports live in their own repositories, since each names a game. This repository has one, `ports/test`, for the homebrew test programs ([09](09-testing-and-debugging.md)); its `port.json.in` gets each program's build ID when the program is packed.
 
 ```
 <port>/

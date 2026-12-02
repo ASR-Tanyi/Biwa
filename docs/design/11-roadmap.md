@@ -44,7 +44,7 @@ Every step below is one small commit with its own test, small enough to check qu
 5. Differential tests of the lowering: the C that `CallWriter` writes for each lowered form, compiled and run against the interpreter on random states.
 6. C emitter, phase 1: `restrict` state, the `ret` argument and the `RET` check, `X30` on every call, port overrides and hooks.
 7. FP and SIMD fast path with the exact helpers out of line; `strict_fp`; differential tests both ways.
-8. Port format: `port.json` read strictly and checked against the work folder; hooks. (`ports/test` comes with the test programs, step 10.)
+8. Port format: `port.json` read strictly and checked against the work folder; hooks.
 9. `biwa build <port> <work>`: imports resolved between modules, C in files by guest address, `build.ninja` for the C and the hooks. (The link into one executable with the runtime comes with P4.2.)
 10. Homebrew test program toolchain (`tests/guest/`), first program runs end to end.
 11. Dispatch with per-thread cache; interpreter fallback; coverage file.
