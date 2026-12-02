@@ -3,7 +3,9 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 #include "biwa/lift/entries.h"
@@ -54,7 +56,14 @@ struct Function {
     std::vector<Block> blocks;           // by address; code shared with other functions is in each
     std::vector<std::uint64_t> calls;    // BL targets, sorted, without repeats
     std::vector<JumpTable> jump_tables;  // by branch address
+    // Where code resumes other than by a return (docs/design/04-cpu-recompiler.md, "Leaving
+    // functions other than by RET"): the landing pads of the function's FDE, and the instruction
+    // after each BL to setjmp. Each starts a block; sorted.
+    std::vector<std::uint64_t> resume_sites;
 };
+
+// Functions that return twice: a BL to one makes the next instruction a resume site.
+inline constexpr std::array<std::string_view, 4> kReturnsTwice = {"setjmp", "_setjmp", "sigsetjmp", "__sigsetjmp"};
 
 struct Analysis {
     std::vector<Entry> entries;       // the seeds and every entry the descent found, by address
@@ -73,6 +82,9 @@ struct AnalysisOptions {
 // constants in .text outside every FDE (or at an FDE's start) become entries too. A B out of its FDE, or to an entry
 // that starts an FDE (or has none), is a tail call; conditional branches stay in the function. A block also ends where
 // its FDE ends, so code after a call that does not return is not followed into the next function.
+//
+// Functions that return twice are the module's own (a defined symbol of one of kReturnsTwice's
+// names) or imported through a PLT stub (whose GOT slot's JUMP_SLOT relocation names one).
 //
 // Ignored ranges are not code: an entry there is dropped, a branch there leaves the function, and
 // a block that runs into one ends there. A BR with a table in `options` uses it before any other

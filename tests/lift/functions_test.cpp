@@ -372,4 +372,63 @@ TEST(FunctionsTest, UsesTheProfilesJumpTables) {
         (std::vector<std::uint64_t>{0x1C, 0x24, 0x2C, 0x34}));
 }
 
+// A module of `words` from 0 in .text (0x100 bytes), with room for a GOT at 0x1000.
+Module SmallModule(const std::vector<std::pair<std::uint64_t, std::uint32_t>>& words) {
+    Module module;
+    module.image.resize(0x1100);
+    module.text = {0, 0x100};
+    for (const auto& [at, word] : words) {
+        std::memcpy(&module.image[at], &word, 4);
+    }
+    return module;
+}
+
+// Landing pads start blocks of their FDE's function, though nothing branches there.
+TEST(FunctionsTest, FollowsLandingPads) {
+    Module module = SmallModule({
+        {0x00, 0x94000010},  // bl 0x40
+        {0x04, 0xD65F03C0},  // ret
+        {0x08, 0xD2800020},  // landing pad: mov x0, #1
+        {0x0C, 0xD65F03C0},  // ret
+        {0x40, 0xD65F03C0},  // ret
+    });
+    module.fdes = {{.begin = 0x00, .size = 0x10, .lsda = 0x80, .landing_pads = {0x08}}, {0x40, 4, 0}};
+    const biwa::lift::Analysis analysis =
+        biwa::lift::Analyze(module, {{0x00, EntrySource::kFde, 0}, {0x40, EntrySource::kFde, 1}});
+    ASSERT_EQ(analysis.functions.size(), 2u);
+    EXPECT_EQ(analysis.functions[0].blocks,
+              (std::vector<Block>{{0x00, 0x08, BlockExit::kReturn, 0}, {0x08, 0x10, BlockExit::kReturn, 0}}));
+    EXPECT_EQ(analysis.functions[0].resume_sites, (std::vector<std::uint64_t>{0x08}));
+    EXPECT_TRUE(analysis.functions[1].resume_sites.empty());
+}
+
+// After a BL to setjmp, defined in the module or imported through a PLT stub, code resumes a
+// second time: the next instruction starts a block and is a resume site.
+TEST(FunctionsTest, MarksWhereSetjmpReturnsAgain) {
+    const std::vector<std::pair<std::uint64_t, std::uint32_t>> code = {
+        {0x00, 0x94000008},  // bl 0x20
+        {0x04, 0x35000040},  // cbnz w0, 0x0c
+        {0x08, 0xD65F03C0},  // ret
+        {0x0C, 0xD65F03C0},  // ret
+        {0x20, 0xB0000010},  // adrp x16, 0x1000 (a PLT stub, or setjmp itself)
+        {0x24, 0xF9400E11},  // ldr x17, [x16, #0x18]
+        {0x28, 0x91006210},  // add x16, x16, #0x18
+        {0x2C, 0xD61F0220},  // br x17
+    };
+    const std::vector<Entry> seeds = {{0x00, EntrySource::kModuleEntry, 0}};
+    Module plain = SmallModule(code);
+    EXPECT_TRUE(biwa::lift::Analyze(plain, seeds).functions[0].resume_sites.empty());
+
+    Module imported = SmallModule(code);
+    imported.symbols = {{}, {.name = "_setjmp", .value = 0, .size = 0, .type = 2, .binding = 1, .defined = false}};
+    imported.relocations = {{.offset = 0x1018, .type = biwa::lift::kRelocJumpSlot, .symbol = 1, .addend = 0}};
+    const biwa::lift::Analysis analysis = biwa::lift::Analyze(imported, seeds);
+    EXPECT_EQ(analysis.functions[0].resume_sites, (std::vector<std::uint64_t>{0x04}));
+    EXPECT_EQ(analysis.functions[0].blocks[0], (Block{0x00, 0x04, BlockExit::kFallthrough, 0}));
+
+    Module defined = SmallModule(code);
+    defined.symbols = {{}, {.name = "setjmp", .value = 0x20, .size = 0x10, .type = 2, .binding = 1, .defined = true}};
+    EXPECT_EQ(biwa::lift::Analyze(defined, seeds).functions[0].resume_sites, (std::vector<std::uint64_t>{0x04}));
+}
+
 }  // namespace

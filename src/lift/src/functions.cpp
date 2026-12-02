@@ -11,6 +11,8 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
+#include <string_view>
 
 #include "biwa/a64/a64_sem.h"
 #include "biwa/a64/decoder.h"
@@ -204,6 +206,17 @@ class Code {
     }
 
     [[nodiscard]] std::size_t FdeCount() const { return module_.fdes.size(); }
+
+    // The landing pads of the FDE that starts at `entry`; none when no FDE starts there.
+    [[nodiscard]] std::span<const std::uint64_t> LandingPads(std::uint64_t entry) const {
+        const std::size_t fde = FdeOf(entry);
+        if (fde == module_.fdes.size() || module_.fdes[fde].begin != entry) {
+            return {};
+        }
+        return module_.fdes[fde].landing_pads;
+    }
+
+    [[nodiscard]] const Module& module() const { return module_; }
 
    private:
     const Module& module_;
@@ -623,7 +636,7 @@ std::optional<std::uint64_t> MatchPlt(const Code& code, std::uint64_t at) {
 // Follows the code reachable from `entry` and cuts it into blocks. Entries it finds (calls, tail
 // calls out of the FDE, ADR / ADRP + ADD constants in .text) go to `found`.
 Function Build(const Code& code, std::uint64_t entry, const std::map<std::uint64_t, Entry>& entries,
-               std::vector<Entry>& found) {
+               const std::set<std::uint64_t>& returns_twice, std::vector<Entry>& found) {
     const auto discover = [&](std::uint64_t address, EntrySource source, std::uint64_t from) {
         if (code.Contains(address) && !entries.contains(address) &&
             (source != EntrySource::kAddress || !code.IsInsideFde(address))) {
@@ -634,6 +647,15 @@ Function Build(const Code& code, std::uint64_t entry, const std::map<std::uint64
     std::vector<JumpTable> tables;
     std::set<std::uint64_t> leaders{entry};
     std::vector<std::uint64_t> work{entry};
+    // Landing pads: only the unwinder goes there, so nothing else would lead the descent to them.
+    std::set<std::uint64_t> resume_sites;
+    for (const std::uint64_t pad : code.LandingPads(entry)) {
+        if (code.Contains(pad)) {
+            resume_sites.insert(pad);
+            leaders.insert(pad);
+            work.push_back(pad);
+        }
+    }
     while (!work.empty() && seen.size() < kMaxInstructions) {
         std::uint64_t at = work.back();
         work.pop_back();
@@ -692,6 +714,10 @@ Function Build(const Code& code, std::uint64_t entry, const std::map<std::uint64
             seen.emplace(at, instruction);
             if (instruction.flow == Flow::kCall) {
                 discover(instruction.target, EntrySource::kCall, at);
+                if (returns_twice.contains(instruction.target) && code.Contains(at + 4)) {
+                    resume_sites.insert(at + 4);  // where longjmp comes back
+                    leaders.insert(at + 4);
+                }
             }
             if ((instruction.flow == Flow::kBranch || instruction.flow == Flow::kConditional) &&
                 code.Contains(instruction.target)) {
@@ -773,13 +799,49 @@ Function Build(const Code& code, std::uint64_t entry, const std::map<std::uint64
     function.calls.erase(first, last);
     std::ranges::sort(tables, {}, &JumpTable::branch);
     function.jump_tables = std::move(tables);
+    function.resume_sites.assign(resume_sites.begin(), resume_sites.end());
     return function;
+}
+
+// The addresses of functions that return twice: kReturnsTwice's names, defined in the module or
+// reached through a PLT stub whose slot a JUMP_SLOT relocation of one of them fills.
+std::set<std::uint64_t> ReturnsTwice(const Code& code) {
+    const Module& module = code.module();
+    const auto named = [](const Symbol& symbol) {
+        return std::ranges::find(kReturnsTwice, std::string_view(symbol.name)) != kReturnsTwice.end();
+    };
+    std::set<std::uint64_t> found;
+    std::set<std::uint64_t> slots;
+    for (const Symbol& symbol : module.symbols) {
+        if (symbol.defined && named(symbol)) {
+            found.insert(symbol.value);
+        }
+    }
+    for (const Relocation& relocation : module.relocations) {
+        if (relocation.type == kRelocJumpSlot && relocation.symbol < module.symbols.size() &&
+            named(module.symbols[relocation.symbol])) {
+            slots.insert(relocation.offset);
+        }
+    }
+    if (slots.empty()) {
+        return found;
+    }
+    // PLT stubs: ADRP, LDR, ADD, BR, the BR's slot among those.
+    for (std::uint64_t at = module.text.begin; at + 16 <= module.text.end; at += 4) {
+        if (a64::Decode(code.Word(at + 12)) == Op::BR) {
+            if (const std::optional<std::uint64_t> slot = MatchPlt(code, at + 12); slot && slots.contains(*slot)) {
+                found.insert(at);
+            }
+        }
+    }
+    return found;
 }
 
 }  // namespace
 
 Analysis Analyze(const Module& module, const std::vector<Entry>& seeds, const AnalysisOptions& options) {
     const Code code(module, options);
+    const std::set<std::uint64_t> returns_twice = ReturnsTwice(code);
     std::map<std::uint64_t, Entry> entries;
     std::vector<std::uint64_t> work;
     for (const Entry& seed : seeds) {
@@ -797,7 +859,7 @@ Analysis Analyze(const Module& module, const std::vector<Entry>& seeds, const An
             continue;
         }
         found.clear();
-        Build(code, address, entries, found);
+        Build(code, address, entries, returns_twice, found);
         for (const Entry& entry : found) {
             if (entries.try_emplace(entry.address, entry).second) {
                 work.push_back(entry.address);
@@ -817,7 +879,7 @@ Analysis Analyze(const Module& module, const std::vector<Entry>& seeds, const An
     analysis.functions.reserve(analysis.entries.size());
     for (const Entry& entry : analysis.entries) {
         found.clear();  // every entry is known by now
-        analysis.functions.push_back(Build(code, entry.address, accepted, found));
+        analysis.functions.push_back(Build(code, entry.address, accepted, returns_twice, found));
     }
     return analysis;
 }
