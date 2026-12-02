@@ -21,8 +21,8 @@ biwa_add_test(core_test
 target_compile_definitions(core_test PRIVATE BIWA_TEST_PROJECT_VERSION="${PROJECT_VERSION}")
 
 biwa_add_test(a64_test
-    SOURCES a64/capstone_test.cpp a64/decoder_test.cpp a64/interpreter_test.cpp a64/lowering_test.cpp a64/sem_c_test.c
-            a64/sweep.cpp
+    SOURCES a64/capstone_test.cpp a64/decoder_test.cpp a64/fast_test.cpp a64/interpreter_test.cpp
+            a64/lowering_test.cpp a64/sem_c_test.c a64/sweep.cpp
     DEPS a64)
 target_link_libraries(a64_test PRIVATE capstone_static)
 
@@ -43,9 +43,11 @@ if(NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(a64_lowered_gen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(a64_lowered_gen PRIVATE biwa::a64)
     biwa_warnings(a64_lowered_gen)
-    set(lowered_cases ${CMAKE_CURRENT_BINARY_DIR}/lowered_cases.c)
+    set(lowered_cases
+        ${CMAKE_CURRENT_BINARY_DIR}/lowered_cases.c ${CMAKE_CURRENT_BINARY_DIR}/lowered_sequences.c
+        ${CMAKE_CURRENT_BINARY_DIR}/lowered_fast_cases.c ${CMAKE_CURRENT_BINARY_DIR}/lowered_fast_sequences.c)
     add_custom_command(OUTPUT ${lowered_cases}
-        COMMAND a64_lowered_gen ${lowered_cases}
+        COMMAND a64_lowered_gen ${CMAKE_CURRENT_BINARY_DIR}
         DEPENDS a64_lowered_gen
         COMMENT "Writing the lowered forms as C"
         VERBATIM)

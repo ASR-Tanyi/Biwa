@@ -149,6 +149,7 @@ The exact model below is what the interpreter and the slow path implement. Lifte
   - An `FPCR` write is a barrier: live registers are written back to `c` before the runtime call that sets MXCSR and read again after it, so no operation moves across it. Clang may fold constant expressions assuming round-to-nearest; guest code rarely computes on two constants.
   - `FPSR`'s cumulative flags are best effort: they come from MXCSR's view (no `IDC`; x86's rules for `UFC` and `IXC`), and an operation whose result is never used may not run at all.
 - `strict_fp` (a profile switch, and always the interpreter) sends every operation through the exact helpers with `FENV_ACCESS`, so `FPSR` is bit-exact too. Differential tests run both ways.
+- Where it lives: `biwa/a64/a64_fast.h` has a `sem_fast_X` for each exact FP core `sem_X` that does host arithmetic, with the same signature and value; `CallWriter` writes those names when its `fast_fp` is set. Scalar `FADD`, `FSUB`, `FMUL`, `FDIV`, `FSQRT` and the fused forms have their fast path; the FP conversions and the AdvSIMD FP forms are only the slow path so far (the exact core with DAZ and FTZ switched off), and get theirs next. On hosts without SSE every `sem_fast_X` is the exact core.
 
 ## The game executable
 

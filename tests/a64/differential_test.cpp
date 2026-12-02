@@ -26,6 +26,7 @@
 
 #include "a64/cpu_state.h"
 #include "a64/lowered_cases.h"
+#include "biwa/a64/a64_fast.h"
 #include "biwa/a64/a64_sem.h"
 #include "biwa/a64/decoder.h"
 #include "biwa/a64/interpreter.h"
@@ -161,12 +162,17 @@ std::string Differences(const BiwaCpu& interpreted, const BiwaCpu& lifted) {
     return out;
 }
 
-// One run with the host's FP environment as guest code sees it, and the host's own restored after.
+// One run with the host's FP environment as guest code sees it (the exact model, or with `fast` the
+// fast path's, DAZ and FTZ following FPCR.FZ), and the host's own restored after.
 template <class Run>
-auto Guarded(BiwaCpu& cpu, Run run) {
+auto Guarded(BiwaCpu& cpu, Run run, bool fast = false) {
     std::fenv_t host{};
     std::fegetenv(&host);
-    sem_fp_enter(&cpu);
+    if (fast) {
+        sem_fast_fp_enter(&cpu);
+    } else {
+        sem_fp_enter(&cpu);
+    }
     const auto result = run();
     sem_fp_fold(&cpu);
     std::fesetenv(&host);
@@ -221,15 +227,13 @@ TEST(A64DifferentialTest, LiftedCodeMatchesTheInterpreter) {
                            memory.All().begin() + static_cast<std::ptrdiff_t>(high)));
 }
 
-// Sequences of register-only instructions written as one block: the FP environment carried from
-// one to the next (MSR FPCR in the middle of FP code, MRS FPSR after it), flags and values feeding
-// later instructions.
-TEST(A64DifferentialTest, LiftedSequencesMatchTheInterpreter) {
-    ASSERT_GT(biwa_lowered_sequence_count, 100u);
-    std::mt19937_64 rng(std::hash<std::string>{}("LiftedSequencesMatchTheInterpreter"));
+// Runs each sequence from random states, instruction by instruction in the interpreter and as one
+// block lifted; with the fast path, FPSR is left out of the comparison (best effort there).
+void CheckSequences(std::span<const BiwaLoweredSequence> sequences, bool fast, std::string_view seed) {
+    std::mt19937_64 rng(std::hash<std::string_view>{}(seed));
     std::size_t failures = 0;
-    for (unsigned i = 0; i < biwa_lowered_sequence_count && failures < 20; ++i) {
-        const BiwaLoweredSequence& sequence = biwa_lowered_sequences[i];
+    for (std::size_t i = 0; i < sequences.size() && failures < 20; ++i) {
+        const BiwaLoweredSequence& sequence = sequences[i];
         for (int k = 0; k < kStatesPerCase; ++k) {
             biwa::test::CpuState state = biwa::test::RandomState(rng);
             state.pc = sequence.pc;
@@ -245,7 +249,10 @@ TEST(A64DifferentialTest, LiftedSequencesMatchTheInterpreter) {
                 return int{BIWA_CASE_OK};
             });
             BiwaCpu lifted = start;
-            const int lifted_outcome = Guarded(lifted, [&] { return sequence.run(&lifted); });
+            const int lifted_outcome = Guarded(lifted, [&] { return sequence.run(&lifted); }, fast);
+            if (fast) {
+                lifted.fpsr = interpreted.fpsr;
+            }
             const std::string differences = Differences(interpreted, lifted);
             if (interpreted_outcome != lifted_outcome || !differences.empty()) {
                 ++failures;
@@ -258,6 +265,49 @@ TEST(A64DifferentialTest, LiftedSequencesMatchTheInterpreter) {
             }
         }
     }
+}
+
+// Sequences of register-only instructions written as one block: the FP environment carried from
+// one to the next (MSR FPCR in the middle of FP code, MRS FPSR after it), flags and values feeding
+// later instructions.
+TEST(A64DifferentialTest, LiftedSequencesMatchTheInterpreter) {
+    ASSERT_GT(biwa_lowered_sequence_count, 100u);
+    CheckSequences({biwa_lowered_sequences, biwa_lowered_sequence_count}, false, "LiftedSequencesMatchTheInterpreter");
+}
+
+// The FP fast path (a64_fast.h) gives the interpreter's values for every FPCR: NaNs, and with FZ
+// the results that may have been tiny before rounding, go to the exact cores.
+TEST(A64DifferentialTest, FastPathValuesMatchTheInterpreter) {
+    ASSERT_GT(biwa_lowered_fast_case_count, 500u);
+    std::mt19937_64 rng(std::hash<std::string>{}("FastPathValuesMatchTheInterpreter"));
+    std::size_t failures = 0;
+    for (unsigned i = 0; i < biwa_lowered_fast_case_count && failures < 20; ++i) {
+        const BiwaLoweredCase& lowered = biwa_lowered_fast_cases[i];
+        for (int k = 0; k < kStatesPerCase; ++k) {
+            biwa::test::CpuState state = biwa::test::RandomState(rng);
+            state.pc = lowered.pc;
+            const BiwaCpu start = biwa::test::ToBiwa(state);
+            BiwaCpu interpreted = start;
+            const int interpreted_outcome =
+                Outcome(Guarded(interpreted, [&] { return biwa::a64::Step(interpreted, lowered.word); }));
+            BiwaCpu lifted = start;
+            const int lifted_outcome = Guarded(lifted, [&] { return lowered.run(&lifted); }, true);
+            lifted.fpsr = interpreted.fpsr;
+            const std::string differences = Differences(interpreted, lifted);
+            if (interpreted_outcome != lifted_outcome || !differences.empty()) {
+                ++failures;
+                const Op op = biwa::a64::Decode(lowered.word).value_or(Op::NOP);
+                ADD_FAILURE() << std::format("{} {:08x}: outcome {} / {}\n{}", biwa::a64::Info(op).id, lowered.word,
+                                             interpreted_outcome, lifted_outcome, differences);
+            }
+        }
+    }
+}
+
+TEST(A64DifferentialTest, FastPathSequencesMatchTheInterpreter) {
+    ASSERT_GT(biwa_lowered_fast_sequence_count, 100u);
+    CheckSequences({biwa_lowered_fast_sequences, biwa_lowered_fast_sequence_count}, true,
+                   "FastPathSequencesMatchTheInterpreter");
 }
 
 }  // namespace

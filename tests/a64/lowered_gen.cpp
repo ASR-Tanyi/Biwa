@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
-// a64_lowered_gen <output.c>: writes every lowered form, as random encodings and as variants with
+// a64_lowered_gen <directory>: writes every lowered form, as random encodings and as variants with
 // registers aliased (Rt = Rn, Rt2 = Rt, Rs = Rt, Rd = Rn, Rm = Rn), as one C function each, the
 // way CallWriter writes lifted code; then random sequences of the forms that touch only registers
 // (FP and saturating forms, MSR FPCR, MRS / MSR FPSR and the rest), as one function each, the way a
-// block is written. The differential test builds the file with the flags of lifted code and runs
-// each function against the interpreter.
+// block is written. Both again with the FP fast path (a64_fast.h), for the forms it changes. The
+// differential test builds the file with the flags of lifted code and runs each function against
+// the interpreter.
 
 #include <algorithm>
 #include <cstddef>
@@ -33,6 +34,7 @@ using biwa::a64::Op;
 
 constexpr int kRandomPerForm = 8;
 constexpr unsigned kSequences = 400;
+constexpr unsigned kFastSequences = 300;
 
 // `word` with the field `letter` of its form set to `value`.
 std::uint32_t WithField(Op op, std::uint32_t word, char letter, std::uint32_t value) {
@@ -82,16 +84,17 @@ bool TakesTheState(std::string_view text) {
 
 // An instruction for a sequence: one of `forms` (FP and saturating forms, which take the CPU state,
 // half the time), or an access to FPCR or FPSR, with its registers among the first eight so that
-// the instructions depend on each other.
+// the instructions depend on each other. Without `read_fpsr` no MRS FPSR (the fast path keeps
+// FPSR's flags best effort).
 std::uint32_t SequenceWord(const std::vector<std::uint32_t>& state_forms, const std::vector<std::uint32_t>& forms,
-                           std::mt19937_64& rng) {
+                           bool read_fpsr, std::mt19937_64& rng) {
     const std::uint32_t t = static_cast<std::uint32_t>(rng() % 8);
     switch (rng() % 20) {
         case 0:
         case 1:
             return 0xD51B4400 | t;  // msr fpcr, xt
         case 2:
-            return 0xD53B4420 | t;  // mrs xt, fpsr
+            return read_fpsr ? 0xD53B4420 | t : 0xD51B4400 | t;  // mrs xt, fpsr
         case 3:
             return 0xD51B4420 | t;  // msr fpsr, xt
         default:
@@ -108,7 +111,7 @@ std::uint32_t SequenceWord(const std::vector<std::uint32_t>& state_forms, const 
     return word;
 }
 
-int Generate(const char* path) {
+int Generate(std::string_view directory) {
     std::mt19937_64 rng(std::hash<std::string_view>{}("a64_lowered_gen"));  // the same cases every build
     std::string functions;
     std::string table;
@@ -116,6 +119,9 @@ int Generate(const char* path) {
     std::uniform_int_distribution<std::uint32_t> slot(0, 0x3FFF);
     std::vector<std::uint32_t> state_forms;  // register-only words, by whether they take the CPU state
     std::vector<std::uint32_t> forms;
+    std::string fast_functions;
+    std::string fast_table;
+    unsigned fast_count = 0;
     for (std::size_t i = 0; i < biwa::a64::kOpCount; ++i) {
         const Op op = static_cast<Op>(i);
         const biwa::a64::OpInfo& info = biwa::a64::Info(op);
@@ -163,6 +169,17 @@ int Generate(const char* path) {
                 info.id, word, count, writer.text);
             table += std::format("    {{{:#010x}u, {:#x}ull, case{}}},\n", word, pc, count);
             ++count;
+            biwa::a64::CallWriter fast;
+            fast.fast_fp = true;
+            (void)biwa::a64::Lower(fast, op, word, pc);
+            if (fast.text != writer.text) {
+                fast_functions += std::format(
+                    "/* {} {:08x} */\nstatic int fast_case{}(BiwaCpu* restrict c) {{\n{}c->pc += 4;\nreturn "
+                    "BIWA_CASE_OK;\n}}\n\n",
+                    info.id, word, fast_count, fast.text);
+                fast_table += std::format("    {{{:#010x}u, {:#x}ull, fast_case{}}},\n", word, pc, fast_count);
+                ++fast_count;
+            }
             if (RegistersOnly(writer.text)) {
                 (TakesTheState(writer.text) ? state_forms : forms).push_back(word);
             }
@@ -170,60 +187,86 @@ int Generate(const char* path) {
     }
     // The sequences: each instruction written after the one before, as in a block, one CallWriter
     // for all of them (its temporaries are unique in the whole text).
-    std::string sequences;
-    for (unsigned k = 0; k < kSequences; ++k) {
-        const std::uint64_t pc = BIWA_CASE_MEMORY + BIWA_CASE_MEMORY_SIZE / 2 + 4 * std::uint64_t{slot(rng)};
-        biwa::a64::CallWriter writer;
-        std::vector<std::uint32_t> words;
-        while (words.size() < BIWA_SEQUENCE_LENGTH) {
-            const std::uint32_t word = SequenceWord(state_forms, forms, rng);
-            const std::optional<Op> op = biwa::a64::Decode(word);
-            biwa::a64::CallWriter probe;
-            if (!op || biwa::a64::Lower(probe, *op, word, pc + 4 * words.size()) != biwa::a64::Lowered::kDone ||
-                !RegistersOnly(probe.text)) {
-                continue;
+    const auto write_sequences = [&](unsigned how_many, bool fast_fp, std::string& out, std::string& list_out) {
+        const std::string_view prefix = fast_fp ? "fast_sequence" : "sequence";
+        for (unsigned k = 0; k < how_many; ++k) {
+            const std::uint64_t pc = BIWA_CASE_MEMORY + BIWA_CASE_MEMORY_SIZE / 2 + 4 * std::uint64_t{slot(rng)};
+            biwa::a64::CallWriter writer;
+            writer.fast_fp = fast_fp;
+            std::vector<std::uint32_t> words;
+            while (words.size() < BIWA_SEQUENCE_LENGTH) {
+                const std::uint32_t word = SequenceWord(state_forms, forms, !fast_fp, rng);
+                const std::optional<Op> op = biwa::a64::Decode(word);
+                biwa::a64::CallWriter probe;
+                if (!op || biwa::a64::Lower(probe, *op, word, pc + 4 * words.size()) != biwa::a64::Lowered::kDone ||
+                    !RegistersOnly(probe.text)) {
+                    continue;
+                }
+                (void)biwa::a64::Lower(writer, *op, word, pc + 4 * words.size());
+                writer.text += "c->pc += 4;\n";
+                words.push_back(word);
             }
-            (void)biwa::a64::Lower(writer, *op, word, pc + 4 * words.size());
-            writer.text += "c->pc += 4;\n";
-            words.push_back(word);
+            out += std::format("static int {}{}(BiwaCpu* restrict c) {{\n{}return BIWA_CASE_OK;\n}}\n\n", prefix, k,
+                               writer.text);
+            std::string list;
+            for (const std::uint32_t word : words) {
+                list += std::format("{:#010x}u, ", word);
+            }
+            list_out += std::format("    {{{{{}}}, {:#x}ull, {}{}}},\n", list, pc, prefix, k);
         }
-        functions += std::format("static int sequence{}(BiwaCpu* restrict c) {{\n{}return BIWA_CASE_OK;\n}}\n\n", k,
-                                 writer.text);
-        std::string list;
-        for (const std::uint32_t word : words) {
-            list += std::format("{:#010x}u, ", word);
-        }
-        sequences += std::format("    {{{{{}}}, {:#x}ull, sequence{}}},\n", list, pc, k);
-    }
-    std::ofstream out(path, std::ios::binary);
-    out << "/* Generated by a64_lowered_gen: every lowered form as lifted code writes it. */\n\n"
-           "#include \"biwa/a64/a64_sem.h\"\n"
-           "#include \"a64/lowered_cases.h\"\n\n"
-           "/* The emitter's operations, for one instruction at a time; the FP control registers in the\n"
-           "   exact model (strict_fp). */\n"
-           "#define BIWA_JUMP(t) do { c->pc = (t); return BIWA_CASE_OK; } while (0)\n"
-           "#define BIWA_JUMP_INDIRECT(t) BIWA_JUMP(t)\n"
-           "#define BIWA_CALL(t, next) BIWA_JUMP(t)\n"
-           "#define BIWA_CALL_INDIRECT(t, next) BIWA_JUMP(t)\n"
-           "#define BIWA_RETURN(t) BIWA_JUMP(t)\n"
-           "#define BIWA_SVC(imm) do { c->pc += 4; return BIWA_CASE_SUPERVISOR_CALL; } while (0)\n"
-           "#define BIWA_BREAKPOINT() return BIWA_CASE_BREAKPOINT\n"
-           "#define BIWA_ALIGNMENT_FAULT() return BIWA_CASE_ALIGNMENT_FAULT\n"
-           "#define BIWA_READ_FPSR() sem_get_fpsr(c)\n"
-           "#define BIWA_WRITE_FPSR(v) sem_set_fpsr(c, (v))\n"
-           "#define BIWA_WRITE_FPCR(v) sem_set_fpcr(c, (v))\n\n"
-        << functions << "const BiwaLoweredCase biwa_lowered_cases[] = {\n"
-        << table << "};\nconst unsigned biwa_lowered_case_count = " << count << ";\n\n"
-        << "const BiwaLoweredSequence biwa_lowered_sequences[] = {\n"
-        << sequences << "};\nconst unsigned biwa_lowered_sequence_count = " << kSequences << ";\n";
-    return out.good() ? 0 : 1;
+    };
+    std::string sequence_functions;
+    std::string sequences;
+    write_sequences(kSequences, false, sequence_functions, sequences);
+    std::string fast_sequence_functions;
+    std::string fast_sequences;
+    write_sequences(kFastSequences, true, fast_sequence_functions, fast_sequences);
+    // Four files, so that each builds in reasonable time and memory (with sanitizers too).
+    const auto write = [&](const char* name, bool fast_fp, const std::string& body) {
+        std::ofstream out(std::string(directory) + "/" + name, std::ios::binary);
+        out << "/* Generated by a64_lowered_gen: lowered forms as lifted code writes them. */\n\n"
+               "#include \"biwa/a64/a64_fast.h\"\n"
+               "#include \"a64/lowered_cases.h\"\n\n"
+               "/* The emitter's operations, for one instruction at a time. */\n"
+               "#define BIWA_JUMP(t) do { c->pc = (t); return BIWA_CASE_OK; } while (0)\n"
+               "#define BIWA_JUMP_INDIRECT(t) BIWA_JUMP(t)\n"
+               "#define BIWA_CALL(t, next) BIWA_JUMP(t)\n"
+               "#define BIWA_CALL_INDIRECT(t, next) BIWA_JUMP(t)\n"
+               "#define BIWA_RETURN(t) BIWA_JUMP(t)\n"
+               "#define BIWA_SVC(imm) do { c->pc += 4; return BIWA_CASE_SUPERVISOR_CALL; } while (0)\n"
+               "#define BIWA_BREAKPOINT() return BIWA_CASE_BREAKPOINT\n"
+               "#define BIWA_ALIGNMENT_FAULT() return BIWA_CASE_ALIGNMENT_FAULT\n"
+               "#define BIWA_READ_FPSR() sem_get_fpsr(c)\n"
+               "#define BIWA_WRITE_FPSR(v) sem_set_fpsr(c, (v))\n"
+            << (fast_fp ? "/* The FP fast path: an FPCR write sets MXCSR's DAZ and FTZ too. */\n"
+                          "#define BIWA_WRITE_FPCR(v) sem_fast_set_fpcr(c, (v))\n\n"
+                        : "/* The FP control registers in the exact model (strict_fp). */\n"
+                          "#define BIWA_WRITE_FPCR(v) sem_set_fpcr(c, (v))\n\n")
+            << body;
+        return out.good();
+    };
+    const bool written =
+        write("lowered_cases.c", false,
+              functions + "const BiwaLoweredCase biwa_lowered_cases[] = {\n" + table +
+                  std::format("}};\nconst unsigned biwa_lowered_case_count = {};\n", count)) &&
+        write("lowered_sequences.c", false,
+              sequence_functions + "const BiwaLoweredSequence biwa_lowered_sequences[] = {\n" + sequences +
+                  std::format("}};\nconst unsigned biwa_lowered_sequence_count = {};\n", kSequences)) &&
+        write("lowered_fast_cases.c", true,
+              fast_functions + "const BiwaLoweredCase biwa_lowered_fast_cases[] = {\n" + fast_table +
+                  std::format("}};\nconst unsigned biwa_lowered_fast_case_count = {};\n", fast_count)) &&
+        write("lowered_fast_sequences.c", true,
+              fast_sequence_functions + "const BiwaLoweredSequence biwa_lowered_fast_sequences[] = {\n" +
+                  fast_sequences +
+                  std::format("}};\nconst unsigned biwa_lowered_fast_sequence_count = {};\n", kFastSequences));
+    return written ? 0 : 1;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc != 2) {
-        std::fputs("usage: a64_lowered_gen <output.c>\n", stderr);
+        std::fputs("usage: a64_lowered_gen <output directory>\n", stderr);
         return 1;
     }
     try {

@@ -50,6 +50,13 @@ typedef struct BiwaLoweredSequence {
 extern const BiwaLoweredSequence biwa_lowered_sequences[];
 extern const unsigned biwa_lowered_sequence_count;
 
+/* The same with the FP fast path (a64_fast.h), for the cases it changes, and sequences without
+   MRS FPSR: their values must match the interpreter's, FPSR's flags are best effort. */
+extern const BiwaLoweredCase biwa_lowered_fast_cases[];
+extern const unsigned biwa_lowered_fast_case_count;
+extern const BiwaLoweredSequence biwa_lowered_fast_sequences[];
+extern const unsigned biwa_lowered_fast_sequence_count;
+
 #ifdef __cplusplus
 }
 #endif

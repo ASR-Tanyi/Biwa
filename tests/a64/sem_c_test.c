@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* SPDX-FileCopyrightText: 2026 Biwa contributors */
 
-/* biwa/a64/a64_sem.h compiled as C17, the way generated code uses it. */
+/* biwa/a64/a64_sem.h and a64_fast.h compiled as C17, the way generated code uses them. */
 
-#include "biwa/a64/a64_sem.h"
+#include "biwa/a64/a64_fast.h"
 
 int biwa_test_sem_in_c(void);
 

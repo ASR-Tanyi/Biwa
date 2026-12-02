@@ -3,10 +3,12 @@
 
 #pragma once
 
+#include <algorithm>
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -267,6 +269,9 @@ struct CallWriter {
     using Vector = Value;
 
     std::string text;
+    // The FP fast path (a64_fast.h): the exact FP cores written as their sem_fast_ versions, which
+    // give the same values; strict_fp and the differential test's exact cases leave it off.
+    bool fast_fp = false;
 
     static Value Const(std::uint64_t value) { return Value{Literal(value), "uint64_t"}; }
     Value ReadX(unsigned n) {
@@ -282,7 +287,7 @@ struct CallWriter {
     template <class R, class... Params, class... Args>
     Value Call(Semantic<R (*)(Params...)> semantic, const Args&... args) {
         static_assert(sizeof...(Params) == sizeof...(Args));
-        Value call{std::string(semantic.name) + "(", CType<R>()};
+        Value call{CoreName(semantic.name) + "(", CType<R>()};
         std::string_view separator;
         ((call.text += separator, call.text += Argument(args, call), separator = ", "), ...);
         call.text += ')';
@@ -420,7 +425,23 @@ struct CallWriter {
     }
     static std::string Hex(std::uint64_t value) { return std::format("{:#x}ull", value); }
 
+    // Whether a64_fast.h has a sem_fast_ version of the core `name`.
+    static bool HasFastPath(std::string_view name) {
+        static constexpr std::string_view kFast[] = {
+            "sem_fp_binary", "sem_fp_sqrt",    "sem_fp_muladd",  "sem_fp_convert",     "sem_simd_fp3",
+            "sem_simd_fp1",  "sem_simd_fcvtl", "sem_simd_fcvtn", "sem_simd_fp_reduce",
+        };
+        return std::ranges::find(kFast, name) != std::end(kFast);
+    }
+
    private:
+    [[nodiscard]] std::string CoreName(std::string_view name) const {
+        if (fast_fp && HasFastPath(name)) {
+            return "sem_fast_" + std::string(name.substr(4));
+        }
+        return std::string(name);
+    }
+
     struct Pending {
         std::string before;  // the C around the value
         std::string after;
