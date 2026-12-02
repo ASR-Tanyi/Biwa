@@ -84,7 +84,7 @@ Every module is a static library `biwa::<module>` made with `biwa_add_module(<na
 | 4 | `rt` | Layers 0–3 |
 | 5 | `cli` (the `biwa` command) | Everything |
 
-Generated C uses none of these directly: it includes only the plain C17 header in `rt` that declares `BiwaCpu`, the memory accessors and the `rt_*` functions lifted code calls.
+Generated C uses none of these modules directly: it includes only plain C headers of `a64`: `biwa/a64/a64_sem.h` (or `a64_fast.h`) with `BiwaCpu`, the memory accessors and the semantic cores, and `biwa/a64/lifted.h` with the `rt_*` functions lifted code calls, which `rt` provides.
 
 ## How a game is built
 

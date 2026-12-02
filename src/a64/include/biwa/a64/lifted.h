@@ -1,0 +1,65 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-FileCopyrightText: 2026 Biwa contributors */
+
+/* What lifted code calls and the runtime provides (docs/design/04-cpu-recompiler.md, "Generated
+   C"). Every lifted function, port takeover and rt_jump has one signature, so that a tail call
+   between any two of them can be a musttail call: `ret` is the guest address the function returns
+   to, passed on unchanged through tail calls. Plain C17. */
+
+#ifndef BIWA_A64_LIFTED_H
+#define BIWA_A64_LIFTED_H
+
+#include <stdint.h>
+
+#include "biwa/a64/cpu.h"
+
+#ifdef __cplusplus
+extern "C" {
+#define BIWA_RESTRICT __restrict
+#else
+#define BIWA_RESTRICT restrict
+#endif
+
+/* A lifted function or a port's takeover of one. */
+typedef void BiwaLifted(BiwaCpu* BIWA_RESTRICT c, uint64_t ret);
+
+/* A port's hook: called with `c` (pc set to its address) before the instruction it is on. */
+typedef void BiwaHook(BiwaCpu* BIWA_RESTRICT c);
+
+/* A module's functions by guest address, sorted, for dispatch. */
+typedef struct BiwaLiftedFunction {
+    uint64_t address;
+    BiwaLifted* function;
+} BiwaLiftedFunction;
+
+/* Why lifted code stops: rt_trap's `kind`. */
+enum {
+    BIWA_TRAP_BREAKPOINT = 1, /* BRK */
+    BIWA_TRAP_UNDEFINED = 2,  /* a word that is not an instruction the A57 runs */
+    BIWA_TRAP_ALIGNMENT = 3,  /* an exclusive or ordered access that is not naturally aligned */
+};
+
+/* The runtime's side. */
+
+/* The guest code at c->pc, through dispatch: a lifted function, a takeover or the interpreter. */
+void rt_jump(BiwaCpu* BIWA_RESTRICT c, uint64_t ret);
+/* BLR: the guest code at `target`, returning to `ret` (X30 already holds it). */
+void rt_call(BiwaCpu* BIWA_RESTRICT c, uint64_t target, uint64_t ret);
+/* SVC #imm, with c->pc past it. */
+void rt_svc(BiwaCpu* BIWA_RESTRICT c, uint32_t imm);
+/* A guest exception at c->pc (the instruction), of `kind`. The lifted function returns right after,
+   in case it returns. */
+void rt_trap(BiwaCpu* BIWA_RESTRICT c, unsigned kind);
+/* CNTPCT_EL0 / CNTVCT_EL0. */
+uint64_t rt_counter(void);
+
+/* The a64 library's side: MSR FPCR out of line, so that no FP operation moves across it, in the
+   exact model (strict_fp) or the fast path's (MXCSR's DAZ and FTZ follow FZ too). */
+void biwa_write_fpcr(BiwaCpu* BIWA_RESTRICT c, uint64_t value);
+void biwa_write_fpcr_fast(BiwaCpu* BIWA_RESTRICT c, uint64_t value);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* BIWA_A64_LIFTED_H */

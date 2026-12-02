@@ -242,6 +242,33 @@ struct CpuBackend {
     }
 };
 
+// What CallWriter writes for the operations that leave the straight line: branches, supervisor
+// calls and traps. A branch is written around its operand (the condition, or the target), `before`
+// and `after` it; one without an operand is all in `before`. The defaults are the BIWA_* macros,
+// which a test defines; the emitter (biwa/lift/emit.h) writes gotos, calls and returns.
+struct Terminators {
+    struct Around {
+        std::string before;
+        std::string after;
+    };
+
+    Terminators() = default;
+    Terminators(const Terminators&) = default;
+    Terminators& operator=(const Terminators&) = default;
+    Terminators(Terminators&&) = default;
+    Terminators& operator=(Terminators&&) = default;
+    virtual ~Terminators() = default;
+
+    [[nodiscard]] virtual Around Jump(std::uint64_t target) const;                            // B
+    [[nodiscard]] virtual Around JumpIf(std::uint64_t target) const;                          // B.cond, CBZ, ...
+    [[nodiscard]] virtual Around JumpIndirect() const;                                        // BR
+    [[nodiscard]] virtual Around CallDirect(std::uint64_t target, std::uint64_t next) const;  // BL
+    [[nodiscard]] virtual Around CallIndirect(std::uint64_t next) const;                      // BLR
+    [[nodiscard]] virtual Around Return() const;                                              // RET
+    [[nodiscard]] virtual Around SupervisorCall(unsigned imm) const;                          // SVC
+    [[nodiscard]] virtual std::string Trap(Trap trap) const;  // the statement that raises it (BRK, ...)
+};
+
 // A backend that writes each instruction as phase 1's C, one instruction at a time: registers are
 // `c->x[n]`, `c->sp`, `c->nzcv` and `sem_v(c, n)`; a write is an assignment (`sem_set_v` for a
 // vector register): `c->x[0] = sem_addsub(true, false, c->x[1], 16);`. Accesses and stores are
@@ -269,6 +296,8 @@ struct CallWriter {
     using Vector = Value;
 
     std::string text;
+    // What branches, supervisor calls and traps become; the BIWA_* macros when null.
+    const Terminators* terminators = nullptr;
     // The FP fast path (a64_fast.h): the exact FP cores written as their sem_fast_ versions, which
     // give the same values; strict_fp and the differential test's exact cases leave it off.
     bool fast_fp = false;
@@ -313,7 +342,7 @@ struct CallWriter {
 
     void TrapIf(const Value& condition, Trap trap) {
         BeforeAnyWrite("TrapIf");
-        text += std::format("if ({}) {};\n", condition.text, trap == Trap::kAlignment ? "BIWA_ALIGNMENT_FAULT()" : "");
+        text += std::format("if ({}) {}\n", condition.text, Ends().Trap(trap));
     }
 
     void WriteX(unsigned d, Value value) {
@@ -335,22 +364,16 @@ struct CallWriter {
         Write(std::format("sem_set_v(c, {}, ", d), ");", kV0 + d, std::move(value));
     }
 
-    void Jump(std::uint64_t target) { Branch("BIWA_JUMP(", ");", Value{Hex(target), "uint64_t"}); }
-    void JumpIf(Value condition, std::uint64_t target) {
-        Branch("if (", std::format(") BIWA_JUMP({});", Hex(target)), std::move(condition));
-    }
-    void JumpIndirect(Value target) { Branch("BIWA_JUMP_INDIRECT(", ");", std::move(target)); }
-    void CallDirect(std::uint64_t target, std::uint64_t next) {
-        Branch("BIWA_CALL(", std::format(", {});", Hex(next)), Value{Hex(target), "uint64_t"});
-    }
-    void CallIndirect(Value target, std::uint64_t next) {
-        Branch("BIWA_CALL_INDIRECT(", std::format(", {});", Hex(next)), std::move(target));
-    }
-    void Return(Value target) { Branch("BIWA_RETURN(", ");", std::move(target)); }
-    void SupervisorCall(unsigned imm) { Branch("BIWA_SVC(", ");", Value{Literal(imm), "uint64_t"}); }
+    void Jump(std::uint64_t target) { Branch(Ends().Jump(target), Value{}); }
+    void JumpIf(Value condition, std::uint64_t target) { Branch(Ends().JumpIf(target), std::move(condition)); }
+    void JumpIndirect(Value target) { Branch(Ends().JumpIndirect(), std::move(target)); }
+    void CallDirect(std::uint64_t target, std::uint64_t next) { Branch(Ends().CallDirect(target, next), Value{}); }
+    void CallIndirect(Value target, std::uint64_t next) { Branch(Ends().CallIndirect(next), std::move(target)); }
+    void Return(Value target) { Branch(Ends().Return(), std::move(target)); }
+    void SupervisorCall(unsigned imm) { Branch(Ends().SupervisorCall(imm), Value{}); }
     void Raise(Trap trap) {
         BeforeAnyWrite("Raise");
-        text += trap == Trap::kBreakpoint ? "BIWA_BREAKPOINT();\n" : "BIWA_ALIGNMENT_FAULT();\n";
+        text += Ends().Trap(trap) + "\n";
     }
 
     // FPSR and the counter are read once, in order (MRS FPSR folds the host's flags first); FPCR
@@ -468,8 +491,12 @@ struct CallWriter {
         }
         pending_.push_back(Pending{std::move(before), std::move(after), reg, std::move(value)});
     }
-    void Branch(std::string before, std::string after, Value value) {
-        Write(std::move(before), std::move(after), kNone, std::move(value));
+    void Branch(Terminators::Around around, Value value) {
+        Write(std::move(around.before), std::move(around.after), kNone, std::move(value));
+    }
+    [[nodiscard]] const Terminators& Ends() const {
+        static const Terminators kMacros;
+        return terminators != nullptr ? *terminators : kMacros;
     }
     // Statements are written at once and register writes at Commit, so an effect after a write
     // would come out ahead of it: the lowering makes every access, store and trap before its first
@@ -515,6 +542,27 @@ struct CallWriter {
         }
     }
 };
+
+inline Terminators::Around Terminators::Jump(std::uint64_t target) const {
+    return {std::format("BIWA_JUMP({});", CallWriter::Hex(target)), ""};
+}
+inline Terminators::Around Terminators::JumpIf(std::uint64_t target) const {
+    return {"if (", std::format(") BIWA_JUMP({});", CallWriter::Hex(target))};
+}
+inline Terminators::Around Terminators::JumpIndirect() const { return {"BIWA_JUMP_INDIRECT(", ");"}; }
+inline Terminators::Around Terminators::CallDirect(std::uint64_t target, std::uint64_t next) const {
+    return {std::format("BIWA_CALL({}, {});", CallWriter::Hex(target), CallWriter::Hex(next)), ""};
+}
+inline Terminators::Around Terminators::CallIndirect(std::uint64_t next) const {
+    return {"BIWA_CALL_INDIRECT(", std::format(", {});", CallWriter::Hex(next))};
+}
+inline Terminators::Around Terminators::Return() const { return {"BIWA_RETURN(", ");"}; }
+inline Terminators::Around Terminators::SupervisorCall(unsigned imm) const {
+    return {std::format("BIWA_SVC({});", CallWriter::Literal(imm)), ""};
+}
+inline std::string Terminators::Trap(a64::Trap trap) const {
+    return trap == a64::Trap::kBreakpoint ? "BIWA_BREAKPOINT();" : "BIWA_ALIGNMENT_FAULT();";
+}
 
 namespace lowering_detail {
 
