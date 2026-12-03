@@ -399,4 +399,10 @@ class Kernel {
 // the code. The kernel must outlive the guest code that calls it.
 void InstallKernel(Kernel* kernel);
 
+// The kernel InstallKernel installed, or null.
+[[nodiscard]] Kernel* InstalledKernel();
+
+// The calling thread's guest thread ID (svcGetThreadId), or 0 when it runs none.
+[[nodiscard]] std::uint64_t CurrentThreadId();
+
 }  // namespace biwa::rt

@@ -50,6 +50,18 @@ MemoryMap::BlockTable::iterator MemoryMap::Split(std::uint64_t address) {
     return blocks_.emplace_hint(std::next(block), address, Block{.properties = block->second.properties});
 }
 
+std::optional<MemoryInfo> MemoryMap::TryQuery(std::uint64_t address) const {
+    if (!space_.Contains(address)) {
+        return Query(address);
+    }
+    const std::unique_lock lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return std::nullopt;
+    }
+    const auto block = std::prev(blocks_.upper_bound(address));
+    return MemoryInfo{.base = block->first, .size = End(block) - block->first, .properties = block->second.properties};
+}
+
 Status MemoryMap::Set(std::uint64_t address, std::uint64_t size, const MemoryProperties& properties, Mapping mapping) {
     if (size == 0 || address % platform::kPageSize != 0 || size % platform::kPageSize != 0 ||
         !space_.Contains(address, size)) {

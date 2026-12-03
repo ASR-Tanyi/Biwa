@@ -17,6 +17,7 @@
 #include "biwa/a64/lowering.h"
 #include "biwa/rt/coverage.h"
 #include "biwa/rt/host_fp.h"
+#include "biwa/rt/report.h"
 
 namespace biwa::rt {
 namespace {
@@ -200,6 +201,7 @@ BiwaLifted* Lookup(std::uint64_t address) {
 
 void Run(BiwaCpu& c, std::uint64_t ret) {
     const HostFpEnvironment host;
+    const RunningGuest running(c);
     EnterLifted(c);
     try {
         if (BiwaLifted* function = Lookup(c.pc)) {
@@ -291,9 +293,11 @@ void rt_host_leave(BiwaCpu* BIWA_RESTRICT c, uint32_t guest) {
 }
 
 void rt_svc(BiwaCpu* BIWA_RESTRICT c, uint32_t imm) {
+    biwa::rt::RecordSvcStart(*c, imm);
     if (const biwa::rt::SupervisorCall handler = biwa::rt::g_supervisor_call.load(std::memory_order_relaxed)) {
         const biwa::rt::HostFp host(*c);
         handler(*c, imm);
+        biwa::rt::RecordSvcEnd(*c);
         return;
     }
     throw biwa::rt::GuestStop(biwa::rt::GuestStop::Kind::kSupervisorCall, imm, c->pc);

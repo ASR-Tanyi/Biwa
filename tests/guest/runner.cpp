@@ -12,12 +12,6 @@
 //        left them behind would show here
 //     <dir>: where the lifted run's coverage goes (coverage/<module>.tsv, biwa/rt/coverage.h)
 
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <sys/mman.h>
-#endif
-
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -38,8 +32,10 @@
 #include "biwa/lift/module.h"
 #include "biwa/nx/nso.h"
 #include "biwa/nx/storage.h"
+#include "biwa/rt/address_space.h"
 #include "biwa/rt/coverage.h"
 #include "biwa/rt/dispatch.h"
+#include "biwa/rt/report.h"
 
 namespace {
 
@@ -63,48 +59,18 @@ biwa::lift::Module LoadProgram() {
     return std::move(*module);
 }
 
-// Memory for the guest at `at` (null: anywhere), or null.
-void* MapMemory(void* at) {
-#ifdef _WIN32
-    return VirtualAlloc(at, kWindowSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
-    void* p = mmap(at, kWindowSize, PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS | (at != nullptr ? MAP_FIXED_NOREPLACE : 0), -1, 0);
-    return p == MAP_FAILED ? nullptr : p;
-#endif
-}
-
-void UnmapMemory(void* p) {
-#ifdef _WIN32
-    VirtualFree(p, 0, MEM_RELEASE);
-#else
-    munmap(p, kWindowSize);
-#endif
-}
-
-// The guest window's first 16 MiB: at the code region's start, or anywhere in builds that reach
-// guest memory at an offset.
+// The guest window's first 16 MiB, committed: the runtime's window (biwa/rt/address_space.h), so at
+// the code region's start, or anywhere in builds that reach guest memory at an offset.
 class Window {
    public:
     Window() {
-#ifdef BIWA_GUEST_OFFSET
-        void* const at = nullptr;
-#else
-        void* const at = reinterpret_cast<void*>(kBase);  // NOLINT(performance-no-int-to-ptr): its address
-#endif
-        void* p = MapMemory(at);
-        if (p == nullptr || (at != nullptr && p != at)) {
-            if (p != nullptr) {
-                UnmapMemory(p);
-            }
+        const biwa::Result<std::byte*> window = biwa::rt::GuestWindow();
+        if (!window || !biwa::rt::CommitGuest(kBase, kWindowSize, biwa::platform::Protection::kReadWrite)) {
             throw std::runtime_error("cannot map guest memory");
         }
-        data_ = static_cast<std::uint8_t*>(p);
-#ifdef BIWA_GUEST_OFFSET
-        biwa_guest_offset = reinterpret_cast<std::uintptr_t>(p) - kBase;
-#endif
+        data_ = static_cast<std::uint8_t*>(sem_host(kBase));
     }
-    ~Window() { UnmapMemory(data_); }
+    ~Window() { [[maybe_unused]] const biwa::Status decommitted = biwa::rt::DecommitGuest(kBase, kWindowSize); }
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
     Window(Window&&) = delete;
@@ -201,6 +167,10 @@ std::string Differences(const Outcome& lifted, const Outcome& interpreted) {
 }
 
 int Main(std::span<char*> args) {
+    // As in a game: the fault handler sees every exception the C++ resumes and stops throw through
+    // lifted code, and must leave them alone.
+    biwa::rt::SetReportGame({}, std::span(biwa_functions, biwa_functions_count));
+    biwa::rt::InstallFaultReports();
     std::uint64_t expected_interpreted = 0;
     std::optional<std::uint64_t> most_guards;
     std::optional<std::string> coverage;

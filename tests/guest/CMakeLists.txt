@@ -19,7 +19,7 @@ target_link_libraries(guest_pack PRIVATE biwa::core LZ4::lz4)
 biwa_warnings(guest_pack)
 
 set(guest_flags --target=aarch64-none-elf -mcpu=cortex-a57 -O2 -ffreestanding -fPIE -fno-stack-protector
-    -funwind-tables -Wall -Wextra -Werror)
+    -funwind-tables -fno-omit-frame-pointer -Wall -Wextra -Werror)  # frame records, as the SDK's code has
 set(guest_c_flags ${guest_flags} -std=c17)
 # C++ with exceptions; the program brings its own runtime for them (unwind.c, cxa.c).
 set(guest_cxx_flags ${guest_flags} -std=c++20 -fexceptions -fno-rtti -nostdinc++)
@@ -120,15 +120,18 @@ biwa_guest_program(hidden SOURCES hidden.c INTERPRETED 1)
 biwa_guest_program(longjmp SOURCES longjmp.c setjmp.S ARGS --most-guards 1)
 biwa_guest_program(exceptions SOURCES exceptions.cpp cxa.c unwind.c unwind_install.S ARGS --most-guards 2)
 
-# biwa_guest_game(<name> MAIN <source>): a game of two modules, built into a game executable by
-# biwa build and Ninja and run as the runtime runs a game: the runtime maps them from the work folder
-# and starts the main thread at rtld (boot_rtld.c), which finds main (<source>) with svcQueryMemory,
-# relocates both, binds main's imports and calls it. The modules are shared objects, as the SDK's
-# are. guest.<name> runs it with the lifted code, guest.<name>.interpreted on the interpreter alone.
+# biwa_guest_game(<name> MAIN <source> [STOPS <case>...]): a game of two modules, built into a game
+# executable by biwa build and Ninja and run as the runtime runs a game: the runtime maps them from
+# the work folder and starts the main thread at rtld (boot_rtld.c), which finds main (<source>) with
+# svcQueryMemory, relocates both, binds main's imports and calls it. The modules are shared objects,
+# as the SDK's are. guest.<name> runs it with the lifted code, guest.<name>.interpreted on the
+# interpreter alone. With STOPS, the game must stop instead, once per case: case n (from 1) runs
+# with a work folder whose program ID ends in byte n, and guest.<name>.<case> (and .interpreted)
+# check the exit code and the report against <name>_expect.cmake (check_stop.cmake).
 set(game_link_flags -shared -Bsymbolic --hash-style=sysv --eh-frame-hdr --build-id=sha1 -z max-page-size=0x1000
     -z norelro -T ${CMAKE_CURRENT_SOURCE_DIR}/link.ld)
 function(biwa_guest_game name)
-    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "MAIN" "")
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "MAIN" "STOPS")
     set(dir ${CMAKE_CURRENT_BINARY_DIR}/${name})
     set(modules "")
     foreach(module rtld main)
@@ -162,8 +165,30 @@ function(biwa_guest_game name)
     biwa_lifted(guest_${name}_lifted ${dir}/port ${dir}/work ${dir}/work/exefs/rtld ${dir}/work/exefs/main
         ${dir}/port/port.json)
     set(game ${dir}/work/build/${guest_game})
-    add_test(NAME guest.${name} COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${game} ${dir}/work)
-    add_test(NAME guest.${name}.interpreted COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${game} --interp ${dir}/work)
+    if(NOT ARG_STOPS)
+        add_test(NAME guest.${name} COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${game} ${dir}/work)
+        add_test(NAME guest.${name}.interpreted COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${game} --interp ${dir}/work)
+        return()
+    endif()
+    set(number 0)
+    set(case_files "")
+    foreach(case IN LISTS ARG_STOPS)
+        math(EXPR number "${number} + 1")
+        set(case_work ${dir}/work-${case})
+        add_custom_command(OUTPUT ${case_work}/npdm.json
+            COMMAND ${CMAKE_COMMAND} -DWORK=${dir}/work -DOUT=${case_work} -DNUMBER=${number}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/stop_work.cmake
+            DEPENDS ${dir}/work/exefs/rtld ${dir}/work/exefs/main stop_work.cmake
+            COMMENT "Making the work folder of ${name}.${case}"
+            VERBATIM)
+        list(APPEND case_files ${case_work}/npdm.json)
+        set(check ${CMAKE_COMMAND} -DGAME=${game} -DWORK=${case_work} -DCASE=${case}
+            -DEXPECT=${CMAKE_CURRENT_SOURCE_DIR}/${name}_expect.cmake "-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}")
+        add_test(NAME guest.${name}.${case} COMMAND ${check} -P ${CMAKE_CURRENT_SOURCE_DIR}/check_stop.cmake)
+        add_test(NAME guest.${name}.${case}.interpreted
+            COMMAND ${check} -DINTERP=--interp -P ${CMAKE_CURRENT_SOURCE_DIR}/check_stop.cmake)
+    endforeach()
+    add_custom_target(guest_${name}_cases ALL DEPENDS ${case_files})
 endfunction()
 
 biwa_guest_game(boot MAIN boot_main.c)
@@ -172,3 +197,4 @@ biwa_guest_game(sync MAIN sync_main.c)
 biwa_guest_game(locks MAIN locks_main.c)
 biwa_guest_game(arbiter MAIN arbiter_main.c)
 biwa_guest_game(memory MAIN memory_main.c)
+biwa_guest_game(stops MAIN stops_main.c STOPS lent no_access read_only break svc info thread)

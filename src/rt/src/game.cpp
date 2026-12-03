@@ -14,6 +14,7 @@
 #include "biwa/rt/address_space.h"
 #include "biwa/rt/kernel.h"
 #include "biwa/rt/loader.h"
+#include "biwa/rt/report.h"
 
 namespace biwa::rt {
 namespace {
@@ -21,16 +22,6 @@ namespace {
 constexpr int kExitStart = 2;
 constexpr int kExitStopped = 3;
 constexpr std::uint64_t kReturn = 0xFFFF'FFFF'FFFF'F000;  // where the first module's entry returns to
-
-// "main+0x1234" for an address in a module, else the address.
-std::string Where(std::span<const BiwaModule> modules, std::uint64_t address) {
-    for (const BiwaModule& module : modules) {
-        if (address >= module.base && address - module.base < module.size) {
-            return std::format("{}+{:#x}", module.name, address - module.base);
-        }
-    }
-    return std::format("{:#x}", address);
-}
 
 }  // namespace
 
@@ -88,6 +79,8 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
         code.resume_sites = {};
     }
     SetCode(code);
+    SetReportGame(tables.modules, tables.code.functions);
+    InstallFaultReports();
     BiwaCpu c{};
     if (Result<std::shared_ptr<Thread>> thread = kernel.StartMainThread(tables.modules.front().base, c); !thread) {
         return fail(thread.error());
@@ -102,7 +95,9 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
         if (stop.kind == GuestStop::Kind::kExitThread) {
             kernel.ExitMainThread();  // the process ends with its last thread
         } else if (stop.kind != GuestStop::Kind::kExit) {
-            err << std::format("biwa: {} ({:#x}) at {}\n", stop.what(), stop.detail, Where(tables.modules, stop.pc));
+            ReportText text;
+            WriteStopReport(text, stop, c, CurrentThreadId());
+            err << text.view();
             code_out = kExitStopped;
         }
     }

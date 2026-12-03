@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+// The guest side of the stop tests (guest.stops.<case>, stops_expect.cmake): the last byte of the
+// program ID (svcGetInfo ProgramId) picks a way to stop, reached through two calls so that the
+// report's backtrace has frames to show. Every case must end the process with the runtime's report
+// (exit code 3); main returning means the case did not stop.
+
+#include <stdint.h>
+
+enum { kPage = 0x1000, kMiB = 0x100000, kStack = 0x10000, kGuard = 0x4000 };
+enum { kStateFree = 0 };
+enum {
+    kLent = 1,      // a read of heap pages lent to the stack region with svcMapMemory
+    kNoAccess = 2,  // a read of heap pages made inaccessible with svcSetMemoryPermission
+    kReadOnly = 3,  // a write to heap pages made read-only
+    kBreak = 4,     // BRK #0x1234
+    kSvc = 5,       // an SVC the runtime does not implement (CallSecureMonitor)
+    kInfo = 6,      // svcGetInfo for something it does not report (ResourceLimit)
+    kThread = 7,    // a read of free memory on a second thread
+};
+enum { kHeapRegion = 4, kStackRegion = 14, kStackRegionSize = 15, kProgramId = 18, kResourceLimit = 9 };
+
+typedef struct MemoryInfo {
+    uint64_t base;
+    uint64_t size;
+    uint32_t state;
+    uint32_t attribute;
+    uint32_t permission;
+    uint32_t ipc_count;
+    uint32_t device_count;
+    uint32_t padding;
+} MemoryInfo;
+
+static uint64_t Info(uint32_t type) {
+    register uint64_t x1 __asm__("x1") = type;
+    register uint64_t x2 __asm__("x2") = 0xFFFF8001;  // the current process
+    register uint64_t x3 __asm__("x3") = 0;
+    register uint64_t x0 __asm__("x0");
+    __asm__ volatile("svc #0x29" : "=r"(x0), "+r"(x1) : "r"(x2), "r"(x3) : "memory");
+    return x0 == 0 ? x1 : 0;
+}
+
+static uint64_t Heap(void) {
+    register uint64_t x0 __asm__("x0");
+    register uint64_t x1 __asm__("x1") = 2 * kMiB;
+    __asm__ volatile("svc #0x1" : "=r"(x0), "+r"(x1) : : "memory");
+    return x1;
+}
+
+static void SetMemoryPermission(uint64_t address, uint64_t size, uint32_t permission) {
+    register uint64_t x0 __asm__("x0") = address;
+    register uint64_t x1 __asm__("x1") = size;
+    register uint64_t x2 __asm__("x2") = permission;
+    __asm__ volatile("svc #0x2" : "+r"(x0) : "r"(x1), "r"(x2) : "memory");
+}
+
+static void MapMemory(uint64_t destination, uint64_t source, uint64_t size) {
+    register uint64_t x0 __asm__("x0") = destination;
+    register uint64_t x1 __asm__("x1") = source;
+    register uint64_t x2 __asm__("x2") = size;
+    __asm__ volatile("svc #0x4" : "+r"(x0) : "r"(x1), "r"(x2) : "memory");
+}
+
+static MemoryInfo Query(uint64_t address) {
+    MemoryInfo info = {0};
+    register uint64_t x0 __asm__("x0") = (uint64_t)&info;
+    register uint64_t x1 __asm__("x1");
+    register uint64_t x2 __asm__("x2") = address;
+    __asm__ volatile("svc #0x6" : "+r"(x0), "=r"(x1) : "r"(x2) : "memory");
+    return info;
+}
+
+static uint32_t CreateAndStart(void (*entry)(uint64_t), uint64_t argument, uint64_t stack_top) {
+    register uint64_t x0 __asm__("x0");
+    register uint64_t x1 __asm__("x1") = (uint64_t)entry;
+    register uint64_t x2 __asm__("x2") = argument;
+    register uint64_t x3 __asm__("x3") = stack_top;
+    register uint64_t x4 __asm__("x4") = 44;
+    register uint64_t x5 __asm__("x5") = (uint32_t)-2;
+    __asm__ volatile("svc #0x8" : "=r"(x0), "+r"(x1) : "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
+    const uint32_t handle = (uint32_t)x1;
+    register uint64_t start __asm__("x0") = handle;
+    __asm__ volatile("svc #0x9" : "+r"(start) : : "memory");
+    return handle;
+}
+
+static void Join(uint32_t handle) {
+    register uint64_t x0 __asm__("x0");
+    register uint64_t x1 __asm__("x1") = (uint64_t)&handle;
+    register uint64_t x2 __asm__("x2") = 1;
+    register uint64_t x3 __asm__("x3") = (uint64_t)-1;
+    __asm__ volatile("svc #0x18" : "=r"(x0), "+r"(x1) : "r"(x2), "r"(x3), "m"(handle) : "memory");
+}
+
+static volatile uint64_t sink;
+static uint8_t thread_stack[0x4000] __attribute__((aligned(16)));
+
+// Leaves: the report finds their caller in x30.
+__attribute__((noinline)) static uint64_t Read(uint64_t address) { return *(volatile uint64_t*)address; }
+__attribute__((noinline)) static void Write(uint64_t address, uint64_t value) { *(volatile uint64_t*)address = value; }
+
+static void ReadOnThread(uint64_t address) {
+    sink = Read(address);
+    __asm__ volatile("svc #0xA" ::: "memory");  // ExitThread
+}
+
+// A free range in the stack region, between guard pages, as the SDK finds one.
+static uint64_t FreeStack(void) {
+    const uint64_t end = Info(kStackRegion) + Info(kStackRegionSize);
+    for (uint64_t at = Info(kStackRegion); at < end;) {
+        const MemoryInfo block = Query(at);
+        if (block.state == kStateFree && block.base + block.size - at >= kStack + (2 * kGuard)) {
+            return at + kGuard;
+        }
+        at = block.base + block.size;
+    }
+    return 0;
+}
+
+__attribute__((noinline)) static void Stop(int which) {
+    switch (which) {
+        case kLent: {
+            const uint64_t heap = Heap();
+            MapMemory(FreeStack(), heap, kStack);
+            sink = Read(heap);
+            break;
+        }
+        case kNoAccess: {
+            const uint64_t heap = Heap();
+            SetMemoryPermission(heap, kPage, 0);
+            sink = Read(heap);
+            break;
+        }
+        case kReadOnly: {
+            const uint64_t heap = Heap();
+            SetMemoryPermission(heap, kPage, 1);
+            Write(heap + 8, 1);
+            break;
+        }
+        case kBreak:
+            __asm__ volatile("brk #0x1234" ::: "memory");
+            break;
+        case kSvc:
+            __asm__ volatile("svc #0x7F" ::: "memory");
+            break;
+        case kInfo:
+            sink = Info(kResourceLimit);
+            break;
+        case kThread:
+            Join(CreateAndStart(ReadOnThread, Info(kHeapRegion) + (64 * kMiB),
+                                (uint64_t)(thread_stack + sizeof thread_stack)));
+            break;
+        default:
+            break;
+    }
+}
+
+__attribute__((noinline)) static void Level2(int which) {
+    Stop(which);
+    sink += 2;
+}
+
+__attribute__((noinline)) static void Level1(int which) {
+    Level2(which);
+    sink += 1;
+}
+
+int main(void) {
+    const int which = (int)(Info(kProgramId) & 0xFF);
+    Level1(which);
+    return 0x40 + which;
+}

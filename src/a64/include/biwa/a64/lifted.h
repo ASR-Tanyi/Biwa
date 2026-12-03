@@ -23,6 +23,16 @@ extern "C" {
 /* A lifted function or a port's takeover of one. */
 typedef void BiwaLifted(BiwaCpu* BIWA_RESTRICT c, uint64_t ret);
 
+/* Lifted functions go into a section of their own, so that a crash report can tell a host pc in
+   lifted code and find its guest function (biwa/rt/report.h). COFF sorts `.text$...` sections by
+   the name after the '$', between the runtime's markers `$biwa_lifted_a` and `$biwa_lifted_z`; ELF
+   linkers give the section __start_ and __stop_ symbols. */
+#ifdef _WIN32
+#define BIWA_LIFTED_CODE __attribute__((section(".text$biwa_lifted_m")))
+#else
+#define BIWA_LIFTED_CODE __attribute__((section("biwa_lifted")))
+#endif
+
 /* A port's hook: called with `c` (pc set to its address) before the instruction it is on. */
 typedef void BiwaHook(BiwaCpu* BIWA_RESTRICT c);
 

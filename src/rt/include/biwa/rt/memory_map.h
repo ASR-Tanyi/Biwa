@@ -112,6 +112,10 @@ class MemoryMap {
     // the end of the space to the end of the 64-bit range (base = end, size = 0 - end).
     [[nodiscard]] MemoryInfo Query(std::uint64_t address) const;
 
+    // Query, unless another thread is changing the map just then (nothing): for fault reports, whose
+    // thread may be the one changing it.
+    [[nodiscard]] std::optional<MemoryInfo> TryQuery(std::uint64_t address) const;
+
     // Gives whole pages [address, address + size) `properties`: blocks are split at both ends,
     // then blocks with equal properties join, except where a mapping starts. Errc::kInvalidArgument
     // for a range that is empty, not page-aligned or not inside the space.

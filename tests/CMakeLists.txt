@@ -103,7 +103,7 @@ biwa_add_test(platform_test
     SOURCES platform/fault_test.cpp platform/process_test.cpp platform/thread_test.cpp platform/virtual_memory_test.cpp
     DEPS platform)
 
-biwa_add_test(rt_address_space_test SOURCES rt/address_space_test.cpp rt/kernel_test.cpp rt/kernel_memory_test.cpp rt/loader_test.cpp DEPS rt)
+biwa_add_test(rt_address_space_test SOURCES rt/address_space_test.cpp rt/kernel_test.cpp rt/kernel_memory_test.cpp rt/loader_test.cpp rt/report_test.cpp DEPS rt)
 
 biwa_add_test(rt_test SOURCES rt/coverage_test.cpp rt/dispatch_test.cpp rt/handles_test.cpp rt/memory_map_test.cpp DEPS rt)
 

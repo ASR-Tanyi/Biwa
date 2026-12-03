@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Biwa contributors
+
+# What the reports of guest.stops.<case> (stops_main.c) must show, as CMake regular expressions
+# (check_stop.cmake): every report has the registers, a backtrace and the thread's last SVCs; on the
+# main thread, the backtrace goes through main's Level1 and Level2 (stop_deep: at least four
+# frames, the stop, Stop, Level2 and Level1).
+set(stop_common
+    "registers"
+    "\n  x0  [0-9a-f]+  x1  [0-9a-f]+"
+    "\n  sp  [0-9a-f]+  pc  [0-9a-f]+  nzcv "
+    "backtrace:\n  #0  [0-9a-f]+ main\\+0x"
+    "last SVCs on this thread, oldest first:")
+set(stop_deep "\n  #3  [0-9a-f]+ main\\+0x")
+set(stop_lent
+    "biwa: thread 1: guest data abort: read of 0x[0-9a-f]+ \\(Normal ---, locked \\(lent by svcMapMemory\\), block "
+    "SVC 0x4 MapMemory\\(0x[0-9a-f]+, 0x[0-9a-f]+, 0x10000, [^)]*\\) -> 0x0 at main\\+0x")
+set(stop_no_access
+    "biwa: thread 1: guest data abort: read of 0x[0-9a-f]+ \\(Normal ---, block "
+    "SVC 0x2 SetMemoryPermission\\(0x[0-9a-f]+, 0x1000, 0x0, ")
+set(stop_read_only
+    "biwa: thread 1: guest data abort: write to 0x[0-9a-f]+8 \\(Normal r--, block ")
+set(stop_break
+    "biwa: thread 1: guest breakpoint BRK #0x1234 at main\\+0x[0-9a-f]+ \\(in main\\+0x")
+set(stop_svc
+    "biwa: thread 1: SVC 0x7f CallSecureMonitor is not implemented at main\\+0x"
+    "SVC 0x7f CallSecureMonitor\\([^)]*\\) did not return at main\\+0x")
+set(stop_info
+    "biwa: thread 1: svcGetInfo type 9 \\(ResourceLimit\\) is not reported yet at main\\+0x"
+    "SVC 0x29 GetInfo\\(0x[0-9a-f]+, 0x9, 0xffff8001, [^)]*\\) did not return")
+set(stop_thread
+    "biwa: thread 2: guest data abort: read of 0x[0-9a-f]+ \\(Free ---, block ")

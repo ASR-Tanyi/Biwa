@@ -95,7 +95,7 @@ class Emitter final : public a64::Terminators {
         CallWriter writer;
         writer.terminators = this;
         writer.fast_fp = options_.fast_fp;
-        writer.text = std::format("void {}(BiwaCpu* restrict c, uint64_t ret) {{\n",
+        writer.text = std::format("BIWA_LIFTED_CODE void {}(BiwaCpu* restrict c, uint64_t ret) {{\n",
                                   FunctionName(base + function.entry, options_));
         for (std::size_t i = 0; i < function.blocks.size(); ++i) {
             const Block& block = function.blocks[i];

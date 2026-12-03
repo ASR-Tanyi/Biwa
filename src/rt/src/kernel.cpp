@@ -15,9 +15,11 @@
 #include <utility>
 
 #include "biwa/a64/a64_sem.h"
+#include "biwa/platform/fault.h"
 #include "biwa/platform/virtual_memory.h"
 #include "biwa/rt/address_space.h"
 #include "biwa/rt/dispatch.h"
+#include "biwa/rt/report.h"
 
 namespace biwa::rt {
 namespace {
@@ -252,9 +254,10 @@ void Kernel::RunThread(const std::shared_ptr<Thread>& thread) {
             std::_Exit(0);
         }
         if (stop.kind != GuestStop::Kind::kExitThread) {
-            std::fprintf(stderr, "biwa: thread %llu: %s (%#x) at %#llx\n", static_cast<unsigned long long>(thread->id),
-                         stop.what(), stop.detail, static_cast<unsigned long long>(stop.pc));
+            ReportText text;
+            WriteStopReport(text, stop, c, thread->id);
             std::fflush(nullptr);
+            platform::WriteError(text.view());
             std::_Exit(3);
         }
     }
@@ -1165,5 +1168,9 @@ void InstallKernel(Kernel* kernel) {
     g_kernel.store(kernel, std::memory_order_release);
     SetSupervisorCall(kernel != nullptr ? CallKernel : nullptr);
 }
+
+Kernel* InstalledKernel() { return g_kernel.load(std::memory_order_acquire); }
+
+std::uint64_t CurrentThreadId() { return t_current != nullptr ? t_current->id : 0; }
 
 }  // namespace biwa::rt
