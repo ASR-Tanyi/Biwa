@@ -7,6 +7,7 @@
 #include <cstdint>
 
 #include "biwa/a64/cpu.h"
+#include "biwa/rt/handles.h"
 #include "biwa/rt/memory_map.h"
 
 // Horizon's kernel as guest code reaches it, through SVCs (docs/design/05-runtime-os.md, "SVCs"):
@@ -21,9 +22,6 @@ inline constexpr std::uint32_t kResultInvalidHandle = 0xE401;       // 114
 inline constexpr std::uint32_t kResultInvalidPointer = 0xE601;      // 115
 inline constexpr std::uint32_t kResultInvalidCombination = 0xE801;  // 116
 inline constexpr std::uint32_t kResultInvalidEnumValue = 0xF001;    // 120
-
-inline constexpr std::uint32_t kInvalidHandle = 0;
-inline constexpr std::uint32_t kCurrentProcessHandle = 0xFFFF8001;  // a pseudo-handle
 
 // svcGetInfo's info types (svc::InfoType).
 enum class InfoType : std::uint32_t {  // NOLINT(performance-enum-size): the SVC takes a u32 and casts it

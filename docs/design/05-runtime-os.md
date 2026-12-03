@@ -65,7 +65,7 @@ Implemented to Horizon's exact rules (Atmosphère's kernel is the reference for 
 
 ## Handles and objects
 
-Per-process handle table with generation bits; pseudo-handles `0xFFFF8000` (current thread) and `0xFFFF8001` (current process). Objects: thread, process, readable / writable event, client session, shared memory, transfer memory, and the few device objects nvdrv needs.
+Per-process handle table with generation bits; pseudo-handles `0xFFFF8000` (current thread) and `0xFFFF8001` (current process). Handles have Horizon's values, since the SDK keeps them (a thread's handle tags the mutexes it owns): the entry's index in bits 0–14 and a serial number from 1 in bits 15–29, entries taken from the top of the table down, the table's size from the NPDM (`biwa/rt/handles.h`). Objects: thread, process, readable / writable event, client session, shared memory, transfer memory, and the few device objects nvdrv needs.
 
 ## SVCs
 
