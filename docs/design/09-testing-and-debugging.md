@@ -38,7 +38,7 @@ Small AArch64 programs in `tests/guest/`, compiled and linked with the same LLVM
 
 They are written from scratch for Biwa and contain no Nintendo code.
 
-Under `linux-tsan`, the guest's own synchronisation is invisible to ThreadSanitizer: lifted code reads and writes guest memory with plain volatile accesses, so a spin loop on a flag another thread sets, correct on the console, is reported as a data race. The guest programs that share memory between threads either run outside that preset or, when they get there, through a TSan-only build of the accessors with relaxed atomics (aligned accesses only; unaligned ones stay volatile).
+Under `linux-tsan`, the guest's own synchronisation is invisible to ThreadSanitizer: lifted code reads and writes guest memory with plain volatile accesses, so a spin loop on a flag another thread sets, correct on the console, is reported as a data race. So TSan builds (`BIWA_TSAN`) reach aligned guest memory with relaxed atomics, in the interpreter and the runtime; unaligned accesses stay volatile. Lifted code is not instrumented, so TSan sees the runtime's own races there, and the guest's through the interpreter (`--interp`).
 
 ### Runtime and services ([05](05-runtime-os.md))
 

@@ -14,6 +14,11 @@ if(BIWA_SANITIZE)
     add_link_options(-fsanitize=${BIWA_SANITIZE})
 endif()
 
+# ThreadSanitizer builds reach aligned guest memory with relaxed atomics (biwa/a64/a64_sem.h).
+if(BIWA_SANITIZE MATCHES "thread")
+    add_compile_definitions(BIWA_TSAN)
+endif()
+
 # AddressSanitizer's shadow covers the guest window's address, so its builds reach guest memory at
 # an offset (biwa_guest_offset in biwa/a64/a64_sem.h).
 if(BIWA_SANITIZE MATCHES "address")

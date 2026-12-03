@@ -472,9 +472,26 @@ typedef uint32_t sem_u32u __attribute__((aligned(1), may_alias));
 typedef uint64_t sem_u64u __attribute__((aligned(1), may_alias));
 typedef uint8_t sem_u8x16u __attribute__((vector_size(16), aligned(1), may_alias));
 
-/* The `bytes` (1, 2, 4 or 8) at `address`, zero-extended. */
+/* The `bytes` (1, 2, 4 or 8) at `address`, zero-extended. In ThreadSanitizer builds (BIWA_TSAN)
+   aligned accesses are relaxed atomics: the guest's own synchronisation (exclusives, barriers) is
+   invisible to TSan, so plain accesses that are correct on the console would be reported as races.
+   Unaligned ones stay plain (docs/design/09-testing-and-debugging.md). */
 static inline uint64_t sem_read(uint64_t address, unsigned bytes) {
     const volatile void* guest = sem_host(address);
+#ifdef BIWA_TSAN
+    if ((address & (bytes - 1)) == 0) {
+        switch (bytes) {
+            case 1:
+                return __atomic_load_n((const volatile uint8_t*)guest, __ATOMIC_RELAXED);
+            case 2:
+                return __atomic_load_n((const volatile uint16_t*)guest, __ATOMIC_RELAXED);
+            case 4:
+                return __atomic_load_n((const volatile uint32_t*)guest, __ATOMIC_RELAXED);
+            default:
+                return __atomic_load_n((const volatile uint64_t*)guest, __ATOMIC_RELAXED);
+        }
+    }
+#endif
     switch (bytes) {
         case 1:
             return *(const volatile uint8_t*)guest;
@@ -487,9 +504,27 @@ static inline uint64_t sem_read(uint64_t address, unsigned bytes) {
     }
 }
 
-/* The low `bytes` (1, 2, 4 or 8) of `value` to `address`. */
+/* The low `bytes` (1, 2, 4 or 8) of `value` to `address` (relaxed atomics as sem_read's). */
 static inline void sem_write(uint64_t address, unsigned bytes, uint64_t value) {
     volatile void* guest = sem_host(address);
+#ifdef BIWA_TSAN
+    if ((address & (bytes - 1)) == 0) {
+        switch (bytes) {
+            case 1:
+                __atomic_store_n((volatile uint8_t*)guest, (uint8_t)value, __ATOMIC_RELAXED);
+                return;
+            case 2:
+                __atomic_store_n((volatile uint16_t*)guest, (uint16_t)value, __ATOMIC_RELAXED);
+                return;
+            case 4:
+                __atomic_store_n((volatile uint32_t*)guest, (uint32_t)value, __ATOMIC_RELAXED);
+                return;
+            default:
+                __atomic_store_n((volatile uint64_t*)guest, value, __ATOMIC_RELAXED);
+                return;
+        }
+    }
+#endif
     switch (bytes) {
         case 1:
             *(volatile uint8_t*)guest = (uint8_t)value;
