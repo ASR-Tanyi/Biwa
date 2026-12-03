@@ -77,10 +77,12 @@ __attribute__((noreturn)) static void ExitThread(void) {
     __builtin_unreachable();
 }
 
-static void Yield(void) {
-    register uint64_t x0 __asm__("x0") = 0;
+static void Sleep(int64_t nanoseconds) {
+    register uint64_t x0 __asm__("x0") = (uint64_t)nanoseconds;
     __asm__ volatile("svc #0xB" : "+r"(x0) : : "memory");
 }
+
+static void Yield(void) { Sleep(0); }
 
 // Worker 0 waits for the event; worker 1 waits with no handles until it is cancelled.
 static void Worker(uint64_t index) {
@@ -96,9 +98,7 @@ static void WaitStarted(uint64_t index) {
     while (__atomic_load_n(&started[index], __ATOMIC_ACQUIRE) == 0) {
         Yield();
     }
-    for (int i = 0; i < 20; ++i) {  // let it reach its wait
-        Yield();
-    }
+    Sleep(20000000);  // 20 ms to reach its wait (20 yields were not always enough under load)
 }
 
 int main(void) {
