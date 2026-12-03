@@ -7,6 +7,8 @@
 #include <system_error>
 #include <utility>
 
+#include "biwa/platform/fault.h"
+
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -19,12 +21,14 @@ namespace {
 #ifdef _WIN32
 DWORD WINAPI Trampoline(LPVOID body) {
     const std::unique_ptr<std::function<void()>> run(static_cast<std::function<void()>*>(body));
+    PrepareThreadForFaults();
     (*run)();
     return 0;
 }
 #else
 void* Trampoline(void* body) {
     const std::unique_ptr<std::function<void()>> run(static_cast<std::function<void()>*>(body));
+    PrepareThreadForFaults();
     (*run)();
     return nullptr;
 }

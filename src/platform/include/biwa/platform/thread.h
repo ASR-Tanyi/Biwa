@@ -26,7 +26,8 @@ class HostThread {
     HostThread(HostThread&& other) noexcept;
     HostThread& operator=(HostThread&& other) noexcept;
 
-    // Starts `body` on a new thread with `stack_size` bytes of stack reserved. Errc::kIo when the
+    // Starts `body` on a new thread with `stack_size` bytes of stack reserved, prepared for fault
+    // handlers (PrepareThreadForFaults, biwa/platform/fault.h). Errc::kIo when the
     // system would not start it.
     static Result<HostThread> Start(std::function<void()> body, std::size_t stack_size = kGuestThreadStack);
 
