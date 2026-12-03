@@ -58,6 +58,7 @@ TEST(HandleTableTest, ClosesHandlesAndReusesTheirEntries) {
     const std::uint32_t first = Added(table, std::make_shared<Thing>(1));
     const std::uint32_t second = Added(table, std::make_shared<Thing>(2));
     EXPECT_EQ(table.count(), 2U);
+    EXPECT_FALSE(table.Remove(first | 0x4000'0000));  // as pseudo-handles have: not closed
     EXPECT_TRUE(table.Remove(first));
     EXPECT_FALSE(table.Remove(first));
     EXPECT_EQ(table.Get(first), nullptr);

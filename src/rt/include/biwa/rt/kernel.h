@@ -30,6 +30,9 @@ inline constexpr std::uint32_t kResultInvalidCoreId = 0xE201;       // 113
 inline constexpr std::uint32_t kResultInvalidHandle = 0xE401;       // 114
 inline constexpr std::uint32_t kResultInvalidPointer = 0xE601;      // 115
 inline constexpr std::uint32_t kResultInvalidCombination = 0xE801;  // 116
+inline constexpr std::uint32_t kResultTimedOut = 0xEA01;            // 117
+inline constexpr std::uint32_t kResultCancelled = 0xEC01;           // 118
+inline constexpr std::uint32_t kResultOutOfRange = 0xEE01;          // 119
 inline constexpr std::uint32_t kResultInvalidEnumValue = 0xF001;    // 120
 inline constexpr std::uint32_t kResultInvalidState = 0xFA01;        // 125
 
@@ -89,12 +92,24 @@ struct ProcessInfo {
     bool is_application = true;
 };
 
+class Thread;
+
+// What svcWaitSynchronization waits for: threads (signaled once they exit) and readable events.
+// Its state and its waiters are the kernel's, under its lock.
+class SyncObject : public KernelObject {
+   public:
+    [[nodiscard]] virtual bool IsSignaled() const = 0;
+    std::vector<Thread*> waiters;  // threads waiting for it, in the order they began
+};
+
 // A guest thread as the kernel knows it. Each runs on a host thread of its own
 // (platform::HostThread); the main thread on the one that boots the game. Fields after `id` are
 // the kernel's to change, under its lock.
-class Thread : public KernelObject {
+class Thread : public SyncObject {
    public:
     enum class State : std::uint8_t { kCreated, kRunning, kExited };
+
+    [[nodiscard]] bool IsSignaled() const override { return state == State::kExited; }
 
     std::uint64_t id = 0;  // svcGetThreadId
     std::uint64_t entry = 0;
@@ -105,7 +120,29 @@ class Thread : public KernelObject {
     std::int32_t ideal_core = 0;  // or -1: any
     std::uint64_t affinity_mask = 0;
     State state = State::kCreated;
+    bool started = false;  // by svcStartThread (not the main thread)
     platform::HostThread host;
+
+    // svcWaitSynchronization's state.
+    std::condition_variable wake;
+    SyncObject* synced = nullptr;  // the object that ended its wait
+    bool waiting = false;          // in svcWaitSynchronization, so svcCancelSynchronization ends it
+    bool cancelled = false;        // svcCancelSynchronization ended its wait
+    bool cancel_pending = false;   // svcCancelSynchronization came while it was not waiting
+};
+
+// An event's readable end (Horizon's KReadableEvent): what threads wait for. Manual reset: waking
+// threads does not clear it.
+class ReadableEvent : public SyncObject {
+   public:
+    [[nodiscard]] bool IsSignaled() const override { return signaled; }
+    bool signaled = false;
+};
+
+// An event (Horizon's KEvent), named by its writable handle: it signals and clears its readable end.
+class Event : public KernelObject {
+   public:
+    std::shared_ptr<ReadableEvent> readable = std::make_shared<ReadableEvent>();
 };
 
 // svcCreateThread's and svcSetThreadCoreMask's special cores.
@@ -175,8 +212,33 @@ class Kernel {
     // svcGetThreadId (0x25): w1 = the thread; w0, x1 = its ID.
     void GetThreadId(BiwaCpu& c) const;
 
-    // Waits until every thread the game started has exited (the main thread's svcExitThread).
+    // Handles and synchronisation, as Horizon's.
+    // svcCloseHandle (0x16): w0 = a handle in the table (not a pseudo-handle).
+    void CloseHandle(BiwaCpu& c);
+    // svcCreateEvent (0x45): w0, w1 = the writable handle (the event), w2 = the readable one.
+    void CreateEvent(BiwaCpu& c);
+    // svcSignalEvent (0x11): w0 = a writable handle.
+    void SignalEvent(BiwaCpu& c);
+    // svcClearEvent (0x12): w0 = either handle of an event; clearing a clear event succeeds.
+    void ClearEvent(BiwaCpu& c);
+    // svcResetSignal (0x17): w0 = a readable handle (or the process's, never signaled here);
+    // InvalidState when it was not signaled.
+    void ResetSignal(BiwaCpu& c);
+    // svcWaitSynchronization (0x18): x1 = the handles (0 to 64; duplicates allowed), w2 = how many,
+    // x3 = the timeout in nanoseconds (0: poll, negative: none). Returns w0, w1 = the index of the
+    // object that ended the wait: one already signaled (the lowest), else the first to signal.
+    // Order as Horizon's: signaled objects, then a zero timeout (TimedOut), then a cancellation
+    // pending since the thread last waited (Cancelled, and the cancellation is spent).
+    void WaitSynchronization(BiwaCpu& c);
+    // svcCancelSynchronization (0x19): w0 = a thread: ends its svcWaitSynchronization with
+    // Cancelled, or, when it is not in one, makes its next one end so.
+    void CancelSynchronization(BiwaCpu& c);
+
+    // Waits until every thread the game started has exited.
     void WaitForThreads();
+    // The current thread (the main one) has called svcExitThread: marks it exited, then waits as
+    // WaitForThreads.
+    void ExitMainThread();
     [[nodiscard]] std::uint32_t RunningThreads() const;
 
     // svcQueryMemory (0x06): x0 = where to write the 0x28-byte svc::MemoryInfo, x2 = the address.
@@ -193,6 +255,10 @@ class Kernel {
     [[nodiscard]] std::shared_ptr<Thread> ThreadOf(std::uint32_t handle) const;
     // Runs a started thread on its host thread until it exits.
     void RunThread(const std::shared_ptr<Thread>& thread);
+    // Marks a thread exited and wakes those waiting for it (under the lock).
+    void ThreadExited(Thread& thread);
+    // Ends the waits `object` signals (under the lock).
+    static void Notify(SyncObject& object);
 
     // Maps `size` bytes for the kernel in `region` between guard pages, committed read-write.
     Result<std::uint64_t> MapKernelPages(Region region, std::uint64_t size, MemoryState state);

@@ -168,3 +168,4 @@ endfunction()
 
 biwa_guest_game(boot MAIN boot_main.c)
 biwa_guest_game(threads MAIN threads_main.c)
+biwa_guest_game(sync MAIN sync_main.c)

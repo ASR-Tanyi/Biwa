@@ -3,6 +3,7 @@
 
 #include "biwa/rt/kernel.h"
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -38,6 +39,7 @@ constexpr std::int32_t kLowestPriority = 63;
 constexpr std::int32_t kCores = 4;                      // Horizon's virtual cores
 constexpr std::uint32_t kResultOutOfResource = 0xCE01;  // 103
 constexpr std::uint32_t kResultOutOfHandles = 0xD201;   // 105
+constexpr std::int32_t kMaxWaitHandles = 64;
 
 thread_local std::shared_ptr<Thread> t_current;  // the guest thread this host thread runs
 
@@ -204,6 +206,7 @@ void Kernel::StartThread(BiwaCpu& c) {
     }
     thread->host = std::move(*host);
     thread->state = Thread::State::kRunning;
+    thread->started = true;
     threads_.push_back(thread);
     ++running_;
     c.x[0] = kResultSuccess;
@@ -235,12 +238,185 @@ void Kernel::RunThread(const std::shared_ptr<Thread>& thread) {
         }
     }
     t_current.reset();
-    {
-        const std::scoped_lock lock(mutex_);
-        thread->state = Thread::State::kExited;
+    const std::scoped_lock lock(mutex_);
+    ThreadExited(*thread);
+}
+
+void Kernel::ThreadExited(Thread& thread) {
+    thread.state = Thread::State::kExited;
+    Notify(thread);
+    if (thread.started) {
         --running_;
         exited_.notify_all();
     }
+}
+
+void Kernel::Notify(SyncObject& object) {
+    if (!object.IsSignaled()) {
+        return;
+    }
+    for (Thread* const waiter : object.waiters) {
+        if (waiter->synced == nullptr && !waiter->cancelled) {
+            waiter->synced = &object;
+            waiter->wake.notify_one();
+        }
+    }
+}
+
+void Kernel::ExitMainThread() {
+    {
+        const std::scoped_lock lock(mutex_);
+        if (t_current != nullptr) {
+            ThreadExited(*t_current);
+        }
+    }
+    WaitForThreads();
+}
+
+void Kernel::CloseHandle(BiwaCpu& c) { c.x[0] = handles_.Remove(W(c.x[0])) ? kResultSuccess : kResultInvalidHandle; }
+
+void Kernel::CreateEvent(BiwaCpu& c) {
+    auto event = std::make_shared<Event>();
+    std::shared_ptr<ReadableEvent> readable = event->readable;
+    const std::optional<std::uint32_t> write = handles_.Add(std::move(event));
+    const std::optional<std::uint32_t> read = write ? handles_.Add(std::move(readable)) : std::nullopt;
+    if (!read) {
+        if (write) {
+            handles_.Remove(*write);
+        }
+        c.x[0] = kResultOutOfHandles;
+        c.x[1] = 0;
+        c.x[2] = 0;
+        return;
+    }
+    c.x[0] = kResultSuccess;
+    c.x[1] = *write;
+    c.x[2] = *read;
+}
+
+void Kernel::SignalEvent(BiwaCpu& c) {
+    const std::shared_ptr<Event> event = handles_.Get<Event>(W(c.x[0]));
+    if (event == nullptr) {
+        c.x[0] = kResultInvalidHandle;
+        return;
+    }
+    const std::scoped_lock lock(mutex_);
+    if (!event->readable->signaled) {
+        event->readable->signaled = true;
+        Notify(*event->readable);
+    }
+    c.x[0] = kResultSuccess;
+}
+
+void Kernel::ClearEvent(BiwaCpu& c) {
+    const std::uint32_t handle = W(c.x[0]);
+    std::shared_ptr<ReadableEvent> readable = handles_.Get<ReadableEvent>(handle);
+    if (const std::shared_ptr<Event> event = handles_.Get<Event>(handle)) {
+        readable = event->readable;
+    }
+    if (readable == nullptr) {
+        c.x[0] = kResultInvalidHandle;
+        return;
+    }
+    const std::scoped_lock lock(mutex_);
+    readable->signaled = false;
+    c.x[0] = kResultSuccess;
+}
+
+void Kernel::ResetSignal(BiwaCpu& c) {
+    const std::uint32_t handle = W(c.x[0]);
+    const std::shared_ptr<ReadableEvent> readable = handles_.Get<ReadableEvent>(handle);
+    if (readable == nullptr) {
+        // The process is signaled when its state changes, which a game's own never does here.
+        c.x[0] = handle == kCurrentProcessHandle ? kResultInvalidState : kResultInvalidHandle;
+        return;
+    }
+    const std::scoped_lock lock(mutex_);
+    c.x[0] = readable->signaled ? kResultSuccess : kResultInvalidState;
+    readable->signaled = false;
+}
+
+void Kernel::WaitSynchronization(BiwaCpu& c) {
+    const std::uint64_t array = c.x[1];
+    const std::int32_t count = Signed(c.x[2]);
+    const auto timeout = static_cast<std::int64_t>(c.x[3]);
+    const auto finish = [&](std::uint32_t result, std::int32_t index) {
+        c.x[0] = result;
+        c.x[1] = static_cast<std::uint32_t>(index);
+    };
+    if (count < 0 || count > kMaxWaitHandles) {
+        return finish(kResultOutOfRange, -1);
+    }
+    const auto size = static_cast<std::uint64_t>(count) * 4;
+    if (count > 0 && !memory_.HasPermission(array, size, kPermissionRead)) {
+        return finish(kResultInvalidPointer, -1);
+    }
+    // Each object is held here, so closing its handle meanwhile does not end it.
+    std::vector<std::shared_ptr<SyncObject>> objects;
+    objects.reserve(static_cast<std::size_t>(count));
+    for (std::int32_t i = 0; i < count; ++i) {
+        objects.push_back(
+            handles_.Get<SyncObject>(W(sem_read(array + (std::uint64_t{4} * static_cast<std::uint64_t>(i)), 4))));
+        if (objects.back() == nullptr) {
+            return finish(kResultInvalidHandle, -1);
+        }
+    }
+    const std::shared_ptr<Thread> self = t_current;
+    if (self == nullptr) {
+        throw GuestStop(GuestStop::Kind::kSupervisorCall, 0x18, c.pc);  // only guest threads wait
+    }
+
+    std::unique_lock lock(mutex_);
+    for (std::size_t i = 0; i < objects.size(); ++i) {
+        if (objects[i]->IsSignaled()) {
+            return finish(kResultSuccess, static_cast<std::int32_t>(i));
+        }
+    }
+    if (timeout == 0) {
+        return finish(kResultTimedOut, -1);
+    }
+    if (self->cancel_pending) {
+        self->cancel_pending = false;
+        return finish(kResultCancelled, -1);
+    }
+    for (const std::shared_ptr<SyncObject>& object : objects) {
+        object->waiters.push_back(self.get());
+    }
+    self->synced = nullptr;
+    self->cancelled = false;
+    self->waiting = true;
+    const auto woken = [&] { return self->synced != nullptr || self->cancelled; };
+    if (timeout < 0) {
+        self->wake.wait(lock, woken);
+    } else {
+        self->wake.wait_for(lock, std::chrono::nanoseconds(timeout), woken);
+    }
+    self->waiting = false;
+    for (const std::shared_ptr<SyncObject>& object : objects) {
+        std::erase(object->waiters, self.get());
+    }
+    if (self->synced != nullptr) {
+        const auto found =
+            std::ranges::find_if(objects, [&](const auto& object) { return object.get() == self->synced; });
+        return finish(kResultSuccess, static_cast<std::int32_t>(found - objects.begin()));
+    }
+    return finish(self->cancelled ? kResultCancelled : kResultTimedOut, -1);
+}
+
+void Kernel::CancelSynchronization(BiwaCpu& c) {
+    const std::shared_ptr<Thread> thread = ThreadOf(W(c.x[0]));
+    if (thread == nullptr) {
+        c.x[0] = kResultInvalidHandle;
+        return;
+    }
+    const std::scoped_lock lock(mutex_);
+    if (thread->waiting && thread->synced == nullptr) {
+        thread->cancelled = true;
+        thread->wake.notify_one();
+    } else {
+        thread->cancel_pending = true;
+    }
+    c.x[0] = kResultSuccess;
 }
 
 void Kernel::WaitForThreads() {
@@ -373,6 +549,27 @@ void Kernel::SupervisorCall(BiwaCpu& c, std::uint32_t imm) {
             return;
         case 0x0A:  // ExitThread
             throw GuestStop(GuestStop::Kind::kExitThread, 0, c.pc);
+        case 0x11:
+            SignalEvent(c);
+            return;
+        case 0x12:
+            ClearEvent(c);
+            return;
+        case 0x16:
+            CloseHandle(c);
+            return;
+        case 0x17:
+            ResetSignal(c);
+            return;
+        case 0x18:
+            WaitSynchronization(c);
+            return;
+        case 0x19:
+            CancelSynchronization(c);
+            return;
+        case 0x45:
+            CreateEvent(c);
+            return;
         case 0x0B:
             SleepThread(c);
             return;

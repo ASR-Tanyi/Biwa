@@ -54,6 +54,9 @@ std::shared_ptr<KernelObject> HandleTable::Get(std::uint32_t handle) const {
 }
 
 bool HandleTable::Remove(std::uint32_t handle) {
+    if ((handle >> 30) != 0) {  // pseudo-handles too: Horizon closes only handles without those bits
+        return false;
+    }
     std::shared_ptr<KernelObject> closed;  // released after the lock, in case its end takes others
     const std::scoped_lock lock(mutex_);
     const std::int32_t index = Find(handle);

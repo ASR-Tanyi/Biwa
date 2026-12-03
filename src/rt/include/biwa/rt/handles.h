@@ -52,7 +52,8 @@ class HandleTable {
         return std::dynamic_pointer_cast<T>(Get(handle));
     }
 
-    // Closes a handle; false when it is not one in the table.
+    // Closes a handle; false when it is not one in the table, or has either top bit set (as
+    // pseudo-handles have).
     bool Remove(std::uint32_t handle);
 
     [[nodiscard]] std::uint32_t size() const { return static_cast<std::uint32_t>(entries_.size()); }

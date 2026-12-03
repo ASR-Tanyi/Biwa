@@ -100,7 +100,7 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
         code_out = static_cast<int>(c.x[0] & 0xFF);
     } catch (const GuestStop& stop) {
         if (stop.kind == GuestStop::Kind::kExitThread) {
-            kernel.WaitForThreads();  // the process ends with its last thread
+            kernel.ExitMainThread();  // the process ends with its last thread
         } else if (stop.kind != GuestStop::Kind::kExit) {
             err << std::format("biwa: {} ({:#x}) at {}\n", stop.what(), stop.detail, Where(tables.modules, stop.pc));
             code_out = kExitStopped;

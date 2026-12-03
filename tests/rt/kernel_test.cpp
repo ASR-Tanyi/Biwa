@@ -333,6 +333,21 @@ TEST_F(KernelTest, CreatesAndStartsThreads) {
     biwa::rt::InstallKernel(nullptr);
 }
 
+// The writable handle (the event) is made first, then the readable one, as Horizon makes them.
+TEST_F(KernelTest, CreatesEventsWithTheirWritableHandleFirst) {
+    BiwaCpu c{};
+    kernel_.SupervisorCall(c, 0x45);
+    EXPECT_EQ(c.x[0], biwa::rt::kResultSuccess);
+    EXPECT_EQ(c.x[1], 0x83FFU);
+    EXPECT_EQ(c.x[2], 0x103FEU);
+    const auto event = kernel_.handles().Get<biwa::rt::Event>(0x83FF);
+    ASSERT_NE(event, nullptr);
+    EXPECT_EQ(kernel_.handles().Get<biwa::rt::ReadableEvent>(0x103FE), event->readable);
+    c.x[0] = 0x83FF;
+    kernel_.SupervisorCall(c, 0x11);
+    EXPECT_TRUE(event->readable->IsSignaled());
+}
+
 TEST_F(KernelTest, StopsWhenTheGameEndsItsProcess) {
     BiwaCpu c{};
     try {

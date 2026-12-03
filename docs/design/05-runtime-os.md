@@ -62,7 +62,7 @@ Implemented to Horizon's exact rules (Atmosphère's kernel is the reference for 
 - Condition variables: `svcWaitProcessWideKeyAtomic` / `svcSignalProcessWideKey`.
 - Address arbiter: `svcWaitForAddress` (wait if less than, decrement and wait if less than, wait if equal) and `svcSignalToAddress` (signal, signal and increment if equal, signal and modify by waiting count if equal).
 - One host wait table keyed by guest address, with priority-ordered wake-ups as Horizon does them.
-- `svcWaitSynchronization` over events, threads and sessions, with timeouts and `svcCancelSynchronization`; with no handles it is a sleep that cancellation can end.
+- `svcWaitSynchronization` over events, threads and sessions, with timeouts and `svcCancelSynchronization`; with no handles it is a sleep that cancellation can end. Its checks come in Horizon's order: an object already signaled (the lowest index; duplicates are allowed), then a zero timeout (`TimedOut`), then a cancellation that came while the thread was not waiting (`Cancelled`, and it is spent). Otherwise the index is that of the first object to signal. The objects are held for the wait, so a handle closed meanwhile does not end what it named. Events are manual-reset: the writable handle signals and clears, the readable one is waited on, `svcClearEvent` takes either and always succeeds, `svcResetSignal` takes the readable one and fails with `InvalidState` when it was not signaled. A thread is signaled once it exits.
 
 ## Handles and objects
 
