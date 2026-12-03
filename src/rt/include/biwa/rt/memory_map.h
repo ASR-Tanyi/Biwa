@@ -48,6 +48,16 @@ enum class MemoryState : std::uint8_t {
     kInsecure = 0x17,
 };
 
+// What the kernel lets the SVCs do with pages of a state: the capability bits Horizon's own
+// states carry above the svc::MemoryState (KMemoryState).
+inline constexpr std::uint32_t kStateCanReprotect = 1U << 8;
+inline constexpr std::uint32_t kStateCanAlias = 1U << 15;
+inline constexpr std::uint32_t kStateCanChangeAttribute = 1U << 24;
+inline constexpr std::uint32_t kStateCanPermissionLock = 1U << 27;
+
+// The kernel's state for an svc::MemoryState: its value and capability bits, as Horizon has them.
+[[nodiscard]] std::uint32_t KernelState(MemoryState state);
+
 // svc::MemoryPermission bits.
 inline constexpr std::uint32_t kPermissionNone = 0;
 inline constexpr std::uint32_t kPermissionRead = 1;
@@ -87,6 +97,8 @@ enum class Mapping : std::uint8_t {
     kUnchanged,  // the same mappings, other properties (permissions, attributes)
     kMap,        // a new mapping starts at the range
     kUnmap,      // the range is mapped no longer and joins its neighbours like any pages
+    kLock,       // pages lent by svcMapMemory start at the range (KMemoryBlockDisableMergeAttribute_Locked)
+    kUnlock,     // the range is lent no longer
 };
 
 class MemoryMap {
@@ -114,6 +126,10 @@ class MemoryMap {
     // Whether every page of [address, address + size) has all of `permission`.
     [[nodiscard]] bool HasPermission(std::uint64_t address, std::uint64_t size, std::uint32_t permission) const;
 
+    // The properties every page of [address, address + size) shares, or nothing when the range
+    // spans blocks that differ (or leaves the space).
+    [[nodiscard]] std::optional<MemoryProperties> Uniform(std::uint64_t address, std::uint64_t size) const;
+
     // Every block, in address order.
     [[nodiscard]] std::vector<MemoryInfo> Blocks() const;
 
@@ -121,9 +137,12 @@ class MemoryMap {
     [[nodiscard]] std::uint64_t SizeOf(MemoryState state) const;
 
    private:
+    static constexpr std::uint8_t kSeparateMapping = 1;  // KMemoryBlockDisableMergeAttribute_Normal
+    static constexpr std::uint8_t kSeparateLocked = 2;   // KMemoryBlockDisableMergeAttribute_Locked
+
     struct Block {
         MemoryProperties properties;
-        bool separate = false;  // starts a mapping: never joins the block before it
+        std::uint8_t separate = 0;  // starts a mapping or lent pages (kSeparate*): never joins the block before it
     };
     using BlockTable = std::map<std::uint64_t, Block>;  // by base; a block ends where the next starts
 

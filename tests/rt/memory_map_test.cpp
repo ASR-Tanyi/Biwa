@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace {
@@ -100,6 +102,53 @@ TEST(MemoryMapTest, JoinsOnlyWhenEveryPropertyMatches) {
         ASSERT_TRUE(pages.Set(kSpace.base + kPage, kPage, kHeap));
         EXPECT_EQ(pages.Query(kSpace.base), (MemoryInfo{kSpace.base, 2 * kPage, kHeap}));
     }
+}
+
+// Pages lent by svcMapMemory stay apart from the pages before them, even next to other lent pages;
+// returned, they join their neighbours again, but a mapping that started there still starts there.
+TEST(MemoryMapTest, KeepsLentPagesApartUntilTheyAreReturned) {
+    MemoryMap map(kSpace);
+    const std::uint64_t at = kSpace.base;
+    MemoryProperties lent = kHeap;
+    lent.permission = biwa::rt::kPermissionNone;
+    lent.attribute = biwa::rt::kAttributeLocked;
+    ASSERT_TRUE(map.Set(at, 4 * kPage, kHeap, Mapping::kMap));
+    ASSERT_TRUE(map.Set(at + kPage, kPage, lent, Mapping::kLock));
+    ASSERT_TRUE(map.Set(at + (2 * kPage), kPage, lent, Mapping::kLock));
+    EXPECT_EQ(map.Query(at + kPage), (MemoryInfo{at + kPage, kPage, lent}));
+    EXPECT_EQ(map.Query(at + (2 * kPage)), (MemoryInfo{at + (2 * kPage), kPage, lent}));
+    ASSERT_TRUE(map.Set(at + kPage, 2 * kPage, kHeap, Mapping::kUnlock));
+    EXPECT_EQ(map.Query(at + kPage), (MemoryInfo{at, 4 * kPage, kHeap}));
+
+    ASSERT_TRUE(map.Set(at + (4 * kPage), 2 * kPage, kHeap, Mapping::kMap));
+    ASSERT_TRUE(map.Set(at + (4 * kPage), kPage, lent, Mapping::kLock));
+    ASSERT_TRUE(map.Set(at + (4 * kPage), kPage, kHeap, Mapping::kUnlock));
+    EXPECT_EQ(map.Query(at), (MemoryInfo{at, 4 * kPage, kHeap}));
+    EXPECT_EQ(map.Query(at + (4 * kPage)), (MemoryInfo{at + (4 * kPage), 2 * kPage, kHeap}));
+}
+
+TEST(MemoryMapTest, AnswersWhatEveryPageOfARangeShares) {
+    MemoryMap map(kSpace);
+    ASSERT_TRUE(map.Set(kSpace.base, 2 * kPage, kHeap, Mapping::kMap));
+    ASSERT_TRUE(map.Set(kSpace.base + (2 * kPage), kPage, kHeap, Mapping::kMap));
+    EXPECT_EQ(map.Uniform(kSpace.base, 3 * kPage), kHeap);  // two mappings, equal properties
+    EXPECT_EQ(map.Uniform(kSpace.base + kPage, kPage), kHeap);
+    EXPECT_EQ(map.Uniform(kSpace.base + (2 * kPage), 2 * kPage), std::nullopt);
+    EXPECT_EQ(map.Uniform(kSpace.base + (4 * kPage), 4 * kPage), kFree);
+    EXPECT_EQ(map.Uniform(kSpace.end() - kPage, 2 * kPage), std::nullopt);
+}
+
+// What Horizon lets each state do (Atmosphère's KMemoryState).
+TEST(MemoryMapTest, KnowsWhatEachStateAllows) {
+    using biwa::rt::KernelState;
+    constexpr std::uint32_t kChanges = biwa::rt::kStateCanReprotect | biwa::rt::kStateCanAlias |
+                                       biwa::rt::kStateCanChangeAttribute | biwa::rt::kStateCanPermissionLock;
+    EXPECT_EQ(KernelState(MemoryState::kNormal) & kChanges, kChanges & ~biwa::rt::kStateCanPermissionLock);
+    EXPECT_EQ(KernelState(MemoryState::kCodeData) & kChanges, kChanges);
+    EXPECT_EQ(KernelState(MemoryState::kCode) & kChanges, 0U);
+    EXPECT_EQ(KernelState(MemoryState::kStack) & kChanges, 0U);
+    EXPECT_EQ(KernelState(MemoryState::kFree), 0U);
+    EXPECT_EQ(KernelState(MemoryState::kNormal) & 0xFFU, 0x05U);
 }
 
 TEST(MemoryMapTest, RefusesRangesThatAreNotWholePagesInsideTheSpace) {
