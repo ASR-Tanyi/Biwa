@@ -80,7 +80,7 @@ struct ProcessInfo {
 
 class Kernel {
    public:
-    // A process with nothing mapped yet: its address space is the guest window, all Free.
+    // A process with nothing mapped yet: its address space (kAddressSpace) all Free.
     explicit Kernel(const ProcessInfo& process);
 
     [[nodiscard]] const ProcessInfo& process() const { return process_; }

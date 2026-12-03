@@ -28,6 +28,11 @@ struct Region {
 inline constexpr std::uint64_t kGiB = std::uint64_t{1} << 30;
 inline constexpr Region kWindow{0x10'0000'0000, 64 * kGiB};
 
+// The address space Horizon gives an application with 39-bit addresses, [0, 2^39): what
+// svcQueryMemory covers. The guest sees the pages outside the window as Free; nothing maps them,
+// since every region lies inside the window.
+inline constexpr Region kAddressSpace{0, std::uint64_t{1} << 39};
+
 // The window's regions. svcGetInfo reports Horizon's four: the ASLR region (the whole window,
 // where code and everything else may go), and inside it the heap, alias and stack regions, which
 // do not overlap.

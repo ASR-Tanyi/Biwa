@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 #include "biwa/a64/a64_sem.h"
 #include "biwa/a64/lifted.h"
@@ -24,6 +25,8 @@ using biwa::rt::kCurrentProcessHandle;
 using biwa::rt::Kernel;
 using biwa::rt::kHeapRegion;
 using biwa::rt::kWindow;
+
+constexpr std::uint64_t kAddressSpaceEnd = std::uint64_t{1} << 39;
 using biwa::rt::Mapping;
 using biwa::rt::MemoryProperties;
 using biwa::rt::MemoryState;
@@ -113,10 +116,33 @@ TEST_F(KernelTest, QueriesMemoryInsideAndOutsideTheAddressSpace) {
         return ReadInfo(out);
     };
     EXPECT_EQ(query(kHeapRegion.base + kPageSize + 8), (GuestMemoryInfo{kHeapRegion.base, 2 * kPageSize, 5, 0, 3}));
-    EXPECT_EQ(query(kWindow.base), (GuestMemoryInfo{kWindow.base, kHeapRegion.base - kWindow.base, 0, 0, 0}));
-    const GuestMemoryInfo inaccessible{kWindow.end(), 0 - kWindow.end(), 0x10, 0, 0};
-    EXPECT_EQ(query(kWindow.end()), inaccessible);
-    EXPECT_EQ(query(0), inaccessible);
+    // Horizon's address space is all 39 bits; outside the window it is Free.
+    EXPECT_EQ(query(0), (GuestMemoryInfo{0, kHeapRegion.base, 0, 0, 0}));
+    EXPECT_EQ(query(kWindow.base), (GuestMemoryInfo{0, kHeapRegion.base, 0, 0, 0}));
+    const std::uint64_t free_end = kHeapRegion.base + (2 * kPageSize);
+    EXPECT_EQ(query(kWindow.end()), (GuestMemoryInfo{free_end, kAddressSpaceEnd - free_end, 0, 0, 0}));
+    const GuestMemoryInfo inaccessible{kAddressSpaceEnd, 0 - kAddressSpaceEnd, 0x10, 0, 0};
+    EXPECT_EQ(query(kAddressSpaceEnd), inaccessible);
+    EXPECT_EQ(query(~std::uint64_t{0}), inaccessible);
+}
+
+// rtld finds the modules by walking the address space with svcQueryMemory, from one block to the
+// next, until the address wraps: the Inaccessible block ends exactly at 2^64.
+TEST_F(KernelTest, LetsTheGuestWalkTheAddressSpace) {
+    std::vector<std::uint64_t> bases;
+    std::uint64_t address = 0;
+    do {
+        BiwaCpu c{};
+        c.x[0] = kHeapRegion.base;
+        c.x[2] = address;
+        kernel_.QueryMemory(c);
+        ASSERT_EQ(c.x[0], biwa::rt::kResultSuccess);
+        const GuestMemoryInfo info = ReadInfo(kHeapRegion.base);
+        bases.push_back(info.base);
+        address = info.base + info.size;
+    } while (address != 0 && bases.size() < 10);
+    EXPECT_EQ(bases,
+              (std::vector<std::uint64_t>{0, kHeapRegion.base, kHeapRegion.base + (2 * kPageSize), kAddressSpaceEnd}));
 }
 
 // Horizon writes the answer as user code would: where user code could not write it, nothing is
@@ -126,7 +152,7 @@ TEST_F(KernelTest, QueriesMemoryOnlyIntoPagesTheGuestCanWrite) {
     read_only.permission = biwa::rt::kPermissionRead;
     ASSERT_TRUE(kernel_.memory().Set(kHeapRegion.base + kPageSize, kPageSize, read_only));
     for (const std::uint64_t out : {kHeapRegion.base + kPageSize, kHeapRegion.base + kPageSize - 8,
-                                    kHeapRegion.base + (2 * kPageSize), std::uint64_t{0}, kWindow.end() - 8}) {
+                                    kHeapRegion.base + (2 * kPageSize), std::uint64_t{0}, kAddressSpaceEnd - 8}) {
         BiwaCpu c{};
         c.x[0] = out;
         c.x[2] = kHeapRegion.base;

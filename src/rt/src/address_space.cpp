@@ -14,7 +14,7 @@
 namespace biwa::rt {
 namespace {
 
-static_assert(kWindow.end() <= std::uint64_t{1} << 39, "a Switch application's address space has 39 bits");
+static_assert(kAddressSpace.Contains(kWindow.base, kWindow.size), "a Switch application's address space has 39 bits");
 static_assert(kHeapRegion.end() <= kAliasRegion.base && kAliasRegion.end() <= kStackRegion.base,
               "the heap, alias and stack regions do not overlap");
 static_assert(kAslrRegion.Contains(kHeapRegion.base, kHeapRegion.size) &&

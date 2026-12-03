@@ -31,7 +31,7 @@ constexpr std::uint64_t kMemoryInfoSize = 0x28;  // svc::MemoryInfo
 
 }  // namespace
 
-Kernel::Kernel(const ProcessInfo& process) : process_(process), memory_(kWindow) {}
+Kernel::Kernel(const ProcessInfo& process) : process_(process), memory_(kAddressSpace) {}
 
 void Kernel::SupervisorCall(BiwaCpu& c, std::uint32_t imm) {
     switch (imm) {
@@ -50,7 +50,7 @@ void Kernel::QueryMemory(BiwaCpu& c) const {
     const std::uint64_t out = c.x[0];
     c.x[1] = 0;  // no page info
     // Horizon checks that the pointer is in the address space, then stores as user code: pages
-    // user code could not write give the same result.
+    // user code could not write (Free ones too) give the same result.
     if (!memory_.HasPermission(out, kMemoryInfoSize, kPermissionWrite)) {
         c.x[0] = kResultInvalidPointer;
         return;
