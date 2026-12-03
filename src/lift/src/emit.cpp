@@ -10,6 +10,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -370,6 +371,24 @@ std::map<std::uint64_t, std::string> TableEntries(const Analysis& analysis, cons
 
 namespace {
 
+// `text` inside a C string literal: printable ASCII as it is (escaped where C wants it), anything
+// else as three octal digits.
+std::string CString(std::string_view text) {
+    std::string out;
+    for (const char c : text) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (c == '"' || c == '\\') {
+            out += '\\';
+            out += c;
+        } else if (byte >= 0x20 && byte < 0x7F && c != '?') {  // '?': no trigraphs
+            out += c;
+        } else {
+            out += std::format("\\{:03o}", byte);
+        }
+    }
+    return out;
+}
+
 // The table's definition, for a file that declares its functions.
 std::string TableDefinition(const std::map<std::uint64_t, std::string>& functions, std::string_view table) {
     std::string code = std::format("const BiwaLiftedFunction {}[] = {{\n", table);
@@ -447,7 +466,15 @@ std::string EmitTables(const ExecutableTables& tables) {
     code += std::format("static const uint32_t biwa_patch_words[] = {{{}}};\n", words.empty() ? "0" : words);
     code += "const BiwaPatch biwa_patches[] = {\n" + (patches.empty() ? std::string("    {0, 0, 0},\n") : patches);
     code += std::format("}};\nconst unsigned biwa_patches_count = {};\n\n", tables.patches.size());
-    return code + std::format("const int biwa_strict_fp = {};\n", tables.strict_fp ? 1 : 0);
+    code += std::format("const int biwa_strict_fp = {};\n\n", tables.strict_fp ? 1 : 0);
+    code += "const BiwaSymbol biwa_symbols[] = {\n";
+    for (const auto& [address, symbol] : tables.symbols) {
+        code += std::format("    {{{}, {}, \"{}\"}},\n", Hex(address), Hex(symbol.size), CString(symbol.name));
+    }
+    if (tables.symbols.empty()) {
+        code += "    {0, 0, 0},\n";
+    }
+    return code + std::format("}};\nconst unsigned biwa_symbols_count = {};\n", tables.symbols.size());
 }
 
 std::string Emit(const Module& module, const Analysis& analysis, const EmitOptions& options) {

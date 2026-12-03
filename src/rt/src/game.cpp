@@ -79,7 +79,7 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
         code.resume_sites = {};
     }
     SetCode(code);
-    SetReportGame(tables.modules, tables.code.functions);
+    SetReportGame(tables.modules, tables.code.functions, tables.symbols);
     InstallFaultReports();
     BiwaCpu c{};
     if (Result<std::shared_ptr<Thread>> thread = kernel.StartMainThread(tables.modules.front().base, c); !thread) {
@@ -123,6 +123,7 @@ extern "C" int biwa_run_game(int argc, char** argv, const BiwaGame* game) {
                                                .hooks = std::span(game->hooks, game->hooks_count),
                                                .strict_fp = game->strict_fp != 0,
                                                .resume_sites = std::span(game->resume_sites, game->resume_sites_count)},
-                                      .patches = std::span(game->patches, game->patches_count)};
+                                      .patches = std::span(game->patches, game->patches_count),
+                                      .symbols = std::span(game->symbols, game->symbols_count)};
     return biwa::rt::RunGame(tables, args, std::cerr);
 }

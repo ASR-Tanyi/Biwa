@@ -70,18 +70,21 @@ class ReportText {
     std::size_t size_ = 0;
 };
 
-// The game the reports describe: its modules and its lifted functions (the executable's tables,
-// which outlive the run). Sorts the functions by their host address once, so that a fault report
-// finds the guest function of a host pc without allocating.
-void SetReportGame(std::span<const BiwaModule> modules, std::span<const BiwaLiftedFunction> functions);
+// The game the reports describe: its modules, its lifted functions and the modules' function
+// symbols (the executable's tables, which outlive the run). Sorts the functions by their host
+// address once, so that a fault report finds the guest function of a host pc without allocating.
+void SetReportGame(std::span<const BiwaModule> modules, std::span<const BiwaLiftedFunction> functions,
+                   std::span<const BiwaSymbol> symbols = {});
 
 // The guest function (its entry) whose lifted code holds host address `pc`, or 0 when `pc` is not
 // in lifted code. Lifted functions are in their own section (BIWA_LIFTED_CODE, biwa/a64/lifted.h),
 // so the nearest function below `pc` there is the one.
 [[nodiscard]] std::uint64_t LiftedFunctionAt(std::uintptr_t pc);
 
-// "main+0x1a4" for a guest address in a module, else the address.
-void AddWhere(ReportText& text, std::uint64_t address);
+// "main+0x1a4" for a guest address in a module, else the address; then, when a symbol's function
+// holds it, " [_ZN2nn2os4WaitEv+0x24]" (the name as the module spells it). Returns whether a symbol
+// named it.
+bool AddWhere(ReportText& text, std::uint64_t address);
 
 // The guest backtrace: `pc`, then the return addresses of the frame records chained from c's x29
 // (and x30 first when the function at `pc` has not saved it yet). A record is read only where the

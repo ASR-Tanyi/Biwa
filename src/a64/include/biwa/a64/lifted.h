@@ -72,6 +72,13 @@ typedef struct BiwaPatch {
     const uint32_t* words;
 } BiwaPatch;
 
+/* A function the modules' symbols name (their defined STT_FUNC dynamic symbols), for reports: its
+   address, its size (0: unknown) and its name as the module spells it (mangled), sorted by address. */
+typedef struct BiwaSymbol {
+    uint64_t address;
+    uint64_t size;
+    const char* name;
+} BiwaSymbol;
 /* The game executable's tables (biwa build writes them into gen/functions.c), for the runtime. */
 extern const BiwaModule biwa_modules[];
 extern const unsigned biwa_modules_count;
@@ -84,6 +91,8 @@ extern const unsigned biwa_resume_sites_count;
 extern const BiwaPatch biwa_patches[];
 extern const unsigned biwa_patches_count;
 extern const int biwa_strict_fp; /* the port's strict_fp: lifted code uses the exact FP model */
+extern const BiwaSymbol biwa_symbols[];
+extern const unsigned biwa_symbols_count;
 
 /* The tables together, as a game executable's main passes them to the runtime:
    `return biwa_run_game(argc, argv, &(const BiwaGame)BIWA_GAME);` (biwa/rt/game.h). */
@@ -99,12 +108,13 @@ typedef struct BiwaGame {
     const BiwaPatch* patches;
     unsigned patches_count;
     int strict_fp;
+    const BiwaSymbol* symbols;
+    unsigned symbols_count;
 } BiwaGame;
-#define BIWA_GAME                                                                     \
-    {                                                                                 \
-        biwa_modules, biwa_modules_count, biwa_functions,    biwa_functions_count,    \
-        biwa_hooks,   biwa_hooks_count,   biwa_resume_sites, biwa_resume_sites_count, \
-        biwa_patches, biwa_patches_count, biwa_strict_fp}
+#define BIWA_GAME                                                                                             \
+    {biwa_modules,     biwa_modules_count, biwa_functions,          biwa_functions_count, biwa_hooks,         \
+     biwa_hooks_count, biwa_resume_sites,  biwa_resume_sites_count, biwa_patches,         biwa_patches_count, \
+     biwa_strict_fp,   biwa_symbols,       biwa_symbols_count}
 
 /* The runtime's start of a game (biwa/rt/game.h, RunGame): a game executable's main returns it. */
 int biwa_run_game(int argc, char** argv, const BiwaGame* game);

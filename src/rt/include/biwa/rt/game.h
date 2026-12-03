@@ -19,6 +19,7 @@ struct GameTables {
     std::span<const BiwaModule> modules;
     Code code;
     std::span<const BiwaPatch> patches;
+    std::span<const BiwaSymbol> symbols;  // for reports
 };
 
 // Runs the game: `args` are the executable's arguments, `[--interp] <work>`. Reads the work

@@ -64,9 +64,15 @@ struct ExecutableModule {
     std::array<std::uint8_t, 0x20> build_id{};
 };
 
+// A function a module's symbols name, for reports.
+struct ExecutableSymbol {
+    std::uint64_t size = 0;  // 0: unknown
+    std::string name;
+};
+
 // What the runtime finds in the game executable (biwa/a64/lifted.h): its modules, the function
-// table (guest address -> lifted function or takeover), the port's hooks and patches, and the FP
-// model.
+// table (guest address -> lifted function or takeover), the port's hooks and patches, the FP
+// model, and the modules' function symbols.
 struct ExecutableTables {
     std::vector<ExecutableModule> modules;
     std::map<std::uint64_t, std::string> functions;
@@ -75,12 +81,13 @@ struct ExecutableTables {
     std::set<std::string> takeovers;                              // the port's takeover functions
     std::map<std::uint64_t, std::vector<std::uint32_t>> patches;  // the port's patches by guest address
     bool strict_fp = false;
-    std::string prefix = "f_";  // EmitOptions::prefix, for the takeovers' entries
+    std::string prefix = "f_";                          // EmitOptions::prefix, for the takeovers' entries
+    std::map<std::uint64_t, ExecutableSymbol> symbols;  // by guest address
 };
 
 // The tables as a C file of their own: the prototypes and the takeovers' wrappers, then
 // biwa_modules, biwa_functions, biwa_hooks, biwa_resume_sites, biwa_patches (each sorted, with its
-// `_count`) and biwa_strict_fp.
+// `_count`), biwa_strict_fp and biwa_symbols (sorted, with its count).
 std::string EmitTables(const ExecutableTables& tables);
 
 // A takeover's entry, which lifted code and the table name: "<prefix>takeover_<name>", a wrapper

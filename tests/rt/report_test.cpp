@@ -39,6 +39,11 @@ const std::array<BiwaLiftedFunction, 3> kFunctions = {
     BiwaLiftedFunction{kMain + 0x300, NoCode},
 };
 
+const std::array<BiwaSymbol, 2> kSymbols = {
+    BiwaSymbol{kMain + 0x200, 0x40, "_ZN4game6Level2Ev"},
+    BiwaSymbol{kMain + 0x300, 0, "Level3"},  // no size: only its first instruction
+};
+
 biwa::rt::ProcessInfo Process() {
     return {.program_id = 0x0100'0000'0000'1000, .core_mask = 1, .memory_size = 0x1000'0000};
 }
@@ -53,7 +58,7 @@ class ReportTest : public ::testing::Test {
             {.state = MemoryState::kStack, .permission = biwa::rt::kPermissionRead | biwa::rt::kPermissionWrite},
             biwa::rt::Mapping::kMap));
         biwa::rt::InstallKernel(&kernel_);
-        biwa::rt::SetReportGame(kModules, kFunctions);
+        biwa::rt::SetReportGame(kModules, kFunctions, kSymbols);
         biwa::rt::ForgetRecentSvcs();
     }
     void TearDown() override {
@@ -166,6 +171,21 @@ TEST_F(ReportTest, EndsTheBacktraceWhereTheRecordsAreNotPlausible) {
     EXPECT_EQ(biwa::rt::Backtrace(c, kMain + 0x120, two), 2U);  // no further than it may write
 }
 
+TEST_F(ReportTest, NamesAddressesBySymbolsWhereTheyHaveThem) {
+    const auto where = [](std::uint64_t address) {
+        biwa::rt::ReportText text;
+        const bool named = biwa::rt::AddWhere(text, address);
+        return std::string(text.view()) + (named ? " named" : "");
+    };
+    EXPECT_EQ(where(kMain + 0x200), "main+0x200 [_ZN4game6Level2Ev] named");
+    EXPECT_EQ(where(kMain + 0x23C), "main+0x23c [_ZN4game6Level2Ev+0x3c] named");
+    EXPECT_EQ(where(kMain + 0x240), "main+0x240");  // past its size
+    EXPECT_EQ(where(kMain + 0x300), "main+0x300 [Level3] named");
+    EXPECT_EQ(where(kMain + 0x304), "main+0x304");
+    EXPECT_EQ(where(kMain + 0x100), "main+0x100");
+    EXPECT_EQ(where(kMain - 4), "0x1000002ffc");
+}
+
 TEST_F(ReportTest, ReportsAStopWithItsContext) {
     Record(kStack + 0x100, 0, kMain + 0x318);
     BiwaCpu c{};
@@ -183,8 +203,8 @@ TEST_F(ReportTest, ReportsAStopWithItsContext) {
         << report;
     EXPECT_TRUE(report.contains("  x3  000000000000abcd")) << report;
     EXPECT_TRUE(report.contains("\n  #0  0000001000003120 main+0x120 (in main+0x100)\n")) << report;
-    EXPECT_TRUE(report.contains("\n  #1  0000001000003214 main+0x214 (in main+0x200)\n")) << report;
-    EXPECT_TRUE(report.contains("\n  #2  0000001000003318 main+0x318 (in main+0x300)\n")) << report;
+    EXPECT_TRUE(report.contains("\n  #1  0000001000003214 main+0x214 [_ZN4game6Level2Ev+0x14]\n")) << report;
+    EXPECT_TRUE(report.contains("\n  #2  0000001000003318 main+0x318 (in main+0x300 [Level3])\n")) << report;
     EXPECT_TRUE(
         report.contains("  SVC 0x7f CallSecureMonitor(0x0, 0x0, 0x0, 0xabcd, 0x0, 0x0) did not return at "
                         "main+0x120\n"))

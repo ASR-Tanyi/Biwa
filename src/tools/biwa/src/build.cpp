@@ -450,7 +450,8 @@ int Build(const Options& options, std::ostream& out, std::ostream& err) {
                                   .resume_sites = resume_sites,
                                   .takeovers = {},
                                   .patches = {},
-                                  .strict_fp = !shared.fast_fp};
+                                  .strict_fp = !shared.fast_fp,
+                                  .symbols = {}};
     for (const auto& [address, name] : linked->takeovers) {
         tables.takeovers.insert(name);
     }
@@ -461,10 +462,16 @@ int Build(const Options& options, std::ostream& out, std::ostream& err) {
         }
     }
     for (std::size_t i = 0; i < lifted.size(); ++i) {
-        tables.modules.push_back({.name = lifted[i].name,
-                                  .base = linked->modules[i].base,
-                                  .size = linked->modules[i].size,
-                                  .build_id = lifted[i].module.build_id});
+        const lift::PlacedModule& placed = linked->modules[i];
+        tables.modules.push_back(
+            {.name = lifted[i].name, .base = placed.base, .size = placed.size, .build_id = lifted[i].module.build_id});
+        for (const lift::Symbol& symbol : lifted[i].module.symbols) {  // for reports
+            if (symbol.defined && symbol.type == lift::kSymbolFunction && !symbol.name.empty() &&
+                symbol.value < placed.size) {
+                tables.symbols.try_emplace(placed.base + symbol.value,
+                                           lift::ExecutableSymbol{.size = symbol.size, .name = symbol.name});
+            }
+        }
     }
     Result<bool> wrote_table = WriteIfChanged(gen / "functions.c", lift::EmitTables(tables));
     if (!wrote_table) {

@@ -233,6 +233,7 @@ struct HostFunction {
 };
 std::span<const BiwaModule> g_modules;
 std::span<const BiwaLiftedFunction> g_functions;  // by guest address
+std::span<const BiwaSymbol> g_symbols;            // by guest address
 std::vector<HostFunction> g_by_host;              // those in lifted code's section, by host address
 std::uintptr_t g_lifted_begin = 0;
 std::uintptr_t g_lifted_end = 0;
@@ -339,6 +340,18 @@ void AddRegisters(ReportText& text, const BiwaCpu& c) {
     text.Add("  tpidrro_el0 ").Hex(c.tpidrro_el0, 16).Add("\n");
 }
 
+// AddWhere, then the lifted function holding the address when no symbol names it.
+void AddWhereAndFunction(ReportText& text, std::uint64_t address) {
+    if (AddWhere(text, address)) {
+        return;
+    }
+    if (const std::uint64_t function = GuestFunctionAt(address); function != 0 && function != address) {
+        text.Add(" (in ");
+        AddWhere(text, function);
+        text.Add(")");
+    }
+}
+
 void AddFrame(ReportText& text, std::uint64_t address) {
     text.Hex(address, 16);
     if (address >= kAddressSpace.end()) {
@@ -346,12 +359,7 @@ void AddFrame(ReportText& text, std::uint64_t address) {
         return;
     }
     text.Add(" ");
-    AddWhere(text, address);
-    if (const std::uint64_t function = GuestFunctionAt(address); function != 0 && function != address) {
-        text.Add(" (in ");
-        AddWhere(text, function);
-        text.Add(")");
-    }
+    AddWhereAndFunction(text, address);
 }
 
 // The registers, backtrace and recent SVCs, after a report's first lines. `exact`: whether `pc` is
@@ -497,9 +505,11 @@ ReportText& ReportText::Decimal(std::uint64_t value) {
     return Add({text.data(), static_cast<std::size_t>(end - text.data())});
 }
 
-void SetReportGame(std::span<const BiwaModule> modules, std::span<const BiwaLiftedFunction> functions) {
+void SetReportGame(std::span<const BiwaModule> modules, std::span<const BiwaLiftedFunction> functions,
+                   std::span<const BiwaSymbol> symbols) {
     g_modules = modules;
     g_functions = functions;
+    g_symbols = symbols;
     LiftedSection();
     g_by_host.clear();
     for (const BiwaLiftedFunction& function : functions) {
@@ -519,14 +529,28 @@ std::uint64_t LiftedFunctionAt(std::uintptr_t pc) {
     return above == g_by_host.begin() ? 0 : std::prev(above)->guest;
 }
 
-void AddWhere(ReportText& text, std::uint64_t address) {
-    for (const BiwaModule& module : g_modules) {
-        if (address >= module.base && address - module.base < module.size) {
-            text.Add(module.name).Add("+").Hex(address - module.base);
-            return;
+bool AddWhere(ReportText& text, std::uint64_t address) {
+    const auto module = std::ranges::find_if(
+        g_modules, [&](const BiwaModule& m) { return address >= m.base && address - m.base < m.size; });
+    if (module == g_modules.end()) {
+        text.Hex(address);
+        return false;
+    }
+    text.Add(module->name).Add("+").Hex(address - module->base);
+    const auto above = std::ranges::upper_bound(g_symbols, address, {}, &BiwaSymbol::address);
+    if (above != g_symbols.begin()) {
+        const BiwaSymbol& symbol = *std::prev(above);
+        const std::uint64_t offset = address - symbol.address;
+        if (symbol.name != nullptr && (offset < symbol.size || offset == 0)) {
+            text.Add(" [").Add(symbol.name);
+            if (offset != 0) {
+                text.Add("+").Hex(offset);
+            }
+            text.Add("]");
+            return true;
         }
     }
-    text.Hex(address);
+    return false;
 }
 
 std::size_t Backtrace(const BiwaCpu& c, std::uint64_t pc, std::span<std::uint64_t> out) {
@@ -610,12 +634,7 @@ void WriteStopReport(ReportText& text, const GuestStop& stop, const BiwaCpu& c, 
             break;
     }
     text.Add(" at ");
-    AddWhere(text, at);
-    if (const std::uint64_t function = GuestFunctionAt(at); function != 0 && function != at) {
-        text.Add(" (in ");
-        AddWhere(text, function);
-        text.Add(")");
-    }
+    AddWhereAndFunction(text, at);
     text.Add("\n");
     AddGuestContext(text, c, at, true);
 }
