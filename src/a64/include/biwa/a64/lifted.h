@@ -49,7 +49,7 @@ typedef struct BiwaResumeSite {
 typedef struct BiwaModule {
     const char* name;
     uint64_t base;
-    uint64_t size; /* image and .bss */
+    uint64_t size; /* whole pages, .bss included, as Horizon's loader counts them */
     uint8_t build_id[0x20];
 } BiwaModule;
 

@@ -81,8 +81,8 @@ struct Modules {
     }
 };
 
-constexpr std::uint64_t kMain = kCodeBase + 0x200000;
-constexpr std::uint64_t kSdk = kCodeBase + 0x600000;  // main's .bss takes it past 4 MiB
+constexpr std::uint64_t kMain = kCodeBase + 0x1000;  // after rtld's one page
+constexpr std::uint64_t kSdk = kMain + 0x201000;     // main's .bss ends one byte into its last page
 
 TEST(LinkTest, PlacesTheModulesInLoadOrder) {
     const Modules modules;
@@ -91,11 +91,11 @@ TEST(LinkTest, PlacesTheModulesInLoadOrder) {
     ASSERT_EQ(linked->modules.size(), 3U);
     EXPECT_EQ(linked->modules[0].name, "rtld");
     EXPECT_EQ(linked->modules[0].base, kCodeBase);
-    EXPECT_EQ(linked->modules[0].size, 0x100U);
+    EXPECT_EQ(linked->modules[0].size, 0x1000U);
     EXPECT_EQ(linked->modules[1].name, "main");
     EXPECT_EQ(linked->modules[1].module, &modules.main);
     EXPECT_EQ(linked->modules[1].base, kMain);
-    EXPECT_EQ(linked->modules[1].size, 0x200001U);
+    EXPECT_EQ(linked->modules[1].size, 0x201000U);
     EXPECT_EQ(linked->modules[2].name, "sdk");
     EXPECT_EQ(linked->modules[2].base, kSdk);
 }

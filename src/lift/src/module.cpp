@@ -648,6 +648,8 @@ Result<Module> LoadModule(nx::Nso nso) {
     module.rodata = SegmentRange(nso, nx::NsoSegmentKind::kRodata);
     module.data = SegmentRange(nso, nx::NsoSegmentKind::kData);
     module.bss = {mod0.bss_start, mod0.bss_end};
+    module.memory_size = (std::max({module.text.end, module.rodata.end, module.data.end}) + nso.bss_size + 0xFFF) &
+                         ~std::uint64_t{0xFFF};
     module.dynamic = mod0.dynamic;
     module.image = std::move(nso.image);
     const Image image(module.image);

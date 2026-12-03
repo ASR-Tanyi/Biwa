@@ -32,9 +32,10 @@ Result<Linked> Link(const std::map<std::string, const Module*>& modules, const P
             continue;
         }
         const Module& module = *found->second;
-        const std::uint64_t size = std::max<std::uint64_t>(module.image.size(), module.bss.end);
+        const std::uint64_t size = AlignUp(
+            std::max<std::uint64_t>({module.memory_size, module.image.size(), module.bss.end}), kModuleAlignment);
         linked.modules.push_back({.name = name, .module = &module, .base = next, .size = size});
-        next = AlignUp(next + size, kModuleAlignment);
+        next += size;
     }
 
     // name -> its binding: the first STB_GLOBAL export in load order, else the first STB_WEAK one

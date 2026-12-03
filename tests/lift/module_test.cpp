@@ -205,6 +205,7 @@ TEST(ModuleTest, ReadsTheLayoutSymbolsAndRelocations) {
     EXPECT_EQ(module->data.end, 0x3000u);
     EXPECT_EQ(module->bss.begin, 0x3000u);
     EXPECT_EQ(module->bss.end, 0x3800u);
+    EXPECT_EQ(module->memory_size, 0x4000u);  // .data's end and the header's .bss, in pages
     EXPECT_EQ(module->dynamic, kDynamic);
     EXPECT_EQ(module->image.size(), 0x3000u);
     ASSERT_EQ(module->symbols.size(), 3u);

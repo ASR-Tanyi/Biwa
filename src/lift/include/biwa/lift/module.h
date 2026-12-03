@@ -77,6 +77,9 @@ struct Module {
     Range rodata;
     Range data;
     Range bss;
+    // The bytes the module takes in memory as Horizon's loader counts them: the end of its last
+    // segment and the NSO header's .bss size, rounded up to a page.
+    std::uint64_t memory_size = 0;
     std::uint64_t dynamic = 0;            // .dynamic
     std::vector<Symbol> symbols;          // .dynsym, the null symbol first
     std::vector<Relocation> relocations;  // DT_RELA, DT_RELR, then DT_JMPREL (the PLT's)

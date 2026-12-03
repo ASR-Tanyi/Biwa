@@ -24,7 +24,7 @@ Guest addresses are host addresses, so generated code accesses memory with no tr
 
 | Region | Offset in the window | Size | Holds |
 |---|---|---|---|
-| Code | 0 | 4 GiB | `rtld`, `main`, `subsdk*`, `sdk`, in Horizon's load order, each 2 MiB aligned |
+| Code | 0 | 4 GiB | `rtld`, `main`, `subsdk*`, `sdk`, in Horizon's load order, one after another on page boundaries as Horizon's loader places them |
 | NRO | 4 GiB | 4 GiB | NROs, each at a fixed slot from its build ID (`nro/slots.json`) |
 | Heap | 8 GiB | 8 GiB | `svcSetHeapSize` |
 | Alias | 16 GiB | 16 GiB | `svcMapMemory` destinations, `svcMapPhysicalMemory` |

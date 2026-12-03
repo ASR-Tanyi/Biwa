@@ -110,7 +110,7 @@ TEST_F(BuildTest, WritesTheCAndTheNinjaFile) {
         table.contains("    {0x1000000000ull, f_0000001000000000},\n"
                        "    {0x1000000050ull, f_takeover_port_f},\n"))
         << table;
-    EXPECT_TRUE(table.contains("    {\"main\", 0x1000000000ull, 0x2200ull, {0x")) << table;
+    EXPECT_TRUE(table.contains("    {\"main\", 0x1000000000ull, 0x3000ull, {0x")) << table;
     EXPECT_TRUE(table.contains("    {0x1000000048ull, port_hook},\n")) << table;
     EXPECT_TRUE(table.contains("const int biwa_strict_fp = 0;\n")) << table;
     const std::string ninja = Read(work_ / "build" / "build.ninja");

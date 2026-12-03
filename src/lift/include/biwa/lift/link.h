@@ -18,16 +18,17 @@ namespace biwa::lift {
 // bind each GOT slot to, and which guest functions a port replaces (docs/design/04-cpu-recompiler.md,
 // "Calls between modules").
 
-// The code region: the start of the guest window, where the modules lie in load order, each
-// aligned to 2 MiB (docs/design/05-runtime-os.md, "Guest address space").
+// The code region: the start of the guest window, where the modules lie in load order, one after
+// another on page boundaries, as Horizon's loader places them (docs/design/05-runtime-os.md,
+// "Guest address space").
 inline constexpr std::uint64_t kCodeBase = 0x10'0000'0000;
-inline constexpr std::uint64_t kModuleAlignment = 0x20'0000;
+inline constexpr std::uint64_t kModuleAlignment = 0x1000;
 
 struct PlacedModule {
     std::string name;
     const Module* module = nullptr;
     std::uint64_t base = 0;
-    std::uint64_t size = 0;  // the image and .bss, whichever ends later
+    std::uint64_t size = 0;  // whole pages: Module::memory_size (or the image and .bss, if more)
 };
 
 struct Linked {
