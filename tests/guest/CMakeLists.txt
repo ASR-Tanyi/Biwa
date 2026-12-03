@@ -33,18 +33,21 @@ endif()
 
 # biwa_lifted_runner(<runner> <port> <work> <depends...>): lifts the work folder with the port into
 # <work>/build/lifted.a and links runner.cpp with it into <runner>.
-# Lifts a work folder with the test port: `target` builds ${work}/build/lifted.a.
+# Builds a work folder with the test port as a player's build does: `target` runs biwa build and
+# Ninja, which make ${work}/build/lifted.a and the game executable, linked with this build's runtime.
+# (Ninja runs from here: under Wine, biwa.exe would look for a Windows Ninja.)
+set(guest_game 0100000000001000${CMAKE_EXECUTABLE_SUFFIX})  # the test port's title ID
 function(biwa_lifted target port work)
     set(lifted ${work}/build/lifted.a)
-    add_custom_command(OUTPUT ${lifted}
-        COMMAND biwa build --cc ${CMAKE_C_COMPILER} --ar ${CMAKE_AR} --cflags "${guest_cflags}"
-                ${port} ${work} > ${work}/build.log
+    add_custom_command(OUTPUT ${lifted} ${work}/build/${guest_game}
+        COMMAND biwa build --no-ninja --cc ${CMAKE_C_COMPILER} --cxx ${CMAKE_CXX_COMPILER} --ar ${CMAKE_AR}
+                --cflags "${guest_cflags}" ${port} ${work} > ${work}/build.log
         COMMAND ${CMAKE_MAKE_PROGRAM} -C ${work}/build >> ${work}/build.log
         COMMAND ${CMAKE_COMMAND} -E touch ${lifted}
         DEPENDS biwa ${ARGN}
         COMMENT "Lifting ${target}"
         VERBATIM)
-    add_custom_target(${target} DEPENDS ${lifted})
+    add_custom_target(${target} ALL DEPENDS ${lifted} ${work}/build/${guest_game})
 endfunction()
 
 function(biwa_lifted_runner runner port work)
@@ -117,10 +120,11 @@ biwa_guest_program(hidden SOURCES hidden.c INTERPRETED 1)
 biwa_guest_program(longjmp SOURCES longjmp.c setjmp.S ARGS --most-guards 1)
 biwa_guest_program(exceptions SOURCES exceptions.cpp cxa.c unwind.c unwind_install.S ARGS --most-guards 2)
 
-# A game of two modules, booted as the runtime boots a game: the runtime maps them from the work
-# folder and starts the main thread at rtld (boot_rtld.c), which finds main (boot_main.c) with
-# svcQueryMemory, relocates both, binds main's import and calls it. The modules are shared objects,
-# as the SDK's are. Run with the lifted code, then on the interpreter alone.
+# A game of two modules, built into a game executable by biwa build and booted as the runtime boots
+# a game: the runtime maps them from the work folder and starts the main thread at rtld
+# (boot_rtld.c), which finds main (boot_main.c) with svcQueryMemory, relocates both, binds main's
+# import and calls it. The modules are shared objects, as the SDK's are. Run with the lifted code,
+# then on the interpreter alone.
 set(boot ${CMAKE_CURRENT_BINARY_DIR}/boot)
 set(boot_link_flags -shared -Bsymbolic --hash-style=sysv --eh-frame-hdr --build-id=sha1 -z max-page-size=0x1000
     -z norelro -T ${CMAKE_CURRENT_SOURCE_DIR}/link.ld)
@@ -150,9 +154,6 @@ add_custom_command(OUTPUT ${boot}/work/exefs/rtld ${boot}/work/exefs/main ${boot
     VERBATIM)
 biwa_lifted(guest_boot_lifted ${boot}/port ${boot}/work ${boot}/work/exefs/rtld ${boot}/work/exefs/main
     ${boot}/port/port.json)
-add_executable(guest_boot game.cpp)
-add_dependencies(guest_boot guest_boot_lifted)
-target_link_libraries(guest_boot PRIVATE ${boot}/work/build/lifted.a biwa::rt)
-biwa_warnings(guest_boot)
-add_test(NAME guest.boot COMMAND guest_boot ${boot}/work)
-add_test(NAME guest.boot.interpreted COMMAND guest_boot --interp ${boot}/work)
+add_test(NAME guest.boot COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${boot}/work/build/${guest_game} ${boot}/work)
+add_test(NAME guest.boot.interpreted
+    COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${boot}/work/build/${guest_game} --interp ${boot}/work)

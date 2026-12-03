@@ -96,6 +96,9 @@ typedef struct BiwaGame {
         biwa_hooks,   biwa_hooks_count,   biwa_resume_sites, biwa_resume_sites_count, \
         biwa_patches, biwa_patches_count, biwa_strict_fp}
 
+/* The runtime's start of a game (biwa/rt/game.h, RunGame): a game executable's main returns it. */
+int biwa_run_game(int argc, char** argv, const BiwaGame* game);
+
 /* Why lifted code stops: rt_trap's `kind`. */
 enum {
     BIWA_TRAP_BREAKPOINT = 1,   /* BRK */

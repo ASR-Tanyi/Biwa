@@ -20,6 +20,14 @@
 
 namespace {
 
+#ifdef _WIN32
+constexpr std::string_view kExe = ".exe";
+constexpr std::string_view kLineFlags = "-gcodeview -gline-tables-only";
+#else
+constexpr std::string_view kExe;
+constexpr std::string_view kLineFlags = "-gline-tables-only";
+#endif
+
 namespace fs = std::filesystem;
 
 using biwa::test::PathText;
@@ -73,7 +81,10 @@ class BuildTest : public testing::Test {
                                        more + "}");
     }
 
-    biwa::test::RunResult Build() const { return RunBiwa({"build", PathText(port_.path()), PathText(work_.path())}); }
+    // Without Ninja and without the runtime: the build files for lifted.a only.
+    biwa::test::RunResult Build() const {
+        return RunBiwa({"build", "--no-ninja", "--runtime", "", PathText(port_.path()), PathText(work_.path())});
+    }
 
     biwa::test::TempDir port_;
     biwa::test::TempDir work_;
@@ -137,8 +148,50 @@ TEST_F(BuildTest, WritesTheCAndTheNinjaFile) {
     EXPECT_EQ(fs::last_write_time(work_ / "gen" / "main" / "00000000.c"), before);
 }
 
-// The C compiles with the flags of lifted code, which turn wrong C into errors, and the hooks with
-// every warning. Needs Clang and Ninja, as the build of a game does.
+// With the runtime's link file, Ninja also links the game executable, named by the title ID: the
+// runtime's start in gen/main.c, lifted.a and the runtime. The hooks get full debug info, lifted
+// code line tables only with --debug-lifted.
+TEST_F(BuildTest, LinksTheGameExecutable) {
+    Write(work_ / "runtime.rsp", "-lsomething\n\"/lib/one.a\"\n\"/lib/two.a\"\n");
+    const auto r = RunBiwa({"build", "--no-ninja", "--runtime", PathText(work_ / "runtime.rsp"), "--debug-lifted",
+                            PathText(port_.path()), PathText(work_.path())});
+    ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;
+    EXPECT_TRUE(r.out.ends_with("; build 0100000000010000" + std::string(kExe) + " with: ninja -C " +
+                                PathText(work_ / "build") + "\n"))
+        << r.out;
+    EXPECT_TRUE(Read(work_ / "gen" / "main.c")
+                    .contains("int main(int argc, char** argv) { return biwa_run_game(argc, argv, &(const "
+                              "BiwaGame)BIWA_GAME); }\n"));
+    const std::string ninja = Read(work_ / "build" / "build.ninja");
+    // The link file's path as Ninja's file takes it: forward slashes, and `$` before `$`, ` `, `:`.
+    const std::u8string generic = (work_ / "runtime.rsp").generic_u8string();
+    const std::string rsp(generic.begin(), generic.end());
+    std::string rsp_input;
+    for (const char ch : rsp) {
+        rsp_input += std::string(ch == '$' || ch == ' ' || ch == ':' ? "$" : "") + ch;
+    }
+    EXPECT_TRUE(ninja.contains("runtime = @\"" + rsp + "\"\n")) << ninja;
+    EXPECT_TRUE(ninja.contains("  command = $cxx $link_flags -o $out @$out.rsp $runtime\n")) << ninja;
+    EXPECT_TRUE(
+        ninja.contains("build obj/main.o: hook_c ../gen/main.c\n"
+                       "build 0100000000010000" +
+                       std::string(kExe) + ": link obj/main.o lifted.a | " + rsp_input +
+                       " /lib/one.a /lib/two.a\n"
+                       "default 0100000000010000" +
+                       std::string(kExe) + "\n"))
+        << ninja;
+    EXPECT_TRUE(ninja.contains("lifted_debug_flags = " + std::string(kLineFlags) + "\n")) << ninja;
+    EXPECT_TRUE(ninja.contains("$cc -std=gnu17 $hook_flags $debug_flags")) << ninja;
+
+    EXPECT_EQ(
+        RunBiwa({"build", "--runtime", PathText(work_ / "none.rsp"), PathText(port_.path()), PathText(work_.path())})
+            .code,
+        biwa::cli::kExitUsage);
+}
+
+// biwa build runs Ninja, which compiles the C with the flags of lifted code (they turn wrong C into
+// errors) and the hooks with every warning, and links the game executable with this build's
+// runtime. Needs Clang and Ninja, as the build of a game does.
 TEST_F(BuildTest, CompilesWithNinja) {
 #ifndef __linux__
     GTEST_SKIP() << "runs the host's Clang and Ninja";
@@ -152,8 +205,8 @@ TEST_F(BuildTest, CompilesWithNinja) {
     const auto r = RunBiwa(
         {"build", "--ar", BIWA_TEST_AR, "--cflags", "-DPORT_FLAG=1", PathText(port_.path()), PathText(work_.path())});
     ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;
-    const std::string command = "ninja -C '" + PathText(work_ / "build") + "' > /dev/null 2>&1";
-    EXPECT_EQ(Shell(command), 0) << "ninja failed in " << PathText(work_ / "build");
+    EXPECT_TRUE(r.out.ends_with("built " + PathText(work_ / "build" / "0100000000010000") + "\n")) << r.out;
+    EXPECT_TRUE(fs::exists(work_ / "build" / "0100000000010000"));
     EXPECT_TRUE(fs::exists(work_ / "build" / "obj" / "main" / "00000000.o"));
     EXPECT_TRUE(fs::exists(work_ / "build" / "obj" / "functions.o"));
     EXPECT_TRUE(fs::exists(work_ / "build" / "obj" / "hooks" / "hooks.o"));

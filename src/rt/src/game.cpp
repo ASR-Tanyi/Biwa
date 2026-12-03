@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "biwa/rt/address_space.h"
 #include "biwa/rt/kernel.h"
 #include "biwa/rt/loader.h"
 
@@ -53,6 +54,16 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
         return kExitStart;
     };
 
+    Result<std::byte*> window = GuestWindow();
+    if (!window) {
+        return fail(window.error());
+    }
+#if defined(_WIN32) && !defined(BIWA_GUEST_OFFSET)
+    if (!WindowReservedBeforeMain()) {
+        return fail(
+            Error(Errc::kInternal, "the executable's TLS callback did not reserve the guest window before main"));
+    }
+#endif
     Result<ProcessInfo> process = ReadProcessInfo(work);
     if (!process) {
         return fail(process.error());

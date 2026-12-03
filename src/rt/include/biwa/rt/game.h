@@ -31,5 +31,4 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
 
 }  // namespace biwa::rt
 
-// RunGame with a game executable's tables and arguments: what its main calls.
-extern "C" int biwa_run_game(int argc, char** argv, const BiwaGame* game);
+// biwa_run_game (biwa/a64/lifted.h) is RunGame with a game executable's tables and arguments.

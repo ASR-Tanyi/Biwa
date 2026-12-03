@@ -7,3 +7,22 @@
 biwa_add_module(rt LAYER 4
     SOURCES src/address_space.cpp src/coverage.cpp src/dispatch.cpp src/game.cpp src/handles.cpp src/kernel.cpp src/loader.cpp src/memory_map.cpp
     DEPS core a64 platform)
+
+# The runtime as a game executable links it (biwa build --runtime): this build's link flags and the
+# runtime's libraries in link order, one per line, for Clang's @file.
+set(BIWA_RUNTIME_RSP ${CMAKE_BINARY_DIR}/lib/biwa-runtime.rsp CACHE INTERNAL "")
+separate_arguments(biwa_runtime_flags NATIVE_COMMAND "${CMAKE_EXE_LINKER_FLAGS}")
+if(BIWA_SANITIZE)
+    list(APPEND biwa_runtime_flags -fsanitize=${BIWA_SANITIZE})
+endif()
+set(biwa_runtime_lines "")
+foreach(flag IN LISTS biwa_runtime_flags)
+    string(APPEND biwa_runtime_lines "${flag}\n")
+endforeach()
+foreach(library biwa_rt biwa_platform biwa_a64 biwa_core MbedTLS::mbedcrypto everest p256m)
+    if(TARGET ${library})
+        string(APPEND biwa_runtime_lines "\"$<TARGET_LINKER_FILE:${library}>\"\n")
+    endif()
+endforeach()
+file(GENERATE OUTPUT ${BIWA_RUNTIME_RSP} CONTENT "${biwa_runtime_lines}")
+
