@@ -6,6 +6,7 @@
 #include <array>
 #include <condition_variable>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -25,16 +26,18 @@ namespace biwa::rt {
 
 // Results SVCs return in w0: the kernel's module (1) and a description (bits 9 and up).
 inline constexpr std::uint32_t kResultSuccess = 0;
-inline constexpr std::uint32_t kResultInvalidPriority = 0xE001;     // 112
-inline constexpr std::uint32_t kResultInvalidCoreId = 0xE201;       // 113
-inline constexpr std::uint32_t kResultInvalidHandle = 0xE401;       // 114
-inline constexpr std::uint32_t kResultInvalidPointer = 0xE601;      // 115
-inline constexpr std::uint32_t kResultInvalidCombination = 0xE801;  // 116
-inline constexpr std::uint32_t kResultTimedOut = 0xEA01;            // 117
-inline constexpr std::uint32_t kResultCancelled = 0xEC01;           // 118
-inline constexpr std::uint32_t kResultOutOfRange = 0xEE01;          // 119
-inline constexpr std::uint32_t kResultInvalidEnumValue = 0xF001;    // 120
-inline constexpr std::uint32_t kResultInvalidState = 0xFA01;        // 125
+inline constexpr std::uint32_t kResultInvalidPriority = 0xE001;       // 112
+inline constexpr std::uint32_t kResultInvalidCoreId = 0xE201;         // 113
+inline constexpr std::uint32_t kResultInvalidAddress = 0xCC01;        // 102
+inline constexpr std::uint32_t kResultInvalidCurrentMemory = 0xD401;  // 106
+inline constexpr std::uint32_t kResultInvalidHandle = 0xE401;         // 114
+inline constexpr std::uint32_t kResultInvalidPointer = 0xE601;        // 115
+inline constexpr std::uint32_t kResultInvalidCombination = 0xE801;    // 116
+inline constexpr std::uint32_t kResultTimedOut = 0xEA01;              // 117
+inline constexpr std::uint32_t kResultCancelled = 0xEC01;             // 118
+inline constexpr std::uint32_t kResultOutOfRange = 0xEE01;            // 119
+inline constexpr std::uint32_t kResultInvalidEnumValue = 0xF001;      // 120
+inline constexpr std::uint32_t kResultInvalidState = 0xFA01;          // 125
 
 // svcGetInfo's info types (svc::InfoType).
 enum class InfoType : std::uint32_t {  // NOLINT(performance-enum-size): the SVC takes a u32 and casts it
@@ -123,6 +126,17 @@ class Thread : public SyncObject {
     bool started = false;  // by svcStartThread (not the main thread)
     platform::HostThread host;
 
+    // Locks it holds that others wait for (guest mutexes): address -> the waiters, highest
+    // priority first, in the order they came among equals.
+    std::map<std::uint64_t, std::vector<Thread*>> held_locks;
+    // A wait for a guest mutex (svcArbitrateLock) or condition variable (svcWaitProcessWideKeyAtomic).
+    Thread* lock_owner = nullptr;    // the thread whose lock it waits for
+    std::uint64_t lock_address = 0;  // that mutex
+    std::uint32_t lock_tag = 0;      // what the mutex holds once it is this thread's
+    std::uint64_t condition = 0;     // the condition variable it waits on, or 0
+    bool lock_done = false;          // the wait ended, with lock_result
+    std::uint32_t lock_result = 0;
+
     // svcWaitSynchronization's state.
     std::condition_variable wake;
     SyncObject* synced = nullptr;  // the object that ended its wait
@@ -197,7 +211,8 @@ class Kernel {
     void StartThread(BiwaCpu& c);
     // svcSleepThread (0x0B): x0 = nanoseconds; 0, -1 and -2 yield.
     static void SleepThread(BiwaCpu& c);
-    // svcGetThreadPriority (0x0C): w1 = the thread; w0, w1 = its priority.
+    // svcGetThreadPriority (0x0C): w1 = the thread; w0, w1 = its priority, raised to that of the
+    // highest-priority thread waiting for a mutex it holds (Horizon's priority inheritance).
     void GetThreadPriority(BiwaCpu& c) const;
     // svcSetThreadPriority (0x0D): w0 = the thread, w1 = the priority (0 to 63, in the NPDM's).
     void SetThreadPriority(BiwaCpu& c);
@@ -234,6 +249,28 @@ class Kernel {
     // Cancelled, or, when it is not in one, makes its next one end so.
     void CancelSynchronization(BiwaCpu& c);
 
+    // Guest mutexes and condition variables, as Horizon's (KConditionVariable). A mutex is a word
+    // in guest memory: 0, or its owner's handle with 0x40000000 while others wait; the guest takes
+    // and gives it with exclusives and calls the kernel only when others wait. The kernel's reads
+    // and writes of these words are host atomics, as the guest's exclusives are.
+    // svcArbitrateLock (0x1A): w0 = the owner's handle, x1 = the mutex, w2 = this thread's tag.
+    // Waits until the owner hands the mutex over, unless the mutex no longer holds that owner with
+    // waiters (then it returns at once, and the guest tries again). Not cancellable, no timeout.
+    void ArbitrateLock(BiwaCpu& c);
+    // svcArbitrateUnlock (0x1B): x0 = the mutex. Hands it to its highest-priority waiter (the
+    // mutex then holds that waiter's tag, with 0x40000000 if others still wait), or writes 0.
+    void ArbitrateUnlock(BiwaCpu& c);
+    // svcWaitProcessWideKeyAtomic (0x1C): x0 = the mutex (this thread's), x1 = the condition
+    // variable, w2 = this thread's tag, x3 = the timeout in nanoseconds (0: none at all, negative:
+    // no limit). Releases the mutex as svcArbitrateUnlock and sets the condition variable's word
+    // to 1 (waiters), then waits. A signal makes the thread the mutex's owner, or its waiter, so it
+    // returns holding it. A timeout returns TimedOut without it, as Horizon does: the SDK takes it
+    // back itself.
+    void WaitProcessWideKeyAtomic(BiwaCpu& c);
+    // svcSignalProcessWideKey (0x1D): x0 = the condition variable, w1 = how many waiters to wake
+    // (0 or less: all), highest priority first. The word becomes 0 when none is left. No result.
+    void SignalProcessWideKey(BiwaCpu& c);
+
     // Waits until every thread the game started has exited.
     void WaitForThreads();
     // The current thread (the main one) has called svcExitThread: marks it exited, then waits as
@@ -259,6 +296,13 @@ class Kernel {
     void ThreadExited(Thread& thread);
     // Ends the waits `object` signals (under the lock).
     static void Notify(SyncObject& object);
+    // The guest-mutex helpers (under the lock): queue a waiter on an owner's lock; take a lock's
+    // highest-priority waiter as its next owner, the others moving to it; end a waiter's wait;
+    // signal one condition variable waiter.
+    static void AddLockWaiter(Thread& owner, Thread& waiter);
+    static Thread* TakeLockWaiter(Thread& owner, std::uint64_t address, bool& more);
+    static void EndLockWait(Thread& thread, std::uint32_t result);
+    void SignalWaiter(Thread& thread);
 
     // Maps `size` bytes for the kernel in `region` between guard pages, committed read-write.
     Result<std::uint64_t> MapKernelPages(Region region, std::uint64_t size, MemoryState state);
@@ -277,6 +321,7 @@ class Kernel {
     std::vector<std::shared_ptr<Thread>> threads_;  // those started, but the main one
     std::uint32_t running_ = 0;                     // of them, those that have not exited
     std::condition_variable exited_;
+    std::vector<Thread*> condition_waiters_;  // by condition variable, then priority, then arrival
 };
 
 // Makes rt_svc go to `kernel` (biwa/rt/dispatch.h, SetSupervisorCall); null for none, so SVCs stop
