@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "biwa/a64/cpu.h"
@@ -26,18 +27,23 @@ namespace biwa::rt {
 
 // Results SVCs return in w0: the kernel's module (1) and a description (bits 9 and up).
 inline constexpr std::uint32_t kResultSuccess = 0;
-inline constexpr std::uint32_t kResultInvalidPriority = 0xE001;       // 112
-inline constexpr std::uint32_t kResultInvalidCoreId = 0xE201;         // 113
-inline constexpr std::uint32_t kResultInvalidAddress = 0xCC01;        // 102
-inline constexpr std::uint32_t kResultInvalidCurrentMemory = 0xD401;  // 106
-inline constexpr std::uint32_t kResultInvalidHandle = 0xE401;         // 114
-inline constexpr std::uint32_t kResultInvalidPointer = 0xE601;        // 115
-inline constexpr std::uint32_t kResultInvalidCombination = 0xE801;    // 116
-inline constexpr std::uint32_t kResultTimedOut = 0xEA01;              // 117
-inline constexpr std::uint32_t kResultCancelled = 0xEC01;             // 118
-inline constexpr std::uint32_t kResultOutOfRange = 0xEE01;            // 119
-inline constexpr std::uint32_t kResultInvalidEnumValue = 0xF001;      // 120
-inline constexpr std::uint32_t kResultInvalidState = 0xFA01;          // 125
+inline constexpr std::uint32_t kResultInvalidSize = 0xCA01;                 // 101
+inline constexpr std::uint32_t kResultInvalidAddress = 0xCC01;              // 102
+inline constexpr std::uint32_t kResultOutOfMemory = 0xD001;                 // 104
+inline constexpr std::uint32_t kResultInvalidCurrentMemory = 0xD401;        // 106
+inline constexpr std::uint32_t kResultInvalidNewMemoryPermission = 0xD801;  // 108
+inline constexpr std::uint32_t kResultInvalidMemoryRegion = 0xDC01;         // 110
+inline constexpr std::uint32_t kResultInvalidPriority = 0xE001;             // 112
+inline constexpr std::uint32_t kResultInvalidCoreId = 0xE201;               // 113
+inline constexpr std::uint32_t kResultInvalidHandle = 0xE401;               // 114
+inline constexpr std::uint32_t kResultInvalidPointer = 0xE601;              // 115
+inline constexpr std::uint32_t kResultInvalidCombination = 0xE801;          // 116
+inline constexpr std::uint32_t kResultTimedOut = 0xEA01;                    // 117
+inline constexpr std::uint32_t kResultCancelled = 0xEC01;                   // 118
+inline constexpr std::uint32_t kResultOutOfRange = 0xEE01;                  // 119
+inline constexpr std::uint32_t kResultInvalidEnumValue = 0xF001;            // 120
+inline constexpr std::uint32_t kResultInvalidState = 0xFA01;                // 125
+inline constexpr std::uint32_t kResultLimitReached = 0x10801;               // 132
 
 // svcGetInfo's info types (svc::InfoType).
 enum class InfoType : std::uint32_t {  // NOLINT(performance-enum-size): the SVC takes a u32 and casts it
@@ -91,6 +97,7 @@ struct ProcessInfo {
     std::uint32_t main_thread_priority = 0;         // 0 (highest) to 63
     std::int32_t ideal_core = 0;                    // the main thread's
     std::uint32_t handle_table_size = 0;            // 0: HandleTable::kMaxSize
+    std::uint64_t system_resource_size = 0;         // the NPDM's; svcMapPhysicalMemory needs some
     std::array<std::uint64_t, 4> random_entropy{};  // drawn once, when the process is made
     bool is_application = true;
 };
@@ -287,6 +294,33 @@ class Kernel {
     // wakes every waiter there is, value when some stay, value + 1 when none waits.
     void SignalToAddress(BiwaCpu& c);
 
+    // The memory SVCs, as Horizon's (KPageTableBase). Ranges are whole pages; the checks and their
+    // results follow Atmosphère's kernel, and a range must be one kind of memory throughout. Host
+    // pages follow: committed, decommitted and protected with the guest's.
+    // svcSetHeapSize (0x01): x1 = the size (2 MiB steps, below 8 GiB). Grows the heap from the
+    // heap region's start with zeroed pages (Normal, RW-) or shrinks it (pages Normal, RW-, no
+    // attribute), within the region and the memory the process may use. w0, x1 = the heap.
+    void SetHeapSize(BiwaCpu& c);
+    // svcSetMemoryPermission (0x02): x0, x1 = the range, w2 = None, R or RW; for memory that may
+    // be reprotected (heap, data) and has no attribute.
+    void SetMemoryPermission(BiwaCpu& c);
+    // svcSetMemoryAttribute (0x03): x0, x1 = the range, w2 = the mask, w3 = the value: Uncached
+    // where the state allows it; PermissionLocked can only be set.
+    void SetMemoryAttribute(BiwaCpu& c);
+    // svcMapMemory (0x04): x0 = the destination in the stack region (Free), x1 = the source (RW-
+    // memory that may be aliased, no attribute), x2 = the size. Horizon maps the same pages twice;
+    // Biwa moves them: the bytes go to the destination (Stack, RW-), and the source, Locked with no
+    // permission, is decommitted until unmapped.
+    void MapMemory(BiwaCpu& c);
+    // svcUnmapMemory (0x05): the same arguments, for pages one svcMapMemory mapped from those very
+    // pages of the source (InvalidMemoryRegion otherwise). The bytes move back to the source.
+    void UnmapMemory(BiwaCpu& c);
+    // svcMapPhysicalMemory (0x2C): x0, x1 = a range of the alias region; its Free pages become
+    // zeroed memory (Normal, RW-), counted as used. Needs a system resource (InvalidState).
+    void MapPhysicalMemory(BiwaCpu& c);
+    // svcUnmapPhysicalMemory (0x2D): its pages must be such memory or Free; they become Free.
+    void UnmapPhysicalMemory(BiwaCpu& c);
+
     // Waits until every thread the game started has exited.
     void WaitForThreads();
     // The current thread (the main one) has called svcExitThread: marks it exited, then waits as
@@ -319,6 +353,16 @@ class Kernel {
     static Thread* TakeLockWaiter(Thread& owner, std::uint64_t address, bool& more);
     static void EndLockWait(Thread& thread, std::uint32_t result);
     void SignalWaiter(Thread& thread);
+    // Memory the process uses as svcGetInfo counts it: code, heap and physical memory, the main
+    // stack (under the lock).
+    [[nodiscard]] std::uint64_t UsedMemory() const;
+    // The properties every page of a range shares when they include `state_flags` (KernelState),
+    // the permission when one is given, and no attribute outside `attribute_ignored`; nothing
+    // otherwise (Horizon's CheckMemoryState).
+    [[nodiscard]] std::optional<MemoryProperties> CheckRange(std::uint64_t address, std::uint64_t size,
+                                                             std::uint32_t state_flags,
+                                                             std::optional<std::uint32_t> permission,
+                                                             std::uint32_t attribute_ignored) const;
     // Ends the waits of up to `count` (0 or less: all) arbiter waiters on `address` (under the lock).
     void WakeArbiterWaiters(std::uint64_t address, std::int32_t count);
 
@@ -341,6 +385,14 @@ class Kernel {
     std::condition_variable exited_;
     std::vector<Thread*> condition_waiters_;  // by condition variable, then priority, then arrival
     std::vector<Thread*> arbiter_waiters_;    // by address, then priority, then arrival
+    // svcMapMemory's moves: destination, source, size; Horizon's page aliases.
+    struct Moved {
+        std::uint64_t destination;
+        std::uint64_t source;
+        std::uint64_t size;
+    };
+    std::vector<Moved> moved_;
+    std::uint64_t heap_size_ = 0;
 };
 
 // Makes rt_svc go to `kernel` (biwa/rt/dispatch.h, SetSupervisorCall); null for none, so SVCs stop

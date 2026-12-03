@@ -915,8 +915,29 @@ void Kernel::GetThreadId(BiwaCpu& c) const {
 
 void Kernel::SupervisorCall(BiwaCpu& c, std::uint32_t imm) {
     switch (imm) {
+        case 0x01:
+            SetHeapSize(c);
+            return;
+        case 0x02:
+            SetMemoryPermission(c);
+            return;
+        case 0x03:
+            SetMemoryAttribute(c);
+            return;
+        case 0x04:
+            MapMemory(c);
+            return;
+        case 0x05:
+            UnmapMemory(c);
+            return;
         case 0x06:
             QueryMemory(c);
+            return;
+        case 0x2C:
+            MapPhysicalMemory(c);
+            return;
+        case 0x2D:
+            UnmapPhysicalMemory(c);
             return;
         case 0x07:  // ExitProcess
             throw GuestStop(GuestStop::Kind::kExit, 0, c.pc);
@@ -1042,9 +1063,10 @@ void Kernel::GetInfo(BiwaCpu& c) const {
                 return kHeapRegion.size;
             case InfoType::kTotalMemorySize:
                 return process_.memory_size;
-            case InfoType::kUsedMemorySize:  // the code, the heap and physical memory, the main stack
-                return memory_.SizeOf(MemoryState::kCode) + memory_.SizeOf(MemoryState::kCodeData) +
-                       memory_.SizeOf(MemoryState::kNormal) + process_.main_stack_size;
+            case InfoType::kUsedMemorySize: {
+                const std::scoped_lock lock(mutex_);
+                return UsedMemory();
+            }
             case InfoType::kAslrRegionAddress:
                 return kAslrRegion.base;
             case InfoType::kAslrRegionSize:

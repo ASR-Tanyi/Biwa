@@ -369,11 +369,11 @@ TEST_F(KernelTest, TakesTheGuestsSupervisorCalls) {
     EXPECT_EQ(c.x[1], 0x0100'0000'0000'1000U);
     c.pc = 0x10'0000'0104;
     try {
-        rt_svc(&c, 0x01);
+        rt_svc(&c, 0x7F);  // CallSecureMonitor, which no game is granted
         ADD_FAILURE() << "no stop";
     } catch (const GuestStop& stop) {
         EXPECT_EQ(stop.kind, GuestStop::Kind::kSupervisorCall);
-        EXPECT_EQ(stop.detail, 0x01U);
+        EXPECT_EQ(stop.detail, 0x7FU);
         EXPECT_EQ(stop.pc, 0x10'0000'0104U);
     }
     biwa::rt::InstallKernel(nullptr);

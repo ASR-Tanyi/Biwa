@@ -109,6 +109,7 @@ Result<ProcessInfo> ReadProcessInfo(const std::filesystem::path& work) {
         if (const Json& size = json->value("handle_table_size", Json()); !size.is_null()) {
             process.handle_table_size = size.get<std::uint32_t>();
         }
+        process.system_resource_size = json->value("system_resource_size", std::uint64_t{0});
         if (const Json& type = json->value("program_type", Json()); !type.is_null()) {
             process.is_application = type.get<std::uint32_t>() == 1;
         }

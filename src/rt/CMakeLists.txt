@@ -5,7 +5,7 @@
 # between lifted code and the interpreter, coverage (docs/design/04-cpu-recompiler.md), the guest's
 # address space, and the kernel's first SVCs.
 biwa_add_module(rt LAYER 4
-    SOURCES src/address_space.cpp src/coverage.cpp src/dispatch.cpp src/game.cpp src/handles.cpp src/kernel.cpp src/loader.cpp src/memory_map.cpp
+    SOURCES src/address_space.cpp src/coverage.cpp src/dispatch.cpp src/game.cpp src/handles.cpp src/kernel.cpp src/kernel_memory.cpp src/loader.cpp src/memory_map.cpp
     DEPS core a64 platform)
 
 # The runtime as a game executable links it (biwa build --runtime): this build's link flags and the
@@ -25,4 +25,3 @@ foreach(library biwa_rt biwa_platform biwa_a64 biwa_core MbedTLS::mbedcrypto eve
     endif()
 endforeach()
 file(GENERATE OUTPUT ${BIWA_RUNTIME_RSP} CONTENT "${biwa_runtime_lines}")
-

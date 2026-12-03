@@ -27,13 +27,21 @@ Guest addresses are host addresses, so generated code accesses memory with no tr
 | Code | 0 | 4 GiB | `rtld`, `main`, `subsdk*`, `sdk`, in Horizon's load order, one after another on page boundaries as Horizon's loader places them |
 | NRO | 4 GiB | 4 GiB | NROs, each at a fixed slot from its build ID (`nro/slots.json`) |
 | Heap | 8 GiB | 8 GiB | `svcSetHeapSize` |
-| Alias | 16 GiB | 16 GiB | `svcMapMemory` destinations, `svcMapPhysicalMemory` |
-| Stack | 32 GiB | 2 GiB | Thread stacks mapped by the SDK |
+| Alias | 16 GiB | 16 GiB | `svcMapPhysicalMemory` |
+| Stack | 32 GiB | 2 GiB | The main thread's stack; thread stacks the SDK maps with `svcMapMemory` |
 | Kernel-owned | 34 GiB | rest | TLS pages, shared memory (HID), transfer memory views, the runtime's own guest-visible data |
+
+The memory SVCs follow Horizon's `KPageTableBase` (Atmosphère's kernel as the reference), with its checks in its order and the results it gives; what each state allows (reprotecting, aliasing, attribute changes, permission locking) is the kernel's own state value (`KernelState` in `biwa/rt/memory_map.h`):
+
+- `svcSetHeapSize` takes 2 MiB steps below 8 GiB (`InvalidSize`) and grows the heap from the heap region's start up to what the code and the main thread's stack leave of the process's memory (`OutOfMemory`); growing past what the process has left after its physical memory is `LimitReached`. New pages are zeroed `Normal` read-write; shrinking takes back only plain heap pages (`Normal`, read-write, no attribute; otherwise `InvalidCurrentMemory`).
+- `svcSetMemoryPermission` sets None, R or RW (`InvalidNewMemoryPermission` for anything else) on pages whose state may be reprotected and that carry no attribute, and the host pages get the same protection.
+- `svcSetMemoryAttribute` sets and clears `Uncached` and only sets `PermissionLocked` (`InvalidCombination` otherwise), where the state allows each; the blocks of the range may differ in those attributes but in nothing else. Pages permission-locked cannot be reprotected.
+- `svcMapPhysicalMemory` / `svcUnmapPhysicalMemory` work in the alias region (`InvalidMemoryRegion` elsewhere) and only for a process with a system resource in its NPDM (`InvalidState`). Mapping fills the free pages of the range with zeroed `Normal` read-write pages and counts only those against the process's memory; unmapping frees the `Normal` pages and refuses a range holding anything else.
+- `svcGetInfo`'s used memory is the code, the `Normal` pages (heap and physical memory) and the main thread's stack, as Horizon counts it.
 
 Mapping without page aliasing:
 
-- `svcMapMemory` makes the source inaccessible while the destination is mapped, so Biwa **moves** the bytes (commit destination, copy, decommit source) and moves them back on unmap. No shared views are needed, which also avoids Windows' 64 KiB view granularity.
+- `svcMapMemory` lends pages that may be aliased (read-write, no attribute) to a free range of the stack region, as the SDK does for thread stacks: the source stays in its state with no permission and the `Locked` attribute, and the destination is `Stack` read-write. The source cannot be reached while it is lent, so Biwa **moves** the bytes (commit destination, copy, decommit source) and moves them back on `svcUnmapMemory`. No shared views are needed, which also avoids Windows' 64 KiB view granularity. Unmapping wants the pages that were lent, page for page (part of them is fine), and is `InvalidMemoryRegion` for any other; lent pages stay apart from the block before them until they are returned, as Horizon's blocks do.
 - Transfer and shared memory are read and written by host services directly at their guest addresses.
 - For the GPU, pages the guest writes in memory pools Biwa mirrors are tracked ([06](06-gpu-nvn-vulkan.md)): with `MEM_WRITE_WATCH` (`GetWriteWatch`) or with page protection and the exception handler, whichever does not lose a write that races with the reset.
 
