@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
-// guest_pack: turns a homebrew test program (an AArch64 ELF linked with tests/guest/link.ld) into
-// what `biwa build` reads: a work folder with the program as exefs/main and a manifest, and the
-// test port (ports/test) with the program's build ID filled in.
+// guest_pack: turns homebrew test modules (AArch64 ELF files linked with tests/guest/link.ld) into
+// what `biwa build` and the runtime read: a work folder with each module as exefs/<name> and as
+// modules/<name>.bin and .json, a manifest and npdm.json, and the test port (ports/test) with the
+// modules' build IDs filled in.
 //
-//   guest_pack <program.elf> <work> <ports/test> <port>
+//   guest_pack <work> <ports/test> <port> <name>=<program.elf>...
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "support/nso_builder.h"
@@ -150,28 +153,64 @@ std::array<std::uint8_t, 0x20> BuildId(const Elf& elf) {
     throw std::runtime_error("no GNU build ID note (link with --build-id)");
 }
 
-void Pack(const fs::path& elf_path, const fs::path& work, const fs::path& templates, const fs::path& port) {
+std::string Hex(std::span<const std::uint8_t> bytes) {
+    std::string text;
+    for (const std::uint8_t byte : bytes) {
+        text += std::format("{:02x}", byte);
+    }
+    return text;
+}
+
+// One module: exefs/<name> (the NSO), and modules/<name>.bin and .json as biwa extract writes them.
+// Returns its build ID in hex.
+std::string PackModule(const fs::path& elf_path, const fs::path& work, const std::string& name) {
     const Elf elf(ReadFile(elf_path));
     std::array<Segment, 3> segments = Segments(elf);
     biwa::test::NsoBuildOptions options;
+    std::string described;
+    std::vector<std::byte> image;
+    static constexpr std::array<std::string_view, 3> kNames = {"text", "rodata", "data"};
     for (std::size_t i = 0; i < 3; ++i) {
         options.memory_offsets[i] = static_cast<std::uint32_t>(segments[i].address);
+        image.resize(std::max<std::size_t>(image.size(), segments[i].address + segments[i].bytes.size()));
+        std::memcpy(image.data() + segments[i].address, segments[i].bytes.data(), segments[i].bytes.size());
+        described += std::format("{}\"{}\": {{\"memory_offset\": {}, \"size\": {}}}", i == 0 ? "" : ", ", kNames[i],
+                                 segments[i].address, segments[i].bytes.size());
         options.segments[i] = std::move(segments[i].bytes);
     }
     options.bss_size = static_cast<std::uint32_t>(segments[2].memory_size - options.segments[2].size());
     options.build_id = BuildId(elf);
-    WriteFile(work / "exefs" / "main", biwa::test::BuildNso(options));
-    WriteText(work / "manifest.json", std::format("{{\"format\": 1, \"title_id\": \"{}\"}}\n", kTitleId));
+    const std::string id = Hex(*options.build_id);
+    WriteFile(work / "exefs" / name, biwa::test::BuildNso(options));
+    WriteFile(work / "modules" / (name + ".bin"), image);
+    WriteText(work / "modules" / (name + ".json"),
+              std::format("{{\"name\": \"{}\", \"build_id\": \"{}\", \"image_size\": {}, \"bss_size\": {}, "
+                          "\"segments\": {{{}}}}}\n",
+                          name, id, image.size(), options.bss_size, described));
+    return id;
+}
 
-    std::string id;
-    for (const std::uint8_t byte : *options.build_id) {
-        id += std::format("{:02x}", byte);
+// The work folder (the modules, a manifest, npdm.json) and the test port, its versions naming the
+// modules' build IDs.
+void Pack(const std::vector<std::pair<std::string, fs::path>>& modules, const fs::path& work, const fs::path& templates,
+          const fs::path& port) {
+    std::string ids;
+    for (const auto& [name, elf] : modules) {
+        ids += std::format("{}\"{}\": \"{}\"", ids.empty() ? "" : ", ", name, PackModule(elf, work, name));
     }
+    WriteText(work / "manifest.json", std::format("{{\"format\": 1, \"title_id\": \"{}\"}}\n", kTitleId));
+    WriteText(work / "npdm.json",
+              std::format("{{\"name\": \"test\", \"program_id\": \"{}\", \"main_thread\": {{\"priority\": 44, "
+                          "\"core\": 0, \"stack_size\": 65536}}, \"thread_priorities\": {{\"highest\": 24, "
+                          "\"lowest\": 59}}, \"cores\": {{\"min\": 0, \"max\": 2}}, \"handle_table_size\": null, "
+                          "\"program_type\": null}}\n",
+                          kTitleId));
+
     const std::vector<std::byte> template_bytes = ReadFile(templates / "port.json.in");
     std::string text(reinterpret_cast<const char*>(template_bytes.data()), template_bytes.size());
-    const std::string marker = "@MAIN_BUILD_ID@";
+    const std::string marker = "@MODULES@";
     if (const std::size_t at = text.find(marker); at != std::string::npos) {
-        text.replace(at, marker.size(), id);
+        text.replace(at, marker.size(), ids);
     }
     WriteText(port / "port.json", text);
     fs::create_directories(port / "hooks");
@@ -181,11 +220,22 @@ void Pack(const fs::path& elf_path, const fs::path& work, const fs::path& templa
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 5) {
-            std::cerr << "usage: guest_pack <program.elf> <work> <ports/test> <port>\n";
+        const std::span<char*> args(argv, static_cast<std::size_t>(argc));
+        if (args.size() < 5) {
+            std::cerr << "usage: guest_pack <work> <ports/test> <port> <name>=<program.elf>...\n";
             return 1;
         }
-        Pack(argv[1], argv[2], argv[3], argv[4]);
+        std::vector<std::pair<std::string, fs::path>> modules;
+        for (std::size_t i = 4; i < args.size(); ++i) {
+            const std::string_view arg = args[i];
+            const std::size_t equals = arg.find('=');
+            if (equals == std::string_view::npos) {
+                std::cerr << "guest_pack: '" << arg << "' is not <name>=<program.elf>\n";
+                return 1;
+            }
+            modules.emplace_back(std::string(arg.substr(0, equals)), fs::path(arg.substr(equals + 1)));
+        }
+        Pack(modules, args[1], args[2], args[3]);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "guest_pack: " << error.what() << '\n';

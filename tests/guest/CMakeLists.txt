@@ -33,7 +33,8 @@ endif()
 
 # biwa_lifted_runner(<runner> <port> <work> <depends...>): lifts the work folder with the port into
 # <work>/build/lifted.a and links runner.cpp with it into <runner>.
-function(biwa_lifted_runner runner port work)
+# Lifts a work folder with the test port: `target` builds ${work}/build/lifted.a.
+function(biwa_lifted target port work)
     set(lifted ${work}/build/lifted.a)
     add_custom_command(OUTPUT ${lifted}
         COMMAND biwa build --cc ${CMAKE_C_COMPILER} --ar ${CMAKE_AR} --cflags "${guest_cflags}"
@@ -41,9 +42,14 @@ function(biwa_lifted_runner runner port work)
         COMMAND ${CMAKE_MAKE_PROGRAM} -C ${work}/build >> ${work}/build.log
         COMMAND ${CMAKE_COMMAND} -E touch ${lifted}
         DEPENDS biwa ${ARGN}
-        COMMENT "Lifting ${runner}"
+        COMMENT "Lifting ${target}"
         VERBATIM)
-    add_custom_target(${runner}_lifted DEPENDS ${lifted})
+    add_custom_target(${target} DEPENDS ${lifted})
+endfunction()
+
+function(biwa_lifted_runner runner port work)
+    set(lifted ${work}/build/lifted.a)
+    biwa_lifted(${runner}_lifted ${port} ${work} ${ARGN})
     add_executable(${runner} runner.cpp)
     add_dependencies(${runner} ${runner}_lifted)
     target_compile_definitions(${runner} PRIVATE BIWA_GUEST_NSO="${work}/exefs/main")
@@ -82,7 +88,7 @@ function(biwa_guest_program name)
         COMMENT "Linking guest program ${name}"
         VERBATIM)
     add_custom_command(OUTPUT ${dir}/work/exefs/main ${dir}/work/manifest.json ${dir}/port/port.json
-        COMMAND guest_pack ${dir}/${name}.elf ${dir}/work ${PROJECT_SOURCE_DIR}/ports/test ${dir}/port
+        COMMAND guest_pack ${dir}/work ${PROJECT_SOURCE_DIR}/ports/test ${dir}/port main=${dir}/${name}.elf
         DEPENDS guest_pack ${dir}/${name}.elf ${PROJECT_SOURCE_DIR}/ports/test/port.json.in
         COMMENT "Packing guest program ${name}"
         VERBATIM)
@@ -110,3 +116,43 @@ biwa_guest_program(calls SOURCES calls.c)
 biwa_guest_program(hidden SOURCES hidden.c INTERPRETED 1)
 biwa_guest_program(longjmp SOURCES longjmp.c setjmp.S ARGS --most-guards 1)
 biwa_guest_program(exceptions SOURCES exceptions.cpp cxa.c unwind.c unwind_install.S ARGS --most-guards 2)
+
+# A game of two modules, booted as the runtime boots a game: the runtime maps them from the work
+# folder and starts the main thread at rtld (boot_rtld.c), which finds main (boot_main.c) with
+# svcQueryMemory, relocates both, binds main's import and calls it. The modules are shared objects,
+# as the SDK's are. Run with the lifted code, then on the interpreter alone.
+set(boot ${CMAKE_CURRENT_BINARY_DIR}/boot)
+set(boot_link_flags -shared -Bsymbolic --hash-style=sysv --eh-frame-hdr --build-id=sha1 -z max-page-size=0x1000
+    -z norelro -T ${CMAKE_CURRENT_SOURCE_DIR}/link.ld)
+set(boot_modules "")
+foreach(module rtld main)
+    set(objects "")
+    foreach(source crt0.S support.c boot_${module}.c)
+        set(object ${boot}/obj/${module}/${source}.o)
+        add_custom_command(OUTPUT ${object}
+            COMMAND ${CMAKE_C_COMPILER} ${guest_c_flags} -fPIC -c ${CMAKE_CURRENT_SOURCE_DIR}/${source} -o ${object}
+            DEPENDS ${source}
+            COMMENT "Building guest object boot/${module}/${source}"
+            VERBATIM)
+        list(APPEND objects ${object})
+    endforeach()
+    add_custom_command(OUTPUT ${boot}/${module}.elf
+        COMMAND ${BIWA_LLD} ${boot_link_flags} ${objects} -o ${boot}/${module}.elf
+        DEPENDS ${objects} link.ld
+        COMMENT "Linking guest module boot/${module}"
+        VERBATIM)
+    list(APPEND boot_modules ${module}=${boot}/${module}.elf)
+endforeach()
+add_custom_command(OUTPUT ${boot}/work/exefs/rtld ${boot}/work/exefs/main ${boot}/port/port.json
+    COMMAND guest_pack ${boot}/work ${PROJECT_SOURCE_DIR}/ports/test ${boot}/port ${boot_modules}
+    DEPENDS guest_pack ${boot}/rtld.elf ${boot}/main.elf ${PROJECT_SOURCE_DIR}/ports/test/port.json.in
+    COMMENT "Packing guest game boot"
+    VERBATIM)
+biwa_lifted(guest_boot_lifted ${boot}/port ${boot}/work ${boot}/work/exefs/rtld ${boot}/work/exefs/main
+    ${boot}/port/port.json)
+add_executable(guest_boot game.cpp)
+add_dependencies(guest_boot guest_boot_lifted)
+target_link_libraries(guest_boot PRIVATE ${boot}/work/build/lifted.a biwa::rt)
+biwa_warnings(guest_boot)
+add_test(NAME guest.boot COMMAND guest_boot ${boot}/work)
+add_test(NAME guest.boot.interpreted COMMAND guest_boot --interp ${boot}/work)

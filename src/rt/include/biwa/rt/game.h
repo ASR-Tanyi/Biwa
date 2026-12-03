@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+#pragma once
+
+#include <ostream>
+#include <span>
+#include <string_view>
+
+#include "biwa/a64/lifted.h"
+#include "biwa/rt/dispatch.h"
+
+// The game executable's start (docs/design/05-runtime-os.md, "Loader and boot").
+
+namespace biwa::rt {
+
+// What biwa build puts into the executable (biwa/a64/lifted.h, "The game executable's tables").
+struct GameTables {
+    std::span<const BiwaModule> modules;
+    Code code;
+    std::span<const BiwaPatch> patches;
+};
+
+// Runs the game: `args` are the executable's arguments, `[--interp] <work>`. Reads the work
+// folder's npdm.json and modules, maps the modules (LoadModules), registers the function table
+// (with --interp none: everything runs on the interpreter), starts the main thread at rtld's entry
+// and runs it until the game ends its process. Returns the exit code: 0 when the game called
+// svcExitProcess; the low byte of w0 when the first module's entry returned (homebrew test
+// programs do); 2 when the game could not start and 3 when it stopped, after printing why to `err`.
+int RunGame(const GameTables& tables, std::span<const std::string_view> args, std::ostream& err);
+
+}  // namespace biwa::rt
+
+// RunGame with a game executable's tables and arguments: what its main calls.
+extern "C" int biwa_run_game(int argc, char** argv, const BiwaGame* game);

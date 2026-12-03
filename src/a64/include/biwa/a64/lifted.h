@@ -75,6 +75,27 @@ extern const BiwaPatch biwa_patches[];
 extern const unsigned biwa_patches_count;
 extern const int biwa_strict_fp; /* the port's strict_fp: lifted code uses the exact FP model */
 
+/* The tables together, as a game executable's main passes them to the runtime:
+   `return biwa_run_game(argc, argv, &(const BiwaGame)BIWA_GAME);` (biwa/rt/game.h). */
+typedef struct BiwaGame {
+    const BiwaModule* modules;
+    unsigned modules_count;
+    const BiwaLiftedFunction* functions;
+    unsigned functions_count;
+    const BiwaHookEntry* hooks;
+    unsigned hooks_count;
+    const BiwaResumeSite* resume_sites;
+    unsigned resume_sites_count;
+    const BiwaPatch* patches;
+    unsigned patches_count;
+    int strict_fp;
+} BiwaGame;
+#define BIWA_GAME                                                                     \
+    {                                                                                 \
+        biwa_modules, biwa_modules_count, biwa_functions,    biwa_functions_count,    \
+        biwa_hooks,   biwa_hooks_count,   biwa_resume_sites, biwa_resume_sites_count, \
+        biwa_patches, biwa_patches_count, biwa_strict_fp}
+
 /* Why lifted code stops: rt_trap's `kind`. */
 enum {
     BIWA_TRAP_BREAKPOINT = 1,   /* BRK */
