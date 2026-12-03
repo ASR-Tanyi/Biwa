@@ -259,21 +259,21 @@ int main(void) {
 
     // The handover by priority: main holds the mutex while three wait for it; it inherits the
     // highest waiter's priority, and unlocking hands the mutex to 40, then 45, then 50.
+    // They come lowest priority first, so handing over in the order of arrival would show.
     Lock(&mutex);
-    const int32_t priorities[3] = {50, 40, 45};
+    const int32_t priorities[3] = {50, 45, 40};
     for (int i = 0; i < 3; ++i) {
         threads[i] = Start(Waiter, (uint64_t)priorities[i], i, priorities[i]);
         if (threads[i] == 0) {
             return 106;
         }
+        while (__atomic_load_n(&ready, __ATOMIC_ACQUIRE) < (uint32_t)i + 1) {
+            SleepThread(0);
+        }
+        for (int j = 0; j < 200 && Priority() != (uint32_t)priorities[i]; ++j) {
+            SleepThread(1000000);  // until it waits: main inherits its priority
+        }
     }
-    while (__atomic_load_n(&ready, __ATOMIC_ACQUIRE) < 3) {
-        SleepThread(0);
-    }
-    for (int i = 0; i < 200 && Priority() != 40; ++i) {
-        SleepThread(1000000);
-    }
-    SleepThread(20000000);  // the other two reach their waits too
     if (Priority() != 40 || (mutex & kWaitMask) == 0) {
         return 107;
     }
