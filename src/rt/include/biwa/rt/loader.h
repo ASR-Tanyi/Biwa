@@ -43,6 +43,16 @@ struct ModuleFile {
 // Errc::kNotFound / kIo for the files, Errc::kCorrupt for a description that does not fit the image.
 Result<ModuleFile> ReadModuleFile(const std::filesystem::path& work, std::string_view name);
 
+// The memory an application may use on a 4 GB console (the application pool), until the reported
+// system sets it.
+inline constexpr std::uint64_t kApplicationMemorySize = std::uint64_t{3285} << 20;
+
+// The process as the work folder's npdm.json describes it (program ID, core and priority masks,
+// the main thread's priority, core and stack size, the handle table's size, whether it is an
+// application), with kApplicationMemorySize and fresh random entropy. Errc::kNotFound / kIo for the
+// file, Errc::kCorrupt for what does not fit.
+Result<ProcessInfo> ReadProcessInfo(const std::filesystem::path& work);
+
 // Maps the executable's modules (`modules`, from biwa_modules; `files[i]` is modules[i]'s) as
 // Horizon's loader does:
 // 1. Each module's build ID must be the one the executable was lifted from; otherwise nothing is

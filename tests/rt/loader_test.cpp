@@ -142,4 +142,34 @@ TEST(ModuleFileTest, ReadsTheWorkFoldersModule) {
     EXPECT_EQ(biwa::rt::ReadModuleFile(work.path(), "sdk").error().code(), biwa::Errc::kNotFound);
 }
 
+TEST(ProcessInfoTest, ReadsTheWorkFoldersNpdm) {
+    const biwa::test::TempDir work;
+    const auto write = [&](const std::string& handles) {
+        std::ofstream(work / "npdm.json") << R"({"name": "Application", "program_id": "0100000000010000",
+            "is_64bit": true, "address_space_type": 3,
+            "main_thread": {"priority": 44, "core": 1, "stack_size": 1048576}, "system_resource_size": 0,
+            "thread_priorities": {"highest": 24, "lowest": 59}, "cores": {"min": 0, "max": 2},
+            "svcs": [1, 2], "kernel_version": null, "handle_table_size": )" +
+                                                 handles + R"(, "program_type": null, "debug_flags": null})";
+    };
+    write("512");
+    const biwa::Result<biwa::rt::ProcessInfo> process = biwa::rt::ReadProcessInfo(work.path());
+    ASSERT_TRUE(process) << process.error();
+    EXPECT_EQ(process->program_id, 0x0100'0000'0001'0000U);
+    EXPECT_EQ(process->core_mask, 0b111U);
+    EXPECT_EQ(process->priority_mask, 0x0FFF'FFFF'FF00'0000U);  // 24 to 59
+    EXPECT_EQ(process->main_thread_priority, 44U);
+    EXPECT_EQ(process->ideal_core, 1);
+    EXPECT_EQ(process->main_stack_size, 0x10'0000U);
+    EXPECT_EQ(process->handle_table_size, 512U);
+    EXPECT_TRUE(process->is_application);
+    EXPECT_EQ(process->memory_size, std::uint64_t{3285} << 20);
+    EXPECT_NE(process->random_entropy, biwa::rt::ReadProcessInfo(work.path())->random_entropy);
+
+    write("null");
+    EXPECT_EQ(biwa::rt::ReadProcessInfo(work.path())->handle_table_size, 0U);
+    write("\"512\"");
+    EXPECT_EQ(biwa::rt::ReadProcessInfo(work.path()).error().code(), biwa::Errc::kCorrupt);
+}
+
 }  // namespace

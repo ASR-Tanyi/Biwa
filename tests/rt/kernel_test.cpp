@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "biwa/a64/a64_sem.h"
@@ -51,7 +52,11 @@ class KernelTest : public ::testing::Test {
         ASSERT_TRUE(biwa::rt::CommitGuest(kHeapRegion.base, 2 * kPageSize, biwa::platform::Protection::kReadWrite));
         ASSERT_TRUE(kernel_.memory().Set(kHeapRegion.base, 2 * kPageSize, kHeap, Mapping::kMap));
     }
-    void TearDown() override { EXPECT_TRUE(biwa::rt::DecommitGuest(kHeapRegion.base, 2 * kPageSize)); }
+    void TearDown() override {
+        EXPECT_TRUE(biwa::rt::DecommitGuest(kHeapRegion.base, 2 * kPageSize));
+        EXPECT_TRUE(biwa::rt::DecommitGuest(biwa::rt::kStackRegion.base, 0x20'0000));  // the main stack
+        EXPECT_TRUE(biwa::rt::DecommitGuest(biwa::rt::kKernelRegion.base, 0x1'0000));  // thread-local pages
+    }
 
     struct Answer {
         std::uint64_t result;
@@ -246,6 +251,51 @@ TEST_F(KernelTest, StopsForInfoItDoesNotReportYet) {
             EXPECT_EQ(stop.kind, GuestStop::Kind::kInfo);
             EXPECT_EQ(stop.detail, static_cast<std::uint32_t>(type));
         }
+    }
+}
+
+// As Horizon's KProcess::Run: the process-local region and the main thread's share a thread-local
+// page; the stack lies between guard pages; the thread's handle is the table's first, in x1 and in
+// its thread-local region.
+TEST_F(KernelTest, StartsTheMainThreadAsHorizonDoes) {
+    BiwaCpu c{};
+    c.x[5] = 7;
+    const biwa::Result<std::shared_ptr<biwa::rt::Thread>> thread = kernel_.StartMainThread(0x10'0000'1234, c);
+    ASSERT_TRUE(thread) << thread.error();
+    EXPECT_EQ(c.pc, 0x10'0000'1234U);
+    EXPECT_EQ(c.x[0], 0U);
+    EXPECT_EQ(c.x[1], 0x83FFU);
+    EXPECT_EQ(c.x[5], 0U);
+    EXPECT_EQ(kernel_.handles().Get<biwa::rt::Thread>(0x83FF), *thread);
+
+    const std::uint64_t page = c.tpidrro_el0 - 0x200;
+    EXPECT_EQ(Value(InfoType::kUserExceptionContextAddress), page);
+    EXPECT_TRUE(biwa::rt::kKernelRegion.Contains(page, kPageSize));
+    const MemoryProperties local{.state = MemoryState::kThreadLocal, .permission = kHeap.permission};
+    EXPECT_EQ(kernel_.memory().Query(page), (biwa::rt::MemoryInfo{page, kPageSize, local}));
+    EXPECT_EQ(sem_read(c.tpidrro_el0 + 0x110, 4), 0x83FFU);
+    EXPECT_EQ(sem_read(c.tpidrro_el0, 8), 0U);
+
+    EXPECT_EQ(c.sp % 16, 0U);
+    const MemoryProperties stack{.state = MemoryState::kStack, .permission = kHeap.permission};
+    const biwa::rt::MemoryInfo block = kernel_.memory().Query(c.sp - 8);
+    EXPECT_EQ(block, (biwa::rt::MemoryInfo{c.sp - 0x10'0000, 0x10'0000, stack}));
+    EXPECT_TRUE(biwa::rt::kStackRegion.Contains(block.base, block.size));
+    EXPECT_EQ(kernel_.memory().Query(block.base - 1).properties.state, MemoryState::kFree);
+    EXPECT_EQ(kernel_.memory().Query(c.sp).properties.state, MemoryState::kFree);
+    sem_write(c.sp - 8, 8, 42);
+    sem_write(block.base, 8, 43);
+    EXPECT_EQ(sem_read(c.sp - 8, 8), 42U);
+    EXPECT_EQ(Value(InfoType::kUsedMemorySize), (2 * kPageSize) + 0x10'0000);  // the heap's and the stack's
+}
+
+TEST_F(KernelTest, StopsWhenTheGameEndsItsProcess) {
+    BiwaCpu c{};
+    try {
+        kernel_.SupervisorCall(c, 0x07);
+        ADD_FAILURE() << "no stop";
+    } catch (const GuestStop& stop) {
+        EXPECT_EQ(stop.kind, GuestStop::Kind::kExit);
     }
 }
 

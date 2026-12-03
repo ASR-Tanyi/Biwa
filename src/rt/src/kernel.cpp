@@ -4,9 +4,13 @@
 #include "biwa/rt/kernel.h"
 
 #include <atomic>
+#include <bit>
+#include <cstring>
 #include <optional>
+#include <utility>
 
 #include "biwa/a64/a64_sem.h"
+#include "biwa/platform/virtual_memory.h"
 #include "biwa/rt/address_space.h"
 #include "biwa/rt/dispatch.h"
 
@@ -23,7 +27,8 @@ void CallKernel(BiwaCpu& c, std::uint32_t imm) {
     kernel->SupervisorCall(c, imm);
 }
 
-constexpr std::uint64_t kMemoryInfoSize = 0x28;  // svc::MemoryInfo
+constexpr std::uint64_t kMemoryInfoSize = 0x28;                // svc::MemoryInfo
+constexpr std::uint64_t kGuardSize = 4 * platform::kPageSize;  // around what the kernel maps, as in Horizon
 
 [[noreturn]] void StopForInfo(const BiwaCpu& c, std::uint32_t type) {
     throw GuestStop(GuestStop::Kind::kInfo, type, c.pc);
@@ -31,13 +36,87 @@ constexpr std::uint64_t kMemoryInfoSize = 0x28;  // svc::MemoryInfo
 
 }  // namespace
 
-Kernel::Kernel(const ProcessInfo& process) : process_(process), memory_(kAddressSpace) {}
+Kernel::Kernel(const ProcessInfo& process)
+    : process_(process), memory_(kAddressSpace), handles_(process.handle_table_size) {}
+
+Result<std::uint64_t> Kernel::MapKernelPages(Region region, std::uint64_t size, MemoryState state) {
+    const std::optional<std::uint64_t> address = memory_.FindFree(region, size, kGuardSize);
+    if (!address) {
+        return Failf(Errc::kIo, "no room for {:#x} bytes in {:#x}..{:#x}", size, region.base, region.end());
+    }
+    BIWA_RETURN_IF_ERROR(CommitGuest(*address, size, platform::Protection::kReadWrite));
+    BIWA_RETURN_IF_ERROR(
+        memory_.Set(*address, size, {.state = state, .permission = kPermissionRead | kPermissionWrite}, Mapping::kMap));
+    return *address;
+}
+
+Result<std::uint64_t> Kernel::CreateThreadLocalRegion() {
+    constexpr unsigned kPerPage = platform::kPageSize / kThreadLocalRegionSize;
+    std::size_t page = 0;
+    while (page < local_pages_.size() && local_used_[page] == (1U << kPerPage) - 1) {
+        ++page;
+    }
+    if (page == local_pages_.size()) {
+        Result<std::uint64_t> mapped = MapKernelPages(kKernelRegion, platform::kPageSize, MemoryState::kThreadLocal);
+        if (!mapped) {
+            return mapped;
+        }
+        local_pages_.push_back(*mapped);
+        local_used_.push_back(0);
+    }
+    const auto slot = static_cast<unsigned>(std::countr_one(local_used_[page]));
+    local_used_[page] = static_cast<std::uint8_t>(local_used_[page] | (1U << slot));
+    const std::uint64_t region = local_pages_[page] + (slot * kThreadLocalRegionSize);
+    std::memset(sem_host(region), 0, kThreadLocalRegionSize);
+    return region;
+}
+
+Result<std::shared_ptr<Thread>> Kernel::StartMainThread(std::uint64_t entry, BiwaCpu& c) {
+    const std::scoped_lock lock(mutex_);
+    const std::uint64_t stack_size = process_.main_stack_size;
+    if (stack_size == 0 || stack_size % platform::kPageSize != 0) {
+        return Failf(Errc::kInvalidArgument, "the main thread's stack size {:#x} is not whole pages", stack_size);
+    }
+    if (process_local_region_ == 0) {
+        Result<std::uint64_t> region = CreateThreadLocalRegion();
+        if (!region) {
+            return std::unexpected(std::move(region).error());
+        }
+        process_local_region_ = *region;
+    }
+    Result<std::uint64_t> stack = MapKernelPages(kStackRegion, stack_size, MemoryState::kStack);
+    if (!stack) {
+        return std::unexpected(std::move(stack).error());
+    }
+    Result<std::uint64_t> region = CreateThreadLocalRegion();
+    if (!region) {
+        return std::unexpected(std::move(region).error());
+    }
+    auto thread = std::make_shared<Thread>();
+    thread->priority = process_.main_thread_priority;
+    thread->ideal_core = process_.ideal_core;
+    thread->thread_local_region = *region;
+    thread->stack_top = *stack + stack_size;
+    const std::optional<std::uint32_t> handle = handles_.Add(thread);
+    if (!handle) {
+        return Fail(Errc::kInvalidArgument, "the handle table has no room for the main thread");
+    }
+    sem_write(*region + kThreadLocalHandleOffset, 4, *handle);
+    c = BiwaCpu{};
+    c.pc = entry;
+    c.x[1] = *handle;
+    c.sp = thread->stack_top;
+    c.tpidrro_el0 = thread->thread_local_region;
+    return thread;
+}
 
 void Kernel::SupervisorCall(BiwaCpu& c, std::uint32_t imm) {
     switch (imm) {
         case 0x06:
             QueryMemory(c);
             return;
+        case 0x07:  // ExitProcess
+            throw GuestStop(GuestStop::Kind::kExit, 0, c.pc);
         case 0x29:
             GetInfo(c);
             return;
@@ -107,6 +186,10 @@ void Kernel::GetInfo(BiwaCpu& c) const {
                 return process_.program_id;
             case InfoType::kIsApplication:
                 return process_.is_application ? 1 : 0;
+            case InfoType::kUserExceptionContextAddress: {
+                const std::scoped_lock lock(mutex_);
+                return process_local_region_;
+            }
             default:
                 return std::nullopt;
         }

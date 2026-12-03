@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "biwa/core/error.h"
@@ -104,6 +105,11 @@ class MemoryMap {
     // for a range that is empty, not page-aligned or not inside the space.
     Status Set(std::uint64_t address, std::uint64_t size, const MemoryProperties& properties,
                Mapping mapping = Mapping::kUnchanged);
+
+    // The lowest address in `region` where `size` bytes of Free pages fit with `guard` Free bytes
+    // before and after them, as Horizon's kernel finds room for what it maps (FindFreeArea, without
+    // its random placement); nothing when they fit nowhere.
+    [[nodiscard]] std::optional<std::uint64_t> FindFree(Region region, std::uint64_t size, std::uint64_t guard) const;
 
     // Whether every page of [address, address + size) has all of `permission`.
     [[nodiscard]] bool HasPermission(std::uint64_t address, std::uint64_t size, std::uint32_t permission) const;

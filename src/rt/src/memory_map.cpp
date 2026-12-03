@@ -3,6 +3,7 @@
 
 #include "biwa/rt/memory_map.h"
 
+#include <algorithm>
 #include <iterator>
 
 #include "biwa/platform/virtual_memory.h"
@@ -64,6 +65,22 @@ Status MemoryMap::Set(std::uint64_t address, std::uint64_t size, const MemoryPro
         }
     }
     return {};
+}
+
+std::optional<std::uint64_t> MemoryMap::FindFree(Region region, std::uint64_t size, std::uint64_t guard) const {
+    const std::scoped_lock lock(mutex_);
+    for (auto block = std::prev(blocks_.upper_bound(region.base));
+         block != blocks_.end() && block->first < region.end(); ++block) {
+        if (block->second.properties.state != MemoryState::kFree) {
+            continue;
+        }
+        const std::uint64_t begin = std::max(block->first, region.base);
+        const std::uint64_t end = std::min(End(block), region.end());
+        if (end - begin >= size + (2 * guard) && size + (2 * guard) >= size) {
+            return begin + guard;
+        }
+    }
+    return std::nullopt;
 }
 
 bool MemoryMap::HasPermission(std::uint64_t address, std::uint64_t size, std::uint32_t permission) const {

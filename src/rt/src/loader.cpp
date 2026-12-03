@@ -4,8 +4,11 @@
 #include "biwa/rt/loader.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstring>
 #include <format>
+#include <random>
+#include <system_error>
 #include <utility>
 
 #include "biwa/a64/a64_sem.h"
@@ -73,6 +76,50 @@ Result<ModuleFile> ReadModuleFile(const std::filesystem::path& work, std::string
         return Failf(Errc::kCorrupt, "{}: {}", PathText(described), e.what());
     }
     return file;
+}
+
+Result<ProcessInfo> ReadProcessInfo(const std::filesystem::path& work) {
+    const std::filesystem::path path = work / "npdm.json";
+    Result<Json> json = ReadJson(path);
+    if (!json) {
+        return std::unexpected(std::move(json).error());
+    }
+    ProcessInfo process{.memory_size = kApplicationMemorySize};
+    const auto bits = [](std::uint64_t low, std::uint64_t high) {
+        return high < 64 && low <= high ? ((~std::uint64_t{0}) >> (63 - high)) & ~((std::uint64_t{1} << low) - 1) : 0;
+    };
+    try {
+        const std::string id = json->at("program_id").get<std::string>();
+        const auto [end, error] = std::from_chars(id.data(), id.data() + id.size(), process.program_id, 16);
+        if (error != std::errc{} || end != id.data() + id.size() || id.size() != 16) {
+            return Failf(Errc::kCorrupt, "{}: program_id '{}' is not 16 hex digits", PathText(path), id);
+        }
+        const Json& main_thread = json->at("main_thread");
+        process.main_thread_priority = main_thread.at("priority").get<std::uint32_t>();
+        process.ideal_core = main_thread.at("core").get<std::int32_t>();
+        process.main_stack_size = main_thread.at("stack_size").get<std::uint64_t>();
+        if (json->contains("cores")) {
+            process.core_mask = bits(json->at("cores").at("min").get<std::uint64_t>(),
+                                     json->at("cores").at("max").get<std::uint64_t>());
+        }
+        if (json->contains("thread_priorities")) {
+            process.priority_mask = bits(json->at("thread_priorities").at("highest").get<std::uint64_t>(),
+                                         json->at("thread_priorities").at("lowest").get<std::uint64_t>());
+        }
+        if (const Json& size = json->value("handle_table_size", Json()); !size.is_null()) {
+            process.handle_table_size = size.get<std::uint32_t>();
+        }
+        if (const Json& type = json->value("program_type", Json()); !type.is_null()) {
+            process.is_application = type.get<std::uint32_t>() == 1;
+        }
+    } catch (const Json::exception& e) {
+        return Failf(Errc::kCorrupt, "{}: {}", PathText(path), e.what());
+    }
+    std::random_device random;
+    for (std::uint64_t& entropy : process.random_entropy) {
+        entropy = (std::uint64_t{random()} << 32) | random();
+    }
+    return process;
 }
 
 Status LoadModules(Kernel& kernel, std::span<const BiwaModule> modules, std::span<const ModuleFile> files,

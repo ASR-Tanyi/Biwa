@@ -123,6 +123,22 @@ TEST(MemoryMapTest, ChecksPermissionsAcrossBlocks) {
     EXPECT_FALSE(map.HasPermission(kSpace.base, 0, kPermissionRead));
 }
 
+// Room for a mapping between guard pages, inside a region, at the lowest address it fits.
+TEST(MemoryMapTest, FindsFreePagesBetweenGuards) {
+    MemoryMap map(kSpace);
+    const biwa::rt::Region region{kSpace.base + (4 * kPage), 16 * kPage};
+    EXPECT_EQ(map.FindFree(region, 2 * kPage, kPage), region.base + kPage);
+    ASSERT_TRUE(map.Set(region.base + kPage, 2 * kPage, kStack, Mapping::kMap));
+    EXPECT_EQ(map.FindFree(region, 2 * kPage, kPage), region.base + (4 * kPage));
+    ASSERT_TRUE(map.Set(region.base + (6 * kPage), kPage, kStack, Mapping::kMap));
+    EXPECT_EQ(map.FindFree(region, kPage, kPage), region.base + (4 * kPage));  // a guard page on each side
+    EXPECT_EQ(map.FindFree(region, 2 * kPage, kPage), region.base + (8 * kPage));
+    EXPECT_EQ(map.FindFree(region, 7 * kPage, kPage), region.base + (8 * kPage));
+    EXPECT_EQ(map.FindFree(region, 8 * kPage, kPage), std::nullopt);  // past the region
+    EXPECT_EQ(map.FindFree({kSpace.base, kSpace.size}, 2 * kPage, kPage), kSpace.base + kPage);
+    EXPECT_EQ(map.FindFree({kSpace.base, kSpace.size}, 4 * kPage, kPage), region.base + (8 * kPage));
+}
+
 TEST(MemoryMapTest, SumsTheSizeOfAState) {
     MemoryMap map(kSpace);
     ASSERT_TRUE(map.Set(kSpace.base, kPage, kHeap, Mapping::kMap));

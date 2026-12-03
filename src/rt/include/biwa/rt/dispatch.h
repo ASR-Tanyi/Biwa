@@ -44,6 +44,7 @@ struct GuestStop : std::exception {
         kSupervisorCall,  // an SVC with no handler: `detail` is its immediate
         kResume,          // a branch to a resume site with no guarded call of its SP on this thread
         kInfo,            // svcGetInfo for something Biwa does not report yet: `detail` is the info type
+        kExit,            // svcExitProcess: the game ended
     };
     GuestStop() = default;
     GuestStop(Kind stop_kind, std::uint32_t stop_detail, std::uint64_t stop_pc)
@@ -58,6 +59,8 @@ struct GuestStop : std::exception {
                 return "guest code resumed where no call of its stack pointer can take it";
             case Kind::kInfo:
                 return "guest code asked svcGetInfo for something Biwa does not report";
+            case Kind::kExit:
+                return "the game ended its process";
         }
         return "guest code stopped";
     }
