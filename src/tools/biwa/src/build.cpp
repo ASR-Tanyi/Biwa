@@ -371,9 +371,16 @@ int Build(const Options& options, std::ostream& out, std::ostream& err) {
                                   .hooks = shared.hooks,
                                   .resume_sites = resume_sites,
                                   .takeovers = {},
+                                  .patches = {},
                                   .strict_fp = !shared.fast_fp};
     for (const auto& [address, name] : linked->takeovers) {
         tables.takeovers.insert(name);
+    }
+    for (const lift::PortPatch& patch : port->patches) {
+        const auto placed = std::ranges::find(linked->modules, patch.at.module, &lift::PlacedModule::name);
+        if (placed != linked->modules.end()) {
+            tables.patches.emplace(placed->base + patch.at.offset, patch.words);
+        }
     }
     for (std::size_t i = 0; i < lifted.size(); ++i) {
         tables.modules.push_back({.name = lifted[i].name,

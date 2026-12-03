@@ -186,6 +186,7 @@ TEST(EmitTest, WritesTheExecutablesTables) {
     tables.functions = {{0x2000, "f_b"}, {0x1000, "f_a"}, {0x3000, "f_a"}};
     tables.hooks = {{0x1004, "port_hook"}};
     tables.resume_sites = {{0x1010, 0x1000}};
+    tables.patches = {{0x1020, {0xD503201F, 0xD65F03C0}}, {0x1008, {0x52800020}}};
     tables.strict_fp = true;
     const std::string zeros = [] {
         std::string text;
@@ -220,8 +221,15 @@ TEST(EmitTest, WritesTheExecutablesTables) {
                   "    {0x1010ull, 0x1000ull},\n"
                   "};\n"
                   "const unsigned biwa_resume_sites_count = 1;\n\n"
+                  "static const uint32_t biwa_patch_words[] = {0x52800020, 0xd503201f, 0xd65f03c0};\n"
+                  "const BiwaPatch biwa_patches[] = {\n"
+                  "    {0x1008ull, 1, biwa_patch_words + 0},\n"
+                  "    {0x1020ull, 2, biwa_patch_words + 1},\n"
+                  "};\n"
+                  "const unsigned biwa_patches_count = 2;\n\n"
                   "const int biwa_strict_fp = 1;\n");
     EXPECT_TRUE(biwa::lift::EmitTables({}).contains("const BiwaHookEntry biwa_hooks[] = {\n    {0, 0},\n};\n"));
+    EXPECT_TRUE(biwa::lift::EmitTables({}).contains("const BiwaPatch biwa_patches[] = {\n    {0, 0, 0},\n};\n"));
 }
 
 // A symbol taken over by name, through Link: in the importing module the PLT stub's guard compares

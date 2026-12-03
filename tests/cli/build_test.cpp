@@ -179,6 +179,21 @@ TEST_F(BuildTest, TakesEntriesFromTheCoverageFile) {
     EXPECT_TRUE(bad.err.ends_with("main.tsv:1: '4c' is not an offset like 0x1234\n")) << bad.err;
 }
 
+// The port's patches are lifted and also go into the tables, for the loader to write at start.
+TEST_F(BuildTest, PutsThePatchesInTheTables) {
+    WritePort(R"(, "patches": [{"module": "main", "offset": "0x40", "words": ["0xd503201f", "0xd503201f"]}])");
+    const auto r = Build();
+    ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;
+    const std::string table = Read(work_ / "gen" / "functions.c");
+    EXPECT_TRUE(
+        table.contains("static const uint32_t biwa_patch_words[] = {0xd503201f, 0xd503201f};\n"
+                       "const BiwaPatch biwa_patches[] = {\n"
+                       "    {0x1000000040ull, 2, biwa_patch_words + 0},\n"
+                       "};\n"
+                       "const unsigned biwa_patches_count = 1;\n"))
+        << table;
+}
+
 TEST_F(BuildTest, StopsBeforeLiftingWhenTheProfileDoesNotFit) {
     // Another build of main.
     const std::string other = std::string(64, '0');

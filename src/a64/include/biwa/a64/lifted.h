@@ -53,6 +53,15 @@ typedef struct BiwaModule {
     uint8_t build_id[0x20];
 } BiwaModule;
 
+/* One of the port's patches: instruction words the loader writes over the module's at start, as
+   biwa build wrote them before lifting, so the interpreter runs the words the lifted code was made
+   from. Sorted by address. */
+typedef struct BiwaPatch {
+    uint64_t address;
+    uint32_t count;
+    const uint32_t* words;
+} BiwaPatch;
+
 /* The game executable's tables (biwa build writes them into gen/functions.c), for the runtime. */
 extern const BiwaModule biwa_modules[];
 extern const unsigned biwa_modules_count;
@@ -62,6 +71,8 @@ extern const BiwaHookEntry biwa_hooks[];
 extern const unsigned biwa_hooks_count;
 extern const BiwaResumeSite biwa_resume_sites[];
 extern const unsigned biwa_resume_sites_count;
+extern const BiwaPatch biwa_patches[];
+extern const unsigned biwa_patches_count;
 extern const int biwa_strict_fp; /* the port's strict_fp: lifted code uses the exact FP model */
 
 /* Why lifted code stops: rt_trap's `kind`. */

@@ -434,6 +434,19 @@ std::string EmitTables(const ExecutableTables& tables) {
         code += "    {0, 0},\n";
     }
     code += std::format("}};\nconst unsigned biwa_resume_sites_count = {};\n\n", tables.resume_sites.size());
+    std::string words;
+    std::string patches;
+    std::size_t next = 0;
+    for (const auto& [address, patch] : tables.patches) {
+        for (const std::uint32_t word : patch) {
+            words += std::format("{}{:#010x}", words.empty() ? "" : ", ", word);
+        }
+        patches += std::format("    {{{}, {}, biwa_patch_words + {}}},\n", Hex(address), patch.size(), next);
+        next += patch.size();
+    }
+    code += std::format("static const uint32_t biwa_patch_words[] = {{{}}};\n", words.empty() ? "0" : words);
+    code += "const BiwaPatch biwa_patches[] = {\n" + (patches.empty() ? std::string("    {0, 0, 0},\n") : patches);
+    code += std::format("}};\nconst unsigned biwa_patches_count = {};\n\n", tables.patches.size());
     return code + std::format("const int biwa_strict_fp = {};\n", tables.strict_fp ? 1 : 0);
 }
 
