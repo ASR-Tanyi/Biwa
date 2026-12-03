@@ -289,6 +289,50 @@ TEST_F(KernelTest, StartsTheMainThreadAsHorizonDoes) {
     EXPECT_EQ(Value(InfoType::kUsedMemorySize), (2 * kPageSize) + 0x10'0000);  // the heap's and the stack's
 }
 
+// A thread created on the heap's pages: its entry stores its argument after its handle in its
+// thread-local region and ends with svcExitThread.
+TEST_F(KernelTest, CreatesAndStartsThreads) {
+    const std::uint64_t entry = kHeapRegion.base + 0x800;
+    sem_write(entry, 4, 0xD53BD061);      // mrs x1, tpidrro_el0
+    sem_write(entry + 4, 4, 0xF9008C20);  // str x0, [x1, #0x118]
+    sem_write(entry + 8, 4, 0xD4000141);  // svc #0xA
+    biwa::rt::InstallKernel(&kernel_);
+    BiwaCpu c{};
+    const auto create = [&](std::int32_t priority, std::int32_t core) {
+        c.x[1] = entry;
+        c.x[2] = 0x1234;
+        c.x[3] = kHeapRegion.base + 0x1000;
+        c.x[4] = static_cast<std::uint32_t>(priority);
+        c.x[5] = static_cast<std::uint32_t>(core);
+        rt_svc(&c, 0x08);
+        return c.x[0];
+    };
+    EXPECT_EQ(create(2, 0), biwa::rt::kResultInvalidPriority);  // outside the process's priorities
+    EXPECT_EQ(create(64, 0), biwa::rt::kResultInvalidPriority);
+    EXPECT_EQ(create(44, 3), biwa::rt::kResultInvalidCoreId);  // outside its cores
+    EXPECT_EQ(create(44, -2), biwa::rt::kResultSuccess);
+    const auto handle = static_cast<std::uint32_t>(c.x[1]);
+    const std::shared_ptr<biwa::rt::Thread> thread = kernel_.handles().Get<biwa::rt::Thread>(handle);
+    ASSERT_NE(thread, nullptr);
+    EXPECT_EQ(sem_read(thread->thread_local_region + 0x110, 4), handle);
+    EXPECT_EQ(thread->ideal_core, 0);
+    EXPECT_EQ(thread->affinity_mask, 1U);
+
+    c.x[0] = handle;
+    rt_svc(&c, 0x09);
+    EXPECT_EQ(c.x[0], biwa::rt::kResultSuccess);
+    c.x[0] = handle;
+    rt_svc(&c, 0x09);
+    EXPECT_EQ(c.x[0], biwa::rt::kResultInvalidState);
+    c.x[0] = 0x1234;
+    rt_svc(&c, 0x09);
+    EXPECT_EQ(c.x[0], biwa::rt::kResultInvalidHandle);
+    kernel_.WaitForThreads();
+    EXPECT_EQ(sem_read(thread->thread_local_region + 0x118, 8), 0x1234U);
+    EXPECT_EQ(thread->state, biwa::rt::Thread::State::kExited);
+    biwa::rt::InstallKernel(nullptr);
+}
+
 TEST_F(KernelTest, StopsWhenTheGameEndsItsProcess) {
     BiwaCpu c{};
     try {

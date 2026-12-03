@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -11,6 +12,7 @@
 
 #include "biwa/a64/cpu.h"
 #include "biwa/core/error.h"
+#include "biwa/platform/thread.h"
 #include "biwa/rt/address_space.h"
 #include "biwa/rt/handles.h"
 #include "biwa/rt/memory_map.h"
@@ -23,10 +25,13 @@ namespace biwa::rt {
 
 // Results SVCs return in w0: the kernel's module (1) and a description (bits 9 and up).
 inline constexpr std::uint32_t kResultSuccess = 0;
+inline constexpr std::uint32_t kResultInvalidPriority = 0xE001;     // 112
+inline constexpr std::uint32_t kResultInvalidCoreId = 0xE201;       // 113
 inline constexpr std::uint32_t kResultInvalidHandle = 0xE401;       // 114
 inline constexpr std::uint32_t kResultInvalidPointer = 0xE601;      // 115
 inline constexpr std::uint32_t kResultInvalidCombination = 0xE801;  // 116
 inline constexpr std::uint32_t kResultInvalidEnumValue = 0xF001;    // 120
+inline constexpr std::uint32_t kResultInvalidState = 0xFA01;        // 125
 
 // svcGetInfo's info types (svc::InfoType).
 enum class InfoType : std::uint32_t {  // NOLINT(performance-enum-size): the SVC takes a u32 and casts it
@@ -84,15 +89,29 @@ struct ProcessInfo {
     bool is_application = true;
 };
 
-// A guest thread as the kernel knows it. For now there is the main thread, which runs on the host
-// thread that boots the game.
+// A guest thread as the kernel knows it. Each runs on a host thread of its own
+// (platform::HostThread); the main thread on the one that boots the game. Fields after `id` are
+// the kernel's to change, under its lock.
 class Thread : public KernelObject {
    public:
-    std::uint32_t priority = 0;
-    std::int32_t ideal_core = 0;
-    std::uint64_t thread_local_region = 0;  // its 0x200 bytes: TPIDRRO_EL0
+    enum class State : std::uint8_t { kCreated, kRunning, kExited };
+
+    std::uint64_t id = 0;  // svcGetThreadId
+    std::uint64_t entry = 0;
+    std::uint64_t argument = 0;
     std::uint64_t stack_top = 0;
+    std::uint64_t thread_local_region = 0;  // its 0x200 bytes: TPIDRRO_EL0
+    std::uint32_t priority = 0;
+    std::int32_t ideal_core = 0;  // or -1: any
+    std::uint64_t affinity_mask = 0;
+    State state = State::kCreated;
+    platform::HostThread host;
 };
+
+// svcCreateThread's and svcSetThreadCoreMask's special cores.
+inline constexpr std::int32_t kIdealCoreDontCare = -1;
+inline constexpr std::int32_t kIdealCoreUseProcessValue = -2;
+inline constexpr std::int32_t kIdealCoreNoUpdate = -3;
 
 // Horizon's ThreadLocalRegion: where the kernel puts a thread's handle in it (after the IPC
 // message's 0x100 bytes and the kernel's flags).
@@ -104,6 +123,11 @@ class Kernel {
     // A process with nothing mapped yet: its address space (kAddressSpace) all Free, its handle
     // table empty.
     explicit Kernel(const ProcessInfo& process);
+    ~Kernel();
+    Kernel(const Kernel&) = delete;
+    Kernel& operator=(const Kernel&) = delete;
+    Kernel(Kernel&&) = delete;
+    Kernel& operator=(Kernel&&) = delete;
 
     [[nodiscard]] const ProcessInfo& process() const { return process_; }
     [[nodiscard]] MemoryMap& memory() { return memory_; }
@@ -125,6 +149,36 @@ class Kernel {
     // the kernel does not have stops the code (GuestStop::Kind::kSupervisorCall).
     void SupervisorCall(BiwaCpu& c, std::uint32_t imm);
 
+    // The threads' SVCs, as Horizon's (Atmosphère's kernel is the reference). A thread's handle may
+    // be the current thread's pseudo-handle wherever Horizon takes one.
+    // svcCreateThread (0x08): x1 = entry, x2 = argument, x3 = stack top, w4 = priority, w5 = core
+    // (-2: the process's ideal core). The thread waits, created, for svcStartThread, with its own
+    // thread-local region holding its handle at 0x110. Returns w0, w1 = its handle.
+    void CreateThread(BiwaCpu& c);
+    // svcStartThread (0x09): w0 = the thread, which runs from its entry with x0 = its argument,
+    // sp = its stack top. InvalidState if it already ran.
+    void StartThread(BiwaCpu& c);
+    // svcSleepThread (0x0B): x0 = nanoseconds; 0, -1 and -2 yield.
+    static void SleepThread(BiwaCpu& c);
+    // svcGetThreadPriority (0x0C): w1 = the thread; w0, w1 = its priority.
+    void GetThreadPriority(BiwaCpu& c) const;
+    // svcSetThreadPriority (0x0D): w0 = the thread, w1 = the priority (0 to 63, in the NPDM's).
+    void SetThreadPriority(BiwaCpu& c);
+    // svcGetThreadCoreMask (0x0E): w2 = the thread; w0, w1 = its ideal core, x2 = its affinity.
+    void GetThreadCoreMask(BiwaCpu& c) const;
+    // svcSetThreadCoreMask (0x0F): w0 = the thread, w1 = the ideal core (-1 any, -2 the process's,
+    // -3 unchanged), x2 = the affinity mask (inside the process's).
+    void SetThreadCoreMask(BiwaCpu& c);
+    // svcGetCurrentProcessorNumber (0x10): w0 = a core of the thread's (its ideal one, as the
+    // host's scheduler places threads where it likes).
+    void GetCurrentProcessorNumber(BiwaCpu& c) const;
+    // svcGetThreadId (0x25): w1 = the thread; w0, x1 = its ID.
+    void GetThreadId(BiwaCpu& c) const;
+
+    // Waits until every thread the game started has exited (the main thread's svcExitThread).
+    void WaitForThreads();
+    [[nodiscard]] std::uint32_t RunningThreads() const;
+
     // svcQueryMemory (0x06): x0 = where to write the 0x28-byte svc::MemoryInfo, x2 = the address.
     // Returns w0 = the result, w1 = the page info (always 0).
     void QueryMemory(BiwaCpu& c) const;
@@ -135,6 +189,11 @@ class Kernel {
     void GetInfo(BiwaCpu& c) const;
 
    private:
+    // The thread a handle names (the current thread's pseudo-handle too), or null.
+    [[nodiscard]] std::shared_ptr<Thread> ThreadOf(std::uint32_t handle) const;
+    // Runs a started thread on its host thread until it exits.
+    void RunThread(const std::shared_ptr<Thread>& thread);
+
     // Maps `size` bytes for the kernel in `region` between guard pages, committed read-write.
     Result<std::uint64_t> MapKernelPages(Region region, std::uint64_t size, MemoryState state);
     // A zeroed 0x200-byte thread-local region: the next free one of a thread-local page, or the
@@ -148,6 +207,10 @@ class Kernel {
     std::vector<std::uint64_t> local_pages_;  // thread-local pages, in the order they were mapped
     std::vector<std::uint8_t> local_used_;    // per page, a bit for each of its eight regions
     std::uint64_t process_local_region_ = 0;
+    std::uint64_t next_thread_id_ = 1;
+    std::vector<std::shared_ptr<Thread>> threads_;  // those started, but the main one
+    std::uint32_t running_ = 0;                     // of them, those that have not exited
+    std::condition_variable exited_;
 };
 
 // Makes rt_svc go to `kernel` (biwa/rt/dispatch.h, SetSupervisorCall); null for none, so SVCs stop

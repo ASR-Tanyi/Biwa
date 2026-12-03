@@ -3,6 +3,8 @@
 
 #include "biwa/rt/game.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <iostream>
@@ -97,10 +99,17 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
         Run(c, kReturn);
         code_out = static_cast<int>(c.x[0] & 0xFF);
     } catch (const GuestStop& stop) {
-        if (stop.kind != GuestStop::Kind::kExit) {
+        if (stop.kind == GuestStop::Kind::kExitThread) {
+            kernel.WaitForThreads();  // the process ends with its last thread
+        } else if (stop.kind != GuestStop::Kind::kExit) {
             err << std::format("biwa: {} ({:#x}) at {}\n", stop.what(), stop.detail, Where(tables.modules, stop.pc));
             code_out = kExitStopped;
         }
+    }
+    if (kernel.RunningThreads() != 0) {  // svcExitProcess ends every thread; so does a stop
+        err.flush();
+        std::fflush(nullptr);
+        std::_Exit(code_out);
     }
     InstallKernel(nullptr);
     return code_out;

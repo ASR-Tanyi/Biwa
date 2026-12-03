@@ -5,8 +5,12 @@
 
 #include <atomic>
 #include <bit>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
+#include <thread>
 #include <utility>
 
 #include "biwa/a64/a64_sem.h"
@@ -27,8 +31,22 @@ void CallKernel(BiwaCpu& c, std::uint32_t imm) {
     kernel->SupervisorCall(c, imm);
 }
 
-constexpr std::uint64_t kMemoryInfoSize = 0x28;                // svc::MemoryInfo
-constexpr std::uint64_t kGuardSize = 4 * platform::kPageSize;  // around what the kernel maps, as in Horizon
+constexpr std::uint64_t kMemoryInfoSize = 0x28;                 // svc::MemoryInfo
+constexpr std::uint64_t kGuardSize = 4 * platform::kPageSize;   // around what the kernel maps, as in Horizon
+constexpr std::uint64_t kThreadReturn = 0xFFFF'FFFF'FFFF'F000;  // where a thread's entry returns to
+constexpr std::int32_t kLowestPriority = 63;
+constexpr std::int32_t kCores = 4;                      // Horizon's virtual cores
+constexpr std::uint32_t kResultOutOfResource = 0xCE01;  // 103
+constexpr std::uint32_t kResultOutOfHandles = 0xD201;   // 105
+
+thread_local std::shared_ptr<Thread> t_current;  // the guest thread this host thread runs
+
+bool ValidCore(std::int32_t core) { return core >= 0 && core < kCores; }
+bool ValidPriority(std::int32_t priority, std::uint64_t mask) {
+    return priority >= 0 && priority <= kLowestPriority && ((mask >> priority) & 1) != 0;
+}
+std::uint32_t W(std::uint64_t value) { return static_cast<std::uint32_t>(value); }
+std::int32_t Signed(std::uint64_t value) { return static_cast<std::int32_t>(static_cast<std::uint32_t>(value)); }
 
 [[noreturn]] void StopForInfo(const BiwaCpu& c, std::uint32_t type) {
     throw GuestStop(GuestStop::Kind::kInfo, type, c.pc);
@@ -93,10 +111,14 @@ Result<std::shared_ptr<Thread>> Kernel::StartMainThread(std::uint64_t entry, Biw
         return std::unexpected(std::move(region).error());
     }
     auto thread = std::make_shared<Thread>();
+    thread->id = next_thread_id_++;
+    thread->entry = entry;
     thread->priority = process_.main_thread_priority;
     thread->ideal_core = process_.ideal_core;
+    thread->affinity_mask = ValidCore(process_.ideal_core) ? std::uint64_t{1} << process_.ideal_core : 0;
     thread->thread_local_region = *region;
     thread->stack_top = *stack + stack_size;
+    thread->state = Thread::State::kRunning;
     const std::optional<std::uint32_t> handle = handles_.Add(thread);
     if (!handle) {
         return Fail(Errc::kInvalidArgument, "the handle table has no room for the main thread");
@@ -107,7 +129,233 @@ Result<std::shared_ptr<Thread>> Kernel::StartMainThread(std::uint64_t entry, Biw
     c.x[1] = *handle;
     c.sp = thread->stack_top;
     c.tpidrro_el0 = thread->thread_local_region;
+    t_current = thread;
     return thread;
+}
+
+std::shared_ptr<Thread> Kernel::ThreadOf(std::uint32_t handle) const {
+    return handle == kCurrentThreadHandle ? t_current : handles_.Get<Thread>(handle);
+}
+
+Kernel::~Kernel() {
+    const std::scoped_lock lock(mutex_);
+    for (const std::shared_ptr<Thread>& thread : threads_) {
+        if (thread->state == Thread::State::kExited) {
+            thread->host.Join();  // it may still be leaving RunThread
+        }
+    }
+}
+
+void Kernel::CreateThread(BiwaCpu& c) {
+    std::int32_t core = Signed(c.x[5]);
+    const std::int32_t priority = Signed(c.x[4]);
+    std::uint32_t handle = 0;
+    const auto result = [&]() -> std::uint32_t {
+        if (core == kIdealCoreUseProcessValue) {
+            core = process_.ideal_core;
+        }
+        if (!ValidCore(core) || ((std::uint64_t{1} << core) & process_.core_mask) == 0) {
+            return kResultInvalidCoreId;
+        }
+        if (!ValidPriority(priority, process_.priority_mask)) {
+            return kResultInvalidPriority;
+        }
+        const std::scoped_lock lock(mutex_);
+        Result<std::uint64_t> region = CreateThreadLocalRegion();
+        if (!region) {
+            return kResultOutOfResource;
+        }
+        auto thread = std::make_shared<Thread>();
+        thread->id = next_thread_id_++;
+        thread->entry = c.x[1];
+        thread->argument = c.x[2];
+        thread->stack_top = c.x[3];
+        thread->thread_local_region = *region;
+        thread->priority = static_cast<std::uint32_t>(priority);
+        thread->ideal_core = core;
+        thread->affinity_mask = std::uint64_t{1} << core;
+        const std::optional<std::uint32_t> added = handles_.Add(thread);
+        if (!added) {
+            return kResultOutOfHandles;
+        }
+        handle = *added;
+        sem_write(*region + kThreadLocalHandleOffset, 4, handle);
+        return kResultSuccess;
+    }();
+    c.x[0] = result;
+    c.x[1] = handle;
+}
+
+void Kernel::StartThread(BiwaCpu& c) {
+    const std::shared_ptr<Thread> thread = ThreadOf(W(c.x[0]));
+    if (thread == nullptr) {
+        c.x[0] = kResultInvalidHandle;
+        return;
+    }
+    const std::scoped_lock lock(mutex_);
+    if (thread->state != Thread::State::kCreated) {
+        c.x[0] = kResultInvalidState;
+        return;
+    }
+    Result<platform::HostThread> host = platform::HostThread::Start([this, thread] { RunThread(thread); });
+    if (!host) {
+        c.x[0] = kResultOutOfResource;
+        return;
+    }
+    thread->host = std::move(*host);
+    thread->state = Thread::State::kRunning;
+    threads_.push_back(thread);
+    ++running_;
+    c.x[0] = kResultSuccess;
+}
+
+void Kernel::RunThread(const std::shared_ptr<Thread>& thread) {
+    BiwaCpu c{};
+    {
+        const std::scoped_lock lock(mutex_);  // StartThread has recorded the thread
+        c.pc = thread->entry;
+        c.x[0] = thread->argument;
+        c.sp = thread->stack_top;
+        c.tpidrro_el0 = thread->thread_local_region;
+    }
+    t_current = thread;
+    c.x[30] = kThreadReturn;
+    try {
+        Run(c, kThreadReturn);  // a thread whose entry returns ends as with svcExitThread
+    } catch (const GuestStop& stop) {
+        if (stop.kind == GuestStop::Kind::kExit) {  // the game ends, all its threads with it
+            std::fflush(nullptr);
+            std::_Exit(0);
+        }
+        if (stop.kind != GuestStop::Kind::kExitThread) {
+            std::fprintf(stderr, "biwa: thread %llu: %s (%#x) at %#llx\n", static_cast<unsigned long long>(thread->id),
+                         stop.what(), stop.detail, static_cast<unsigned long long>(stop.pc));
+            std::fflush(nullptr);
+            std::_Exit(3);
+        }
+    }
+    t_current.reset();
+    {
+        const std::scoped_lock lock(mutex_);
+        thread->state = Thread::State::kExited;
+        --running_;
+        exited_.notify_all();
+    }
+}
+
+void Kernel::WaitForThreads() {
+    std::unique_lock lock(mutex_);
+    exited_.wait(lock, [&] { return running_ == 0; });
+}
+
+std::uint32_t Kernel::RunningThreads() const {
+    const std::scoped_lock lock(mutex_);
+    return running_;
+}
+
+void Kernel::SleepThread(BiwaCpu& c) {
+    const auto nanoseconds = static_cast<std::int64_t>(c.x[0]);
+    if (nanoseconds > 0) {
+        std::this_thread::sleep_for(std::chrono::nanoseconds(nanoseconds));
+    } else if (nanoseconds >= -2) {
+        std::this_thread::yield();
+    }
+}
+
+void Kernel::GetThreadPriority(BiwaCpu& c) const {
+    const std::shared_ptr<Thread> thread = ThreadOf(W(c.x[1]));
+    if (thread == nullptr) {
+        c.x[0] = kResultInvalidHandle;
+        c.x[1] = 0;
+        return;
+    }
+    const std::scoped_lock lock(mutex_);
+    c.x[0] = kResultSuccess;
+    c.x[1] = thread->priority;
+}
+
+void Kernel::SetThreadPriority(BiwaCpu& c) {
+    const std::shared_ptr<Thread> thread = ThreadOf(W(c.x[0]));
+    const std::int32_t priority = Signed(c.x[1]);
+    if (thread == nullptr) {
+        c.x[0] = kResultInvalidHandle;
+    } else if (!ValidPriority(priority, process_.priority_mask)) {
+        c.x[0] = kResultInvalidPriority;
+    } else {
+        const std::scoped_lock lock(mutex_);
+        thread->priority = static_cast<std::uint32_t>(priority);
+        c.x[0] = kResultSuccess;
+    }
+}
+
+void Kernel::GetThreadCoreMask(BiwaCpu& c) const {
+    const std::shared_ptr<Thread> thread = ThreadOf(W(c.x[2]));
+    if (thread == nullptr) {
+        c.x[0] = kResultInvalidHandle;
+        c.x[1] = 0;
+        c.x[2] = 0;
+        return;
+    }
+    const std::scoped_lock lock(mutex_);
+    c.x[0] = kResultSuccess;
+    c.x[1] = static_cast<std::uint32_t>(thread->ideal_core);
+    c.x[2] = thread->affinity_mask;
+}
+
+void Kernel::SetThreadCoreMask(BiwaCpu& c) {
+    const std::shared_ptr<Thread> thread = ThreadOf(W(c.x[0]));
+    std::int32_t core = Signed(c.x[1]);
+    std::uint64_t mask = c.x[2];
+    const auto result = [&]() -> std::uint32_t {
+        if (thread == nullptr) {
+            return kResultInvalidHandle;
+        }
+        if (core == kIdealCoreUseProcessValue) {
+            core = process_.ideal_core;
+            mask = std::uint64_t{1} << core;
+        } else {
+            if ((mask | process_.core_mask) != process_.core_mask) {
+                return kResultInvalidCoreId;
+            }
+            if (mask == 0) {
+                return kResultInvalidCombination;
+            }
+            if (ValidCore(core)) {
+                if (((std::uint64_t{1} << core) & mask) == 0) {
+                    return kResultInvalidCombination;
+                }
+            } else if (core != kIdealCoreNoUpdate && core != kIdealCoreDontCare) {
+                return kResultInvalidCoreId;
+            }
+        }
+        const std::scoped_lock lock(mutex_);
+        if (core == kIdealCoreNoUpdate) {
+            core = thread->ideal_core;
+            if (ValidCore(core) && ((std::uint64_t{1} << core) & mask) == 0) {
+                return kResultInvalidCombination;
+            }
+        }
+        thread->ideal_core = core;
+        thread->affinity_mask = mask;
+        return kResultSuccess;
+    }();
+    c.x[0] = result;
+}
+
+void Kernel::GetCurrentProcessorNumber(BiwaCpu& c) const {
+    std::int32_t core = 0;
+    if (t_current != nullptr) {
+        const std::scoped_lock lock(mutex_);
+        core = ValidCore(t_current->ideal_core) ? t_current->ideal_core
+                                                : static_cast<std::int32_t>(std::countr_zero(t_current->affinity_mask));
+    }
+    c.x[0] = static_cast<std::uint32_t>(core);
+}
+
+void Kernel::GetThreadId(BiwaCpu& c) const {
+    const std::shared_ptr<Thread> thread = ThreadOf(W(c.x[1]));
+    c.x[0] = thread == nullptr ? kResultInvalidHandle : kResultSuccess;
+    c.x[1] = thread == nullptr ? 0 : thread->id;
 }
 
 void Kernel::SupervisorCall(BiwaCpu& c, std::uint32_t imm) {
@@ -117,6 +365,35 @@ void Kernel::SupervisorCall(BiwaCpu& c, std::uint32_t imm) {
             return;
         case 0x07:  // ExitProcess
             throw GuestStop(GuestStop::Kind::kExit, 0, c.pc);
+        case 0x08:
+            CreateThread(c);
+            return;
+        case 0x09:
+            StartThread(c);
+            return;
+        case 0x0A:  // ExitThread
+            throw GuestStop(GuestStop::Kind::kExitThread, 0, c.pc);
+        case 0x0B:
+            SleepThread(c);
+            return;
+        case 0x0C:
+            GetThreadPriority(c);
+            return;
+        case 0x0D:
+            SetThreadPriority(c);
+            return;
+        case 0x0E:
+            GetThreadCoreMask(c);
+            return;
+        case 0x0F:
+            SetThreadCoreMask(c);
+            return;
+        case 0x10:
+            GetCurrentProcessorNumber(c);
+            return;
+        case 0x25:
+            GetThreadId(c);
+            return;
         case 0x29:
             GetInfo(c);
             return;

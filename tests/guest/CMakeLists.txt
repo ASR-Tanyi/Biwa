@@ -120,40 +120,51 @@ biwa_guest_program(hidden SOURCES hidden.c INTERPRETED 1)
 biwa_guest_program(longjmp SOURCES longjmp.c setjmp.S ARGS --most-guards 1)
 biwa_guest_program(exceptions SOURCES exceptions.cpp cxa.c unwind.c unwind_install.S ARGS --most-guards 2)
 
-# A game of two modules, built into a game executable by biwa build and booted as the runtime boots
-# a game: the runtime maps them from the work folder and starts the main thread at rtld
-# (boot_rtld.c), which finds main (boot_main.c) with svcQueryMemory, relocates both, binds main's
-# import and calls it. The modules are shared objects, as the SDK's are. Run with the lifted code,
-# then on the interpreter alone.
-set(boot ${CMAKE_CURRENT_BINARY_DIR}/boot)
-set(boot_link_flags -shared -Bsymbolic --hash-style=sysv --eh-frame-hdr --build-id=sha1 -z max-page-size=0x1000
+# biwa_guest_game(<name> MAIN <source>): a game of two modules, built into a game executable by
+# biwa build and Ninja and run as the runtime runs a game: the runtime maps them from the work folder
+# and starts the main thread at rtld (boot_rtld.c), which finds main (<source>) with svcQueryMemory,
+# relocates both, binds main's imports and calls it. The modules are shared objects, as the SDK's
+# are. guest.<name> runs it with the lifted code, guest.<name>.interpreted on the interpreter alone.
+set(game_link_flags -shared -Bsymbolic --hash-style=sysv --eh-frame-hdr --build-id=sha1 -z max-page-size=0x1000
     -z norelro -T ${CMAKE_CURRENT_SOURCE_DIR}/link.ld)
-set(boot_modules "")
-foreach(module rtld main)
-    set(objects "")
-    foreach(source crt0.S support.c boot_${module}.c)
-        set(object ${boot}/obj/${module}/${source}.o)
-        add_custom_command(OUTPUT ${object}
-            COMMAND ${CMAKE_C_COMPILER} ${guest_c_flags} -fPIC -c ${CMAKE_CURRENT_SOURCE_DIR}/${source} -o ${object}
-            DEPENDS ${source}
-            COMMENT "Building guest object boot/${module}/${source}"
+function(biwa_guest_game name)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "MAIN" "")
+    set(dir ${CMAKE_CURRENT_BINARY_DIR}/${name})
+    set(modules "")
+    foreach(module rtld main)
+        if(module STREQUAL "rtld")
+            set(source boot_rtld.c)
+        else()
+            set(source ${ARG_MAIN})
+        endif()
+        set(objects "")
+        foreach(file crt0.S support.c ${source})
+            set(object ${dir}/obj/${module}/${file}.o)
+            add_custom_command(OUTPUT ${object}
+                COMMAND ${CMAKE_C_COMPILER} ${guest_c_flags} -fPIC -c ${CMAKE_CURRENT_SOURCE_DIR}/${file} -o ${object}
+                DEPENDS ${file}
+                COMMENT "Building guest object ${name}/${module}/${file}"
+                VERBATIM)
+            list(APPEND objects ${object})
+        endforeach()
+        add_custom_command(OUTPUT ${dir}/${module}.elf
+            COMMAND ${BIWA_LLD} ${game_link_flags} ${objects} -o ${dir}/${module}.elf
+            DEPENDS ${objects} link.ld
+            COMMENT "Linking guest module ${name}/${module}"
             VERBATIM)
-        list(APPEND objects ${object})
+        list(APPEND modules ${module}=${dir}/${module}.elf)
     endforeach()
-    add_custom_command(OUTPUT ${boot}/${module}.elf
-        COMMAND ${BIWA_LLD} ${boot_link_flags} ${objects} -o ${boot}/${module}.elf
-        DEPENDS ${objects} link.ld
-        COMMENT "Linking guest module boot/${module}"
+    add_custom_command(OUTPUT ${dir}/work/exefs/rtld ${dir}/work/exefs/main ${dir}/port/port.json
+        COMMAND guest_pack ${dir}/work ${PROJECT_SOURCE_DIR}/ports/test ${dir}/port ${modules}
+        DEPENDS guest_pack ${dir}/rtld.elf ${dir}/main.elf ${PROJECT_SOURCE_DIR}/ports/test/port.json.in
+        COMMENT "Packing guest game ${name}"
         VERBATIM)
-    list(APPEND boot_modules ${module}=${boot}/${module}.elf)
-endforeach()
-add_custom_command(OUTPUT ${boot}/work/exefs/rtld ${boot}/work/exefs/main ${boot}/port/port.json
-    COMMAND guest_pack ${boot}/work ${PROJECT_SOURCE_DIR}/ports/test ${boot}/port ${boot_modules}
-    DEPENDS guest_pack ${boot}/rtld.elf ${boot}/main.elf ${PROJECT_SOURCE_DIR}/ports/test/port.json.in
-    COMMENT "Packing guest game boot"
-    VERBATIM)
-biwa_lifted(guest_boot_lifted ${boot}/port ${boot}/work ${boot}/work/exefs/rtld ${boot}/work/exefs/main
-    ${boot}/port/port.json)
-add_test(NAME guest.boot COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${boot}/work/build/${guest_game} ${boot}/work)
-add_test(NAME guest.boot.interpreted
-    COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${boot}/work/build/${guest_game} --interp ${boot}/work)
+    biwa_lifted(guest_${name}_lifted ${dir}/port ${dir}/work ${dir}/work/exefs/rtld ${dir}/work/exefs/main
+        ${dir}/port/port.json)
+    set(game ${dir}/work/build/${guest_game})
+    add_test(NAME guest.${name} COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${game} ${dir}/work)
+    add_test(NAME guest.${name}.interpreted COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${game} --interp ${dir}/work)
+endfunction()
+
+biwa_guest_game(boot MAIN boot_main.c)
+biwa_guest_game(threads MAIN threads_main.c)

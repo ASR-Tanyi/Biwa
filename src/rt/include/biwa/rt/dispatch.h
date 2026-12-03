@@ -45,6 +45,7 @@ struct GuestStop : std::exception {
         kResume,          // a branch to a resume site with no guarded call of its SP on this thread
         kInfo,            // svcGetInfo for something Biwa does not report yet: `detail` is the info type
         kExit,            // svcExitProcess: the game ended
+        kExitThread,      // svcExitThread: the thread ended
     };
     GuestStop() = default;
     GuestStop(Kind stop_kind, std::uint32_t stop_detail, std::uint64_t stop_pc)
@@ -61,6 +62,8 @@ struct GuestStop : std::exception {
                 return "guest code asked svcGetInfo for something Biwa does not report";
             case Kind::kExit:
                 return "the game ended its process";
+            case Kind::kExitThread:
+                return "the thread ended";
         }
         return "guest code stopped";
     }
