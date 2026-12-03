@@ -264,6 +264,15 @@ void Kernel::RunThread(const std::shared_ptr<Thread>& thread) {
 }
 
 void Kernel::ThreadExited(Thread& thread) {
+    if (!thread.held_locks.empty()) {
+        // Horizon ends those waits with InvalidState once the thread is gone; no game should rely
+        // on it, so stop and say so rather than leave the waiters stuck.
+        std::fprintf(stderr, "biwa: thread %llu exited holding a mutex at %#llx that other threads wait for\n",
+                     static_cast<unsigned long long>(thread.id),
+                     static_cast<unsigned long long>(thread.held_locks.begin()->first));
+        std::fflush(nullptr);
+        std::_Exit(3);
+    }
     thread.state = Thread::State::kExited;
     Notify(thread);
     if (thread.started) {
@@ -633,6 +642,146 @@ void Kernel::SignalProcessWideKey(BiwaCpu& c) {
     }
 }
 
+void Kernel::WakeArbiterWaiters(std::uint64_t address, std::int32_t count) {
+    std::int32_t woken = 0;
+    auto waiter = std::ranges::find_if(arbiter_waiters_,
+                                       [&](const Thread* thread) { return thread->arbiter_address == address; });
+    while (waiter != arbiter_waiters_.end() && (*waiter)->arbiter_address == address && (count <= 0 || woken < count)) {
+        Thread* const thread = *waiter;
+        waiter = arbiter_waiters_.erase(waiter);
+        thread->arbiter_waiting = false;
+        EndLockWait(*thread, kResultSuccess);
+        ++woken;
+    }
+}
+
+void Kernel::WaitForAddress(BiwaCpu& c) {
+    const std::uint64_t address = c.x[0];
+    const std::uint32_t type = W(c.x[1]);
+    const std::uint64_t value = c.x[2];
+    const auto timeout = static_cast<std::int64_t>(c.x[3]);
+    const std::uint64_t size = type == 3 ? 8 : 4;
+    if (IsKernelAddress(address)) {
+        c.x[0] = kResultInvalidCurrentMemory;
+        return;
+    }
+    if (address % size != 0) {
+        c.x[0] = kResultInvalidAddress;
+        return;
+    }
+    if (type > 3) {
+        c.x[0] = kResultInvalidEnumValue;
+        return;
+    }
+    const std::shared_ptr<Thread> self = t_current;
+    if (self == nullptr) {
+        throw GuestStop(GuestStop::Kind::kSupervisorCall, 0x34, c.pc);  // only guest threads wait
+    }
+    std::unique_lock lock(mutex_);
+    if (!memory_.HasPermission(address, size, kPermissionRead | (type == 1 ? kPermissionWrite : 0))) {
+        c.x[0] = kResultInvalidCurrentMemory;
+        return;
+    }
+    const auto expected = static_cast<std::int32_t>(static_cast<std::uint32_t>(value));
+    bool waits = false;
+    switch (type) {
+        case 0:  // WaitIfLessThan
+            waits = static_cast<std::int32_t>(__atomic_load_n(Word(address), __ATOMIC_SEQ_CST)) < expected;
+            break;
+        case 1: {  // DecrementAndWaitIfLessThan: the decrement and the comparison are one atomic step
+            std::uint32_t seen = __atomic_load_n(Word(address), __ATOMIC_SEQ_CST);
+            while (static_cast<std::int32_t>(seen) < expected &&
+                   !__atomic_compare_exchange_n(Word(address), &seen, seen - 1, false, __ATOMIC_SEQ_CST,
+                                                __ATOMIC_SEQ_CST)) {
+            }
+            waits = static_cast<std::int32_t>(seen) < expected;
+            break;
+        }
+        case 2:  // WaitIfEqual
+            waits = static_cast<std::int32_t>(__atomic_load_n(Word(address), __ATOMIC_SEQ_CST)) == expected;
+            break;
+        default:  // WaitIfEqual64
+            waits = __atomic_load_n(static_cast<std::uint64_t*>(sem_host(address)), __ATOMIC_SEQ_CST) == value;
+            break;
+    }
+    if (!waits) {
+        c.x[0] = kResultInvalidState;
+        return;
+    }
+    if (timeout == 0) {
+        c.x[0] = kResultTimedOut;
+        return;
+    }
+    const std::uint32_t priority = Priority(*self);
+    const auto after = std::ranges::find_if(arbiter_waiters_, [&](const Thread* other) {
+        return other->arbiter_address > address || (other->arbiter_address == address && Priority(*other) > priority);
+    });
+    arbiter_waiters_.insert(after, self.get());
+    self->arbiter_waiting = true;
+    self->arbiter_address = address;
+    self->lock_done = false;
+    const auto ended = [&] { return self->lock_done; };
+    if (timeout < 0) {
+        self->wake.wait(lock, ended);
+    } else {
+        self->wake.wait_for(lock, std::chrono::nanoseconds(timeout), ended);
+    }
+    if (!self->lock_done) {
+        std::erase(arbiter_waiters_, self.get());
+        self->arbiter_waiting = false;
+        c.x[0] = kResultTimedOut;
+        return;
+    }
+    c.x[0] = self->lock_result;
+}
+
+void Kernel::SignalToAddress(BiwaCpu& c) {
+    const std::uint64_t address = c.x[0];
+    const std::uint32_t type = W(c.x[1]);
+    const std::uint32_t value = W(c.x[2]);
+    const std::int32_t count = Signed(c.x[3]);
+    if (IsKernelAddress(address)) {
+        c.x[0] = kResultInvalidCurrentMemory;
+        return;
+    }
+    if (address % 4 != 0) {
+        c.x[0] = kResultInvalidAddress;
+        return;
+    }
+    if (type > 2) {
+        c.x[0] = kResultInvalidEnumValue;
+        return;
+    }
+    const std::scoped_lock lock(mutex_);
+    if (type != 0) {
+        // The new value (unsigned arithmetic, so the ends of the int32 range wrap as on the console).
+        std::uint32_t next = value + 1;
+        if (type == 2) {
+            const auto waiting = std::ranges::count_if(
+                arbiter_waiters_, [&](const Thread* thread) { return thread->arbiter_address == address; });
+            if (waiting > 0) {
+                next = count <= 0 || waiting <= count ? value - 1 : value;  // all woken, or some stay
+            }
+        }
+        if (!memory_.HasPermission(address, 4, kPermissionRead | (next != value ? kPermissionWrite : 0))) {
+            c.x[0] = kResultInvalidCurrentMemory;
+            return;
+        }
+        std::uint32_t seen = value;
+        if (next != value) {
+            __atomic_compare_exchange_n(Word(address), &seen, next, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        } else {
+            seen = __atomic_load_n(Word(address), __ATOMIC_SEQ_CST);
+        }
+        if (seen != value) {
+            c.x[0] = kResultInvalidState;
+            return;
+        }
+    }
+    WakeArbiterWaiters(address, count);
+    c.x[0] = kResultSuccess;
+}
+
 void Kernel::CancelSynchronization(BiwaCpu& c) {
     const std::shared_ptr<Thread> thread = ThreadOf(W(c.x[0]));
     if (thread == nullptr) {
@@ -832,6 +981,12 @@ void Kernel::SupervisorCall(BiwaCpu& c, std::uint32_t imm) {
             return;
         case 0x25:
             GetThreadId(c);
+            return;
+        case 0x34:
+            WaitForAddress(c);
+            return;
+        case 0x35:
+            SignalToAddress(c);
             return;
         case 0x29:
             GetInfo(c);

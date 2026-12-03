@@ -136,6 +136,9 @@ class Thread : public SyncObject {
     std::uint64_t condition = 0;     // the condition variable it waits on, or 0
     bool lock_done = false;          // the wait ended, with lock_result
     std::uint32_t lock_result = 0;
+    // A wait in the address arbiter (svcWaitForAddress), on its own queue: no priority inheritance.
+    bool arbiter_waiting = false;
+    std::uint64_t arbiter_address = 0;
 
     // svcWaitSynchronization's state.
     std::condition_variable wake;
@@ -271,6 +274,19 @@ class Kernel {
     // (0 or less: all), highest priority first. The word becomes 0 when none is left. No result.
     void SignalProcessWideKey(BiwaCpu& c);
 
+    // The address arbiter, as Horizon's (KAddressArbiter): waits on words in guest memory that
+    // the guest changes itself, compared as signed 32-bit values (a 64-bit one for WaitIfEqual64).
+    // svcWaitForAddress (0x34): x0 = the address, w1 = the type (0 wait if less than, 1 decrement
+    // and wait if less than, 2 wait if equal, 3 wait if equal, 64-bit), x2 = the value, x3 = the
+    // timeout. When the comparison does not hold, InvalidState and nothing changes; type 1
+    // decrements atomically when it holds, before a zero timeout returns TimedOut.
+    void WaitForAddress(BiwaCpu& c);
+    // svcSignalToAddress (0x35): x0 = the address, w1 = the type (0 signal, 1 signal and increment
+    // if equal, 2 signal and modify by the waiting count if equal), w2 = the value, w3 = how many
+    // to wake (0 or less: all), highest priority first. Type 2 writes value - 1 when the signal
+    // wakes every waiter there is, value when some stay, value + 1 when none waits.
+    void SignalToAddress(BiwaCpu& c);
+
     // Waits until every thread the game started has exited.
     void WaitForThreads();
     // The current thread (the main one) has called svcExitThread: marks it exited, then waits as
@@ -303,6 +319,8 @@ class Kernel {
     static Thread* TakeLockWaiter(Thread& owner, std::uint64_t address, bool& more);
     static void EndLockWait(Thread& thread, std::uint32_t result);
     void SignalWaiter(Thread& thread);
+    // Ends the waits of up to `count` (0 or less: all) arbiter waiters on `address` (under the lock).
+    void WakeArbiterWaiters(std::uint64_t address, std::int32_t count);
 
     // Maps `size` bytes for the kernel in `region` between guard pages, committed read-write.
     Result<std::uint64_t> MapKernelPages(Region region, std::uint64_t size, MemoryState state);
@@ -322,6 +340,7 @@ class Kernel {
     std::uint32_t running_ = 0;                     // of them, those that have not exited
     std::condition_variable exited_;
     std::vector<Thread*> condition_waiters_;  // by condition variable, then priority, then arrival
+    std::vector<Thread*> arbiter_waiters_;    // by address, then priority, then arrival
 };
 
 // Makes rt_svc go to `kernel` (biwa/rt/dispatch.h, SetSupervisorCall); null for none, so SVCs stop
