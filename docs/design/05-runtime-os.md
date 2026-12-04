@@ -29,7 +29,7 @@ Guest addresses are host addresses, so generated code accesses memory with no tr
 | Heap | 8 GiB | 8 GiB | `svcSetHeapSize` |
 | Alias | 16 GiB | 16 GiB | `svcMapPhysicalMemory` |
 | Stack | 32 GiB | 2 GiB | The main thread's stack; thread stacks the SDK maps with `svcMapMemory` |
-| Kernel-owned | 34 GiB | rest | TLS pages, shared memory (HID), transfer memory views, the runtime's own guest-visible data |
+| Kernel-owned | 34 GiB | rest | TLS pages, the runtime's own guest-visible data; shared memory where the process maps it |
 
 The memory SVCs follow Horizon's `KPageTableBase` (Atmosphère's kernel as the reference), with its checks in its order and the results it gives; what each state allows (reprotecting, aliasing, attribute changes, permission locking) is the kernel's own state value (`KernelState` in `biwa/rt/memory_map.h`):
 
@@ -43,7 +43,8 @@ Mapping without page aliasing:
 
 - `svcMapMemory` lends pages that may be aliased (read-write, no attribute) to a free range of the stack region, as the SDK does for thread stacks: the source stays in its state with no permission and the `Locked` attribute, and the destination is `Stack` read-write. The source cannot be reached while it is lent, so Biwa **moves** the bytes (commit destination, copy, decommit source) and moves them back on `svcUnmapMemory`. No shared views are needed, which also avoids Windows' 64 KiB view granularity. Unmapping wants the pages that were lent, page for page (part of them is fine), and is `InvalidMemoryRegion` for any other; lent pages stay apart from the block before them until they are returned, as Horizon's blocks do.
 - Shared memory (a service's `KSharedMemory`, such as `time:u`'s clocks, `hid`'s and the fonts') is mapped with `svcMapSharedMemory` where Horizon allows it: Free pages of the memory's size in the ASLR region outside the heap and alias regions, with the permission the memory allows (R for an application, or RW); its pages are then `Shared`. Biwa keeps one copy of the bytes, so it does not need Windows' file views (which cannot go inside the window's reservation): the guest's pages are committed in place with the bytes, and go back to the memory when they are unmapped. Closing a memory's handles leaves it mapped. A memory is mapped at one address at a time; a second mapping stops with a report. A service that changes its memory while it is mapped will write the guest's pages; none does yet.
-- Transfer and shared memory are read and written by host services directly at their guest addresses.
+- Transfer memory (`svcCreateTransferMemory`) stays where the process has it: pages that may be transferred (`Normal`, `CodeData`, `AliasCodeData`), read-write with no attribute, are `Locked` with the permission the process keeps (None, R or RW; the host pages get the same protection) until the memory's last reference goes, the process's handles and any a service keeps; then they are read-write again. While locked they cannot be reprotected, lent again or given back by shrinking the heap.
+- Host services read and write shared and transfer memory directly at their guest addresses. Transfer memory the process keeps no access to, or reads only, is protected on the host too, so a service that must use those pages will lift the protection for that under the kernel's lock; none does yet.
 - For the GPU, pages the guest writes in memory pools Biwa mirrors are tracked ([06](06-gpu-nvn-vulkan.md)): with `MEM_WRITE_WATCH` (`GetWriteWatch`) or with page protection and the exception handler, whichever does not lose a write that races with the reset.
 
 ## Loader and boot

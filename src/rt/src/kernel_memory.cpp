@@ -394,6 +394,58 @@ void Kernel::UnmapPhysicalMemory(BiwaCpu& c) {
     c.x[0] = kResultSuccess;
 }
 
+void Kernel::CreateTransferMemory(BiwaCpu& c) {
+    const std::uint64_t address = c.x[1];
+    const std::uint64_t size = c.x[2];
+    const auto permission = static_cast<std::uint32_t>(c.x[3]);
+    const auto finish = [&](std::uint32_t result, std::uint32_t handle) {
+        c.x[0] = result;
+        c.x[1] = handle;
+    };
+    if (const std::uint32_t checked = CheckPages(address, size, kResultInvalidCurrentMemory); checked != 0) {
+        return finish(checked, 0);
+    }
+    if (permission != kPermissionNone && permission != kPermissionRead && permission != kReadWrite) {
+        return finish(kResultInvalidNewMemoryPermission, 0);
+    }
+    if (!kAddressSpace.Contains(address, size)) {
+        return finish(kResultInvalidCurrentMemory, 0);
+    }
+    std::shared_ptr<TransferMemory> memory;  // declared before the lock: a failed Add ends it after
+    {
+        const std::scoped_lock lock(mutex_);
+        const std::optional<MemoryProperties> lent = CheckRange(address, size, kStateCanTransfer, kReadWrite, 0);
+        if (!lent || !ProtectGuest(address, size, HostProtection(permission))) {
+            return finish(kResultInvalidCurrentMemory, 0);
+        }
+        const MemoryProperties locked{.state = lent->state, .permission = permission, .attribute = kAttributeLocked};
+        if (!memory_.Set(address, size, locked, Mapping::kLock)) {
+            return finish(kResultInvalidCurrentMemory, 0);
+        }
+        memory = std::make_shared<TransferMemory>(*this, address, size, permission);
+    }
+    const std::optional<std::uint32_t> handle = handles_.Add(memory);
+    finish(handle ? kResultSuccess : kResultOutOfHandles, handle.value_or(0));
+}
+
+void Kernel::UnlockTransferMemory(const TransferMemory& memory) {
+    const std::uint64_t address = memory.address();
+    const std::uint64_t size = memory.size();
+    const std::scoped_lock lock(mutex_);
+    // Nothing else changes Locked pages, so none of this fails; Horizon aborts if it does.
+    const std::optional<MemoryProperties> locked = memory_.Uniform(address, size);
+    if (!locked || !ProtectGuest(address, size, platform::Protection::kReadWrite)) {
+        return;
+    }
+    const MemoryProperties unlocked{
+        .state = locked->state, .permission = kReadWrite, .attribute = locked->attribute & ~kAttributeLocked};
+    if (!memory_.Set(address, size, unlocked, Mapping::kUnlock)) {
+        return;
+    }
+}
+
+TransferMemory::~TransferMemory() { kernel_->UnlockTransferMemory(*this); }
+
 void Kernel::MapSharedMemory(BiwaCpu& c) {
     const auto handle = static_cast<std::uint32_t>(c.x[0]);
     const std::uint64_t address = c.x[1];

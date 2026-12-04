@@ -32,6 +32,7 @@ inline constexpr std::uint32_t kResultSuccess = 0;
 inline constexpr std::uint32_t kResultInvalidSize = 0xCA01;                 // 101
 inline constexpr std::uint32_t kResultInvalidAddress = 0xCC01;              // 102
 inline constexpr std::uint32_t kResultOutOfMemory = 0xD001;                 // 104
+inline constexpr std::uint32_t kResultOutOfHandles = 0xD201;                // 105
 inline constexpr std::uint32_t kResultInvalidCurrentMemory = 0xD401;        // 106
 inline constexpr std::uint32_t kResultInvalidNewMemoryPermission = 0xD801;  // 108
 inline constexpr std::uint32_t kResultInvalidMemoryRegion = 0xDC01;         // 110
@@ -190,6 +191,34 @@ class SharedMemory : public KernelObject {
     std::vector<std::byte> bytes;  // its contents while it is not mapped
     std::uint32_t permission;      // what the process maps it with: svc::MemoryPermission R or RW
     std::uint64_t mapped_at = 0;   // where the process has it, or 0
+};
+
+class Kernel;
+
+// Pages the process lends in place to whoever it gives a handle (Horizon's KTransferMemory): while
+// the memory lasts they are Locked, with the permission the process keeps (the host's protection
+// too); when its last reference goes, the process's handles and any a service keeps, they are the
+// process's again, read-write. The kernel must not drop that reference under its lock.
+class TransferMemory : public KernelObject {
+   public:
+    TransferMemory(Kernel& kernel, std::uint64_t address, std::uint64_t size, std::uint32_t permission)
+        : kernel_(&kernel), address_(address), size_(size), permission_(permission) {}
+    ~TransferMemory() override;
+    TransferMemory(const TransferMemory&) = delete;
+    TransferMemory& operator=(const TransferMemory&) = delete;
+    TransferMemory(TransferMemory&&) = delete;
+    TransferMemory& operator=(TransferMemory&&) = delete;
+
+    [[nodiscard]] std::uint64_t address() const { return address_; }
+    [[nodiscard]] std::uint64_t size() const { return size_; }
+    // What the process keeps while it lasts: svc::MemoryPermission None, R or RW.
+    [[nodiscard]] std::uint32_t permission() const { return permission_; }
+
+   private:
+    Kernel* kernel_;
+    std::uint64_t address_;
+    std::uint64_t size_;
+    std::uint32_t permission_;
 };
 
 // svcCreateThread's and svcSetThreadCoreMask's special cores.
@@ -359,6 +388,11 @@ class Kernel {
     // svcUnmapSharedMemory (0x14): w0, x1, x2 as above, for where that memory is mapped
     // (InvalidMemoryRegion for other Shared pages). The pages become Free; their bytes go back to it.
     void UnmapSharedMemory(BiwaCpu& c);
+    // svcCreateTransferMemory (0x15): x1, x2 = pages that may be transferred (Normal, CodeData,
+    // AliasCodeData), read-write with no attribute; w3 = what the process keeps of them (None, R or
+    // RW). Out: w1 = a TransferMemory's handle; the pages are Locked with that permission until it
+    // ends.
+    void CreateTransferMemory(BiwaCpu& c);
 
     // Waits until every thread the game started has exited.
     void WaitForThreads();
@@ -399,6 +433,9 @@ class Kernel {
     void GetInfo(BiwaCpu& c) const;
 
    private:
+    friend class TransferMemory;
+    // The pages of a transfer memory that ends: read-write and unlocked again (takes the lock).
+    void UnlockTransferMemory(const TransferMemory& memory);
     // The thread a handle names (the current thread's pseudo-handle too), or null.
     [[nodiscard]] std::shared_ptr<Thread> ThreadOf(std::uint32_t handle) const;
     // Runs a started thread on its host thread until it exits.

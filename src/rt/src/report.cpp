@@ -299,7 +299,8 @@ void AddPermission(ReportText& text, std::uint32_t permission) {
         .Add((permission & kPermissionExecute) != 0 ? "x" : "-");
 }
 
-// "Normal rw-, locked (lent by svcMapMemory), block 0x...-0x..." for the block holding `address`.
+// "Normal ---, locked (lent with svcMapMemory or svcCreateTransferMemory), block 0x...-0x..." for
+// the block holding `address`.
 void AddBlock(ReportText& text, std::uint64_t address) {
     const Kernel* const kernel = InstalledKernel();
     const std::optional<MemoryInfo> info = kernel != nullptr ? TryQuery(*kernel, address) : std::nullopt;
@@ -317,7 +318,7 @@ void AddBlock(ReportText& text, std::uint64_t address) {
     text.Add(" ");
     AddPermission(text, properties.permission);
     if ((properties.attribute & kAttributeLocked) != 0) {
-        text.Add(", locked (lent by svcMapMemory)");
+        text.Add(", locked (lent with svcMapMemory or svcCreateTransferMemory)");
     }
     if ((properties.attribute & kAttributeUncached) != 0) {
         text.Add(", uncached");

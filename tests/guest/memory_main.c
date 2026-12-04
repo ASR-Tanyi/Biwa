@@ -3,8 +3,8 @@
 
 // The memory SVCs as Horizon has them: the heap growing and shrinking, a thread stack the way the
 // SDK makes one (heap pages moved into the stack region with svcMapMemory, a thread run on them,
-// the pages moved back with svcUnmapMemory), permissions, attributes and physical memory in the
-// alias region, with svcQueryMemory looking at the blocks after each step. Returns 0 when all is
+// the pages moved back with svcUnmapMemory), permissions, attributes, physical memory in the alias
+// region and transfer memory, with svcQueryMemory looking at the blocks after each step. Returns 0 when all is
 // as Horizon does it, else the number of the check that failed.
 
 #include <stdint.h>
@@ -148,6 +148,22 @@ static uint32_t UnmapPhysicalMemory(uint64_t address, uint64_t size) {
     register uint64_t x0 __asm__("x0") = address;
     register uint64_t x1 __asm__("x1") = size;
     __asm__ volatile("svc #0x2D" : "+r"(x0) : "r"(x1) : "memory");
+    return (uint32_t)x0;
+}
+
+static uint32_t CreateTransferMemory(uint32_t* handle, uint64_t address, uint64_t size, uint32_t permission) {
+    register uint64_t x0 __asm__("x0");
+    register uint64_t x1 __asm__("x1") = address;
+    register uint64_t x2 __asm__("x2") = size;
+    register uint64_t x3 __asm__("x3") = permission;
+    __asm__ volatile("svc #0x15" : "=r"(x0), "+r"(x1) : "r"(x2), "r"(x3) : "memory");
+    *handle = (uint32_t)x1;
+    return (uint32_t)x0;
+}
+
+static uint32_t CloseHandle(uint32_t handle) {
+    register uint64_t x0 __asm__("x0") = handle;
+    __asm__ volatile("svc #0x16" : "+r"(x0) : : "memory");
     return (uint32_t)x0;
 }
 
@@ -335,10 +351,56 @@ int main(void) {
     CHECK(132, Info(kUsedMemory) == used_before);
     CHECK(133, UnmapPhysicalMemory(alias, kMiB) == kSuccess);  // nothing mapped: nothing to do
 
+    // Transfer memory: pages lent in place, Locked with what the process keeps of them (None here)
+    // until the handle closes; then read-write again, one block with the heap.
+    const uint64_t lent = heap + (6 * kMiB);
+    uint32_t transfer = 0;
+    CHECK(140, CreateTransferMemory(&transfer, lent + 8, kPage, kNone) == kInvalidAddress);
+    CHECK(141, CreateTransferMemory(&transfer, lent, 0, kNone) == kInvalidSize &&
+                   CreateTransferMemory(&transfer, lent, kPage + 8, kNone) == kInvalidSize);
+    CHECK(142, CreateTransferMemory(&transfer, 0xFFFFFFFFFFFFF000ULL, 2 * kPage, kNone) == kInvalidCurrentMemory);
+    CHECK(143, CreateTransferMemory(&transfer, lent, kPage, 2) == kInvalidNewMemoryPermission &&
+                   CreateTransferMemory(&transfer, lent, kPage, kReadExecute) == kInvalidNewMemoryPermission);
+    CHECK(144, CreateTransferMemory(&transfer, 1ULL << 40, kPage, kNone) == kInvalidCurrentMemory);
+    CHECK(145, CreateTransferMemory(&transfer, heap + (8 * kMiB), kPage, kNone) == kInvalidCurrentMemory);  // Free
+    CHECK(146, CreateTransferMemory(&transfer, (uint64_t)&address & ~(uint64_t)(kPage - 1), kPage, kRead) ==
+                   kInvalidCurrentMemory);  // the main thread's stack: Stack pages may not be transferred
+    CHECK(147, SetMemoryPermission(lent, kPage, kRead) == kSuccess &&
+                   CreateTransferMemory(&transfer, lent, kPage, kRead) == kInvalidCurrentMemory &&
+                   SetMemoryPermission(lent, kPage, kReadWrite) == kSuccess);  // read-write pages only
+    CHECK(148, SetMemoryAttribute(lent, kPage, kUncached, kUncached) == kSuccess &&
+                   CreateTransferMemory(&transfer, lent, kPage, kNone) == kInvalidCurrentMemory &&
+                   SetMemoryAttribute(lent, kPage, kUncached, 0) == kSuccess);  // with no attribute
+    *At(lent) = 66;
+    CHECK(150, CreateTransferMemory(&transfer, lent, 2 * kPage, kNone) == kSuccess && transfer != 0);
+    CHECK(151, Is(Query(lent + kPage), lent, 2 * kPage, kStateNormal, kNone, kLocked));
+    CHECK(152, Is(Query(heap), heap, 6 * kMiB, kStateNormal, kReadWrite, 0));
+    uint32_t again = 0;
+    CHECK(153, CreateTransferMemory(&again, lent, kPage, kNone) == kInvalidCurrentMemory);  // Locked already
+    CHECK(154, SetMemoryPermission(lent, kPage, kReadWrite) == kInvalidCurrentMemory &&
+                   SetMemoryAttribute(lent, kPage, kUncached, kUncached) == kInvalidCurrentMemory);
+    CHECK(155, MapMemory(stack, lent, kPage) == kInvalidCurrentMemory);
+    CHECK(156, SetHeapSize(6 * kMiB, &address) == kInvalidCurrentMemory);  // shrinking over them
+    CHECK(157, CloseHandle(transfer) == kSuccess && CloseHandle(transfer) != kSuccess);
+    CHECK(158, Is(Query(lent), heap, 8 * kMiB, kStateNormal, kReadWrite, 0) && *At(lent) == 66);
+    // Two next to each other stay two blocks, as lent pages do.
+    CHECK(159, CreateTransferMemory(&transfer, lent, kPage, kNone) == kSuccess &&
+                   CreateTransferMemory(&again, lent + kPage, kPage, kNone) == kSuccess);
+    CHECK(160, Is(Query(lent + kPage), lent + kPage, kPage, kStateNormal, kNone, kLocked));
+    CHECK(161, CloseHandle(transfer) == kSuccess && CloseHandle(again) == kSuccess);
+    CHECK(162, Is(Query(lent), heap, 8 * kMiB, kStateNormal, kReadWrite, 0));
+    // Read-only, the process reads on; .bss pages may be lent too.
+    CHECK(163, CreateTransferMemory(&transfer, lent, kPage, kRead) == kSuccess && *At(lent) == 66);
+    CHECK(164, Is(Query(lent), lent, kPage, kStateNormal, kRead, kLocked) && CloseHandle(transfer) == kSuccess);
+    CHECK(165, CreateTransferMemory(&transfer, data, 2 * kPage, kReadWrite) == kSuccess);
+    CHECK(166, Is(Query(data), data, 2 * kPage, kStateCodeData, kReadWrite, kLocked));
+    CHECK(167, CloseHandle(transfer) == kSuccess && Query(data).attribute == 0);
+    CHECK(168, SetHeapSize(6 * kMiB, &address) == kSuccess);
+
     // PermissionLocked, last: .bss pages may take it, and keep it.
-    CHECK(140, SetMemoryAttribute(data, kPage, kPermissionLocked, kPermissionLocked) == kSuccess);
-    CHECK(141, Is(Query(data), data, kPage, kStateCodeData, kReadWrite, kPermissionLocked));
-    CHECK(142, SetMemoryPermission(data, kPage, kRead) == kInvalidCurrentMemory);
-    CHECK(143, SetMemoryAttribute(data, kPage, kPermissionLocked, kPermissionLocked) == kSuccess);
+    CHECK(170, SetMemoryAttribute(data, kPage, kPermissionLocked, kPermissionLocked) == kSuccess);
+    CHECK(171, Is(Query(data), data, kPage, kStateCodeData, kReadWrite, kPermissionLocked));
+    CHECK(172, SetMemoryPermission(data, kPage, kRead) == kInvalidCurrentMemory);
+    CHECK(173, SetMemoryAttribute(data, kPage, kPermissionLocked, kPermissionLocked) == kSuccess);
     return 0;
 }

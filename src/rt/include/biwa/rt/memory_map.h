@@ -52,6 +52,7 @@ enum class MemoryState : std::uint8_t {
 // states carry above the svc::MemoryState (KMemoryState).
 inline constexpr std::uint32_t kStateCanReprotect = 1U << 8;
 inline constexpr std::uint32_t kStateCanAlias = 1U << 15;
+inline constexpr std::uint32_t kStateCanTransfer = 1U << 17;
 inline constexpr std::uint32_t kStateCanChangeAttribute = 1U << 24;
 inline constexpr std::uint32_t kStateCanPermissionLock = 1U << 27;
 

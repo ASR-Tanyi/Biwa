@@ -25,6 +25,7 @@ enum {
     kService = 10,      // sm: GetServiceHandle of a service the NPDM allows that the runtime does not have
     kCommand = 11,      // a CMIF command the test service does not know
     kSharedTwice = 12,  // time:u's shared memory mapped at a second address while mapped at a first
+    kTransferred = 13,  // a read of heap pages lent as transfer memory the process keeps no access to
 };
 enum { kHeapRegion = 4, kStackRegion = 14, kStackRegionSize = 15, kProgramId = 18, kResourceLimit = 9 };
 
@@ -82,6 +83,15 @@ static uint32_t MapShared(uint32_t handle, uint64_t address, uint64_t size, uint
     register uint64_t x2 __asm__("x2") = size;
     register uint64_t x3 __asm__("x3") = permission;
     __asm__ volatile("svc #0x13" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3) : "memory");
+    return (uint32_t)x0;
+}
+
+static uint32_t CreateTransferMemory(uint64_t address, uint64_t size, uint32_t permission) {
+    register uint64_t x0 __asm__("x0");
+    register uint64_t x1 __asm__("x1") = address;
+    register uint64_t x2 __asm__("x2") = size;
+    register uint64_t x3 __asm__("x3") = permission;
+    __asm__ volatile("svc #0x15" : "=r"(x0), "+r"(x1) : "r"(x2), "r"(x3) : "memory");
     return (uint32_t)x0;
 }
 
@@ -204,6 +214,13 @@ __attribute__((noinline)) static void Stop(int which) {
             const Reply reply = CallCmif(GetService(ConnectToNamedPort("sm:").value, "time:u"), &plain, 20, 0, 0, 0);
             if (MapShared(reply.copies[0], 0x1100000000ULL, 0x1000, 1) == 0) {
                 sink = MapShared(reply.copies[0], 0x1100010000ULL, 0x1000, 1);
+            }
+            break;
+        }
+        case kTransferred: {
+            const uint64_t heap = Heap();
+            if (CreateTransferMemory(heap, kPage, 0) == 0) {
+                sink = Read(heap);
             }
             break;
         }

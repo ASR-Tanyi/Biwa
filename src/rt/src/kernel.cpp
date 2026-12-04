@@ -45,7 +45,6 @@ constexpr std::uint64_t kThreadReturn = 0xFFFF'FFFF'FFFF'F000;  // where a threa
 constexpr std::int32_t kLowestPriority = 63;
 constexpr std::int32_t kCores = 4;                      // Horizon's virtual cores
 constexpr std::uint32_t kResultOutOfResource = 0xCE01;  // 103
-constexpr std::uint32_t kResultOutOfHandles = 0xD201;   // 105
 constexpr std::int32_t kMaxWaitHandles = 64;
 constexpr std::uint32_t kHandleWaitMask = 0x4000'0000;               // a mutex word's "others wait"
 constexpr std::uint64_t kKernelAddressBase = 0xFFFF'FF80'0000'0000;  // Horizon's kernel addresses
@@ -178,12 +177,15 @@ std::shared_ptr<KernelObject> Kernel::ObjectForIpc(std::uint32_t handle) const {
 }
 
 Kernel::~Kernel() {
-    const std::scoped_lock lock(mutex_);
-    for (const std::shared_ptr<Thread>& thread : threads_) {
-        if (thread->state == Thread::State::kExited) {
-            thread->host.Join();  // it may still be leaving RunThread
+    {
+        const std::scoped_lock lock(mutex_);
+        for (const std::shared_ptr<Thread>& thread : threads_) {
+            if (thread->state == Thread::State::kExited) {
+                thread->host.Join();  // it may still be leaving RunThread
+            }
         }
     }
+    handles_.Clear();  // while the kernel is whole: a transfer memory's end changes its memory map
 }
 
 void Kernel::CreateThread(BiwaCpu& c) {
@@ -991,6 +993,9 @@ void Kernel::SupervisorCall(BiwaCpu& c, std::uint32_t imm) {
             return;
         case 0x14:
             UnmapSharedMemory(c);
+            return;
+        case 0x15:
+            CreateTransferMemory(c);
             return;
         case 0x16:
             CloseHandle(c);

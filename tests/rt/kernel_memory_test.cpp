@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
 // The memory SVCs against the process's memory: what the heap may take, the limit the heap and
-// physical memory share, physical memory only for processes with a system resource, and shared
-// memory mapped, unmapped and mapped again. The guest tests (tests/guest/memory_main.c,
+// physical memory share, physical memory only for processes with a system resource, shared
+// memory mapped, unmapped and mapped again, and transfer memory locked until its last reference
+// goes. The guest tests (tests/guest/memory_main.c,
 // services_main.c) cover the rest as games call them.
 
 #include <gtest/gtest.h>
@@ -11,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 #include "biwa/a64/a64_sem.h"
 #include "biwa/a64/lifted.h"
@@ -80,6 +82,14 @@ class KernelMemoryTest : public ::testing::Test {
         return c.x[1];
     }
     std::uint64_t Used() { return Info(InfoType::kUsedMemorySize); }
+    Answer Transfer(std::uint64_t address, std::uint64_t size, std::uint32_t permission) {
+        BiwaCpu c{};
+        c.x[1] = address;
+        c.x[2] = size;
+        c.x[3] = permission;
+        kernel_.CreateTransferMemory(c);
+        return {c.x[0], c.x[1]};
+    }
     std::uint64_t MapShared(std::uint32_t handle, std::uint64_t address, std::uint64_t size, std::uint32_t permission) {
         BiwaCpu c{};
         c.x[0] = handle;
@@ -189,6 +199,70 @@ TEST_F(KernelMemoryTest, MapsSharedMemoryWhereTheProcessAsks) {
     ASSERT_EQ(MapShared(handle, elsewhere, 0x2000, kReadWrite), kResultSuccess);
     EXPECT_EQ(sem_read(elsewhere + 0x1235, 1), 0xA5U);
     EXPECT_EQ(UnmapShared(handle, elsewhere, 0x2000), kResultSuccess);
+}
+
+// Transfer memory: pages lent in place, Locked with the permission the process keeps, until the
+// last reference goes (a service's too); then read-write again, one block with their neighbours.
+TEST_F(KernelMemoryTest, LocksTransferMemoryUntilItsLastReferenceGoes) {
+    using biwa::rt::kAttributeLocked;
+    using biwa::rt::kResultSuccess;
+    using biwa::rt::MemoryState;
+    ASSERT_EQ(SetHeapSize(4 * kMiB).result, kResultSuccess);
+    const std::uint64_t lent = kHeapRegion.base + kMiB;
+    sem_write(lent, 8, 66);
+    EXPECT_EQ(Transfer(lent, 0x2000, 2).result, biwa::rt::kResultInvalidNewMemoryPermission);
+    EXPECT_EQ(Transfer(lent, 0x2000, 5).result, biwa::rt::kResultInvalidNewMemoryPermission);
+    EXPECT_EQ(Transfer(kHeapRegion.base + (4 * kMiB), 0x2000, 0).result, biwa::rt::kResultInvalidCurrentMemory);
+    const Answer created = Transfer(lent, 0x2000, biwa::rt::kPermissionNone);
+    ASSERT_EQ(created.result, kResultSuccess);
+    const auto handle = static_cast<std::uint32_t>(created.value);
+    std::shared_ptr<biwa::rt::TransferMemory> kept = kernel_.handles().Get<biwa::rt::TransferMemory>(handle);
+    ASSERT_NE(kept, nullptr);
+    EXPECT_EQ(kept->address(), lent);
+    EXPECT_EQ(kept->size(), 0x2000U);
+    EXPECT_EQ(kept->permission(), biwa::rt::kPermissionNone);
+    const biwa::rt::MemoryInfo locked = kernel_.memory().Query(lent + 0x1000);
+    EXPECT_EQ(locked.base, lent);
+    EXPECT_EQ(locked.size, 0x2000U);
+    EXPECT_EQ(locked.properties, (biwa::rt::MemoryProperties{.state = MemoryState::kNormal,
+                                                             .permission = biwa::rt::kPermissionNone,
+                                                             .attribute = kAttributeLocked}));
+    EXPECT_EQ(SetHeapSize(0).result, biwa::rt::kResultInvalidCurrentMemory);
+    EXPECT_EQ(Transfer(lent, 0x1000, biwa::rt::kPermissionRead).result, biwa::rt::kResultInvalidCurrentMemory);
+
+    // The handle closes; the reference a service would keep holds the pages.
+    BiwaCpu close{};
+    close.x[0] = handle;
+    kernel_.CloseHandle(close);
+    EXPECT_EQ(close.x[0], kResultSuccess);
+    EXPECT_EQ(kernel_.memory().Query(lent).properties.attribute, kAttributeLocked);
+    kept.reset();
+    const biwa::rt::MemoryInfo unlocked = kernel_.memory().Query(lent);
+    EXPECT_EQ(unlocked.base, kHeapRegion.base);
+    EXPECT_EQ(unlocked.size, 4 * kMiB);
+    EXPECT_EQ(unlocked.properties,
+              (biwa::rt::MemoryProperties{.state = MemoryState::kNormal, .permission = 3, .attribute = 0}));
+    EXPECT_EQ(sem_read(lent, 8), 66U);
+    sem_write(lent + 0x1000, 8, 67);  // writable on the host again
+    EXPECT_EQ(SetHeapSize(0).result, kResultSuccess);
+}
+
+// A kernel that ends with a transfer memory open gives its pages back first.
+TEST_F(KernelMemoryTest, GivesTransferMemoryBackAsItEnds) {
+    std::optional<Kernel> kernel(std::in_place, Process(kMiB));
+    BiwaCpu c{};
+    c.x[1] = 2 * kMiB;
+    kernel->SetHeapSize(c);
+    ASSERT_EQ(c.x[0], biwa::rt::kResultSuccess);
+    c = {};
+    c.x[1] = kHeapRegion.base;
+    c.x[2] = 0x1000;
+    c.x[3] = biwa::rt::kPermissionNone;
+    kernel->CreateTransferMemory(c);
+    ASSERT_EQ(c.x[0], biwa::rt::kResultSuccess);
+    kernel.reset();
+    sem_write(kHeapRegion.base, 8, 1);  // would fault were the page still inaccessible
+    EXPECT_EQ(sem_read(kHeapRegion.base, 8), 1U);
 }
 
 }  // namespace

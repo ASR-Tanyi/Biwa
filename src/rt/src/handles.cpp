@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <utility>
+#include <vector>
 
 namespace biwa::rt {
 namespace {
@@ -69,6 +70,20 @@ bool HandleTable::Remove(std::uint32_t handle) {
     free_head_ = index;
     --count_;
     return true;
+}
+
+void HandleTable::Clear() {
+    std::vector<std::shared_ptr<KernelObject>> closed;  // released after the lock
+    const std::scoped_lock lock(mutex_);
+    for (std::size_t i = 0; i < entries_.size(); ++i) {
+        Entry& entry = entries_[i];
+        if (entry.object != nullptr) {
+            closed.push_back(std::move(entry.object));
+            entry.next_free = free_head_;
+            free_head_ = static_cast<std::int32_t>(i);
+        }
+    }
+    count_ = 0;
 }
 
 std::uint32_t HandleTable::count() const {

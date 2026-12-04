@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -18,6 +19,17 @@ struct Thing : biwa::rt::KernelObject {
     int value;
 };
 struct Other : biwa::rt::KernelObject {};
+// Notes, as it ends, how many handles the table has: that takes the table's lock.
+struct Counting : biwa::rt::KernelObject {
+    Counting(const HandleTable& handles, std::uint32_t& seen_count) : table(&handles), seen(&seen_count) {}
+    ~Counting() override { *seen = table->count(); }
+    Counting(const Counting&) = delete;
+    Counting& operator=(const Counting&) = delete;
+    Counting(Counting&&) = delete;
+    Counting& operator=(Counting&&) = delete;
+    const HandleTable* table;
+    std::uint32_t* seen;
+};
 
 // A new handle, or 0 (no handle is) when the table is full.
 std::uint32_t Added(HandleTable& table, std::shared_ptr<biwa::rt::KernelObject> object) {
@@ -67,6 +79,22 @@ TEST(HandleTableTest, ClosesHandlesAndReusesTheirEntries) {
     EXPECT_EQ(third, (3U << 15) | 7);
     EXPECT_EQ(table.Get(first), nullptr);
     EXPECT_EQ(table.Get<Thing>(second)->value, 2);
+}
+
+// Clear closes every handle, and the objects end after the table's lock, as with Remove.
+TEST(HandleTableTest, ClearsEveryHandle) {
+    HandleTable table(4);
+    std::uint32_t seen = 99;
+    const std::uint32_t first = Added(table, std::make_shared<Thing>(1));
+    EXPECT_NE(Added(table, std::make_shared<Counting>(table, seen)), 0U);
+    table.Clear();
+    EXPECT_EQ(seen, 0U);
+    EXPECT_EQ(table.count(), 0U);
+    EXPECT_EQ(table.Get(first), nullptr);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_NE(Added(table, std::make_shared<Other>()), 0U);
+    }
+    EXPECT_EQ(Added(table, std::make_shared<Other>()), 0U);
 }
 
 TEST(HandleTableTest, RunsOutOfHandles) {

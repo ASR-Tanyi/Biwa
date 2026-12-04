@@ -13,7 +13,7 @@ set(stop_common
     "last SVCs on this thread, oldest first:")
 set(stop_deep "\n  #3  [0-9a-f]+ main\\+0x")
 set(stop_lent
-    "biwa: thread 1: guest data abort: read of 0x[0-9a-f]+ \\(Normal ---, locked \\(lent by svcMapMemory\\), block "
+    "biwa: thread 1: guest data abort: read of 0x[0-9a-f]+ \\(Normal ---, locked \\(lent with svcMapMemory or svcCreateTransferMemory\\), block "
     "SVC 0x4 MapMemory\\(0x[0-9a-f]+, 0x[0-9a-f]+, 0x10000, [^)]*\\) -> 0x0 at main\\+0x")
 set(stop_no_access
     "biwa: thread 1: guest data abort: read of 0x[0-9a-f]+ \\(Normal ---, block "
@@ -51,3 +51,6 @@ set(stop_shared_twice
     "biwa: thread 1: svcMapSharedMemory: shared memory mapped at 0x1100000000 mapped again at 0x1100010000 \\(Biwa maps each at one address at a time\\) at main\\+0x"
     "SVC 0x13 MapSharedMemory\\(0x[0-9a-f]+, 0x1100000000, 0x1000, 0x1, [^)]*\\) -> 0x0 at main\\+0x"
     "SVC 0x13 MapSharedMemory\\(0x[0-9a-f]+, 0x1100010000, 0x1000, 0x1, [^)]*\\) did not return at main\\+0x")
+set(stop_transferred
+    "biwa: thread 1: guest data abort: read of 0x[0-9a-f]+ \\(Normal ---, locked \\(lent with svcMapMemory or svcCreateTransferMemory\\), block "
+    "SVC 0x15 CreateTransferMemory\\(0x[0-9a-f]+, 0x[0-9a-f]+, 0x1000, 0x0, [^)]*\\) -> 0x0 at main\\+0x")

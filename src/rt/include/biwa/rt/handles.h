@@ -55,6 +55,9 @@ class HandleTable {
     // Closes a handle; false when it is not one in the table, or has either top bit set (as
     // pseudo-handles have).
     bool Remove(std::uint32_t handle);
+    // Closes every handle, as the table's owner ends. Like Remove, releases the objects after the
+    // table's lock, in case their end takes others.
+    void Clear();
 
     [[nodiscard]] std::uint32_t size() const { return static_cast<std::uint32_t>(entries_.size()); }
     [[nodiscard]] std::uint32_t count() const;
