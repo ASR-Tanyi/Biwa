@@ -18,6 +18,11 @@ target_include_directories(guest_pack PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_link_libraries(guest_pack PRIVATE biwa::core LZ4::lz4)
 biwa_warnings(guest_pack)
 
+# The build runs guest_pack and biwa by their paths, through the emulator (Wine) when there is one.
+# Not by target name: CMake puts a target's path in for its name only when not cross-compiling or
+# with an emulator, and the llvm-mingw toolchain makes even a build on Windows a cross build.
+set(run_built ${CMAKE_CROSSCOMPILING_EMULATOR})
+
 set(guest_flags --target=aarch64-none-elf -mcpu=cortex-a57 -O2 -ffreestanding -fPIE -fno-stack-protector
     -funwind-tables -fno-omit-frame-pointer -Wall -Wextra -Werror)  # frame records, as the SDK's code has
 set(guest_c_flags ${guest_flags} -std=c17)
@@ -40,8 +45,8 @@ set(guest_game 0100000000001000${CMAKE_EXECUTABLE_SUFFIX})  # the test port's ti
 function(biwa_lifted target port work)
     set(lifted ${work}/build/lifted.a)
     add_custom_command(OUTPUT ${lifted} ${work}/build/${guest_game}
-        COMMAND biwa build --no-ninja --cc ${CMAKE_C_COMPILER} --cxx ${CMAKE_CXX_COMPILER} --ar ${CMAKE_AR}
-                --cflags "${guest_cflags}" ${port} ${work} > ${work}/build.log
+        COMMAND ${run_built} $<TARGET_FILE:biwa> build --no-ninja --cc ${CMAKE_C_COMPILER} --cxx ${CMAKE_CXX_COMPILER}
+                --ar ${CMAKE_AR} --cflags "${guest_cflags}" ${port} ${work} > ${work}/build.log
         COMMAND ${CMAKE_MAKE_PROGRAM} -C ${work}/build >> ${work}/build.log
         COMMAND ${CMAKE_COMMAND} -E touch ${lifted}
         DEPENDS biwa ${ARGN}
@@ -91,7 +96,8 @@ function(biwa_guest_program name)
         COMMENT "Linking guest program ${name}"
         VERBATIM)
     add_custom_command(OUTPUT ${dir}/work/exefs/main ${dir}/work/manifest.json ${dir}/port/port.json
-        COMMAND guest_pack ${dir}/work ${PROJECT_SOURCE_DIR}/ports/test ${dir}/port main=${dir}/${name}.elf
+        COMMAND ${run_built} $<TARGET_FILE:guest_pack> ${dir}/work ${PROJECT_SOURCE_DIR}/ports/test ${dir}/port
+                main=${dir}/${name}.elf
         DEPENDS guest_pack ${dir}/${name}.elf ${PROJECT_SOURCE_DIR}/ports/test/port.json.in
         COMMENT "Packing guest program ${name}"
         VERBATIM)
@@ -159,7 +165,8 @@ function(biwa_guest_game name)
         list(APPEND modules ${module}=${dir}/${module}.elf)
     endforeach()
     add_custom_command(OUTPUT ${dir}/work/exefs/rtld ${dir}/work/exefs/main ${dir}/port/port.json
-        COMMAND guest_pack ${dir}/work ${PROJECT_SOURCE_DIR}/ports/test ${dir}/port ${modules}
+        COMMAND ${run_built} $<TARGET_FILE:guest_pack> ${dir}/work ${PROJECT_SOURCE_DIR}/ports/test ${dir}/port
+                ${modules}
         DEPENDS guest_pack ${dir}/rtld.elf ${dir}/main.elf ${PROJECT_SOURCE_DIR}/ports/test/port.json.in
         COMMENT "Packing guest game ${name}"
         VERBATIM)
