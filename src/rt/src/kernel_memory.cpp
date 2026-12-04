@@ -5,12 +5,14 @@
 
 #include <algorithm>
 #include <cstring>
+#include <format>
 #include <iterator>
 #include <vector>
 
 #include "biwa/a64/a64_sem.h"
 #include "biwa/platform/virtual_memory.h"
 #include "biwa/rt/address_space.h"
+#include "biwa/rt/dispatch.h"
 #include "biwa/rt/kernel.h"
 
 namespace biwa::rt {
@@ -40,6 +42,14 @@ std::uint32_t CheckPages(std::uint64_t address, std::uint64_t size, std::uint32_
         return kResultInvalidSize;
     }
     return address + size < address ? overflow : kResultSuccess;
+}
+
+// Whether shared memory may be mapped at [address, address + size): Horizon's CanContain for
+// KMemoryState_Shared, inside the ASLR region (its alias code region) and outside the heap and
+// alias regions.
+bool SharedMemoryMayGo(std::uint64_t address, std::uint64_t size) {
+    return kAslrRegion.Contains(address, size) && !kHeapRegion.Overlaps(address, size) &&
+           !kAliasRegion.Overlaps(address, size);
 }
 
 // The blocks [address, address + size) spans, cut to the range.
@@ -382,6 +392,88 @@ void Kernel::UnmapPhysicalMemory(BiwaCpu& c) {
         }
     }
     c.x[0] = kResultSuccess;
+}
+
+void Kernel::MapSharedMemory(BiwaCpu& c) {
+    const auto handle = static_cast<std::uint32_t>(c.x[0]);
+    const std::uint64_t address = c.x[1];
+    const std::uint64_t size = c.x[2];
+    const auto permission = static_cast<std::uint32_t>(c.x[3]);
+    const auto finish = [&](std::uint32_t result) { c.x[0] = result; };
+    if (const std::uint32_t checked = CheckPages(address, size, kResultInvalidCurrentMemory); checked != 0) {
+        return finish(checked);
+    }
+    if (permission != kPermissionRead && permission != kReadWrite) {
+        return finish(kResultInvalidNewMemoryPermission);
+    }
+    const std::shared_ptr<SharedMemory> memory = handles_.Get<SharedMemory>(handle);
+    if (memory == nullptr) {
+        return finish(kResultInvalidHandle);
+    }
+    if (!SharedMemoryMayGo(address, size)) {
+        return finish(kResultInvalidMemoryRegion);
+    }
+    const std::scoped_lock lock(mutex_);
+    if (size != memory->bytes.size()) {
+        return finish(kResultInvalidSize);
+    }
+    if (permission != memory->permission) {
+        return finish(kResultInvalidNewMemoryPermission);
+    }
+    const std::optional<MemoryProperties> to = memory_.Uniform(address, size);
+    if (!to || to->state != MemoryState::kFree) {
+        return finish(kResultInvalidCurrentMemory);
+    }
+    if (memory->mapped_at != 0) {
+        throw GuestStop(GuestStop::Kind::kUnsupported, 0, c.pc,
+                        std::format("svcMapSharedMemory: shared memory mapped at {:#x} mapped again at {:#x} "
+                                    "(Biwa maps each at one address at a time)",
+                                    memory->mapped_at, address));
+    }
+    if (!CommitGuest(address, size, platform::Protection::kReadWrite)) {
+        return finish(kResultOutOfMemory);
+    }
+    std::memcpy(sem_host(address), memory->bytes.data(), size);
+    if (!ProtectGuest(address, size, HostProtection(permission)) ||
+        !memory_.Set(address, size, {.state = MemoryState::kShared, .permission = permission}, Mapping::kMap)) {
+        return finish(kResultInvalidCurrentMemory);
+    }
+    memory->mapped_at = address;
+    finish(kResultSuccess);
+}
+
+void Kernel::UnmapSharedMemory(BiwaCpu& c) {
+    const auto handle = static_cast<std::uint32_t>(c.x[0]);
+    const std::uint64_t address = c.x[1];
+    const std::uint64_t size = c.x[2];
+    const auto finish = [&](std::uint32_t result) { c.x[0] = result; };
+    if (const std::uint32_t checked = CheckPages(address, size, kResultInvalidCurrentMemory); checked != 0) {
+        return finish(checked);
+    }
+    const std::shared_ptr<SharedMemory> memory = handles_.Get<SharedMemory>(handle);
+    if (memory == nullptr) {
+        return finish(kResultInvalidHandle);
+    }
+    if (!SharedMemoryMayGo(address, size)) {
+        return finish(kResultInvalidMemoryRegion);
+    }
+    const std::scoped_lock lock(mutex_);
+    if (size != memory->bytes.size()) {
+        return finish(kResultInvalidSize);
+    }
+    const std::optional<MemoryProperties> at = memory_.Uniform(address, size);
+    if (!at || at->state != MemoryState::kShared || at->attribute != 0) {
+        return finish(kResultInvalidCurrentMemory);
+    }
+    if (memory->mapped_at != address) {  // Shared pages of another memory
+        return finish(kResultInvalidMemoryRegion);
+    }
+    std::memcpy(memory->bytes.data(), sem_host(address), size);
+    if (!DecommitGuest(address, size) || !memory_.Set(address, size, {}, Mapping::kUnmap)) {
+        return finish(kResultInvalidCurrentMemory);
+    }
+    memory->mapped_at = 0;
+    finish(kResultSuccess);
 }
 
 }  // namespace biwa::rt

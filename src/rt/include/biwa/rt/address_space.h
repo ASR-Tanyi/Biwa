@@ -23,6 +23,10 @@ struct Region {
     [[nodiscard]] constexpr bool Contains(std::uint64_t address, std::uint64_t length = 1) const {
         return address >= base && length <= size && address - base <= size - length;
     }
+    // Whether [address, address + length) shares a byte with it (length > 0, no wrap).
+    [[nodiscard]] constexpr bool Overlaps(std::uint64_t address, std::uint64_t length) const {
+        return address < end() && base < address + length;
+    }
 };
 
 inline constexpr std::uint64_t kGiB = std::uint64_t{1} << 30;

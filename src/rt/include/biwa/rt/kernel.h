@@ -181,6 +181,17 @@ class Event : public KernelObject {
 // names when a request copies it to a service.
 class Process : public KernelObject {};
 
+// A block of memory a service shares with the process (Horizon's KSharedMemory). Biwa keeps one
+// copy of its bytes: here while it is not mapped, in the guest's pages while it is, so the process
+// has it mapped at one address at a time. Its fields are the kernel's, under its lock.
+class SharedMemory : public KernelObject {
+   public:
+    SharedMemory(std::size_t size, std::uint32_t map_permission) : bytes(size), permission(map_permission) {}
+    std::vector<std::byte> bytes;  // its contents while it is not mapped
+    std::uint32_t permission;      // what the process maps it with: svc::MemoryPermission R or RW
+    std::uint64_t mapped_at = 0;   // where the process has it, or 0
+};
+
 // svcCreateThread's and svcSetThreadCoreMask's special cores.
 inline constexpr std::int32_t kIdealCoreDontCare = -1;
 inline constexpr std::int32_t kIdealCoreUseProcessValue = -2;
@@ -340,6 +351,14 @@ class Kernel {
     void MapPhysicalMemory(BiwaCpu& c);
     // svcUnmapPhysicalMemory (0x2D): its pages must be such memory or Free; they become Free.
     void UnmapPhysicalMemory(BiwaCpu& c);
+    // svcMapSharedMemory (0x13): w0 = a shared memory's handle, x1, x2 = Free pages of its size in the
+    // ASLR region, outside the heap and alias regions, w3 = the permission (R or RW, and the one the
+    // memory allows). The pages become Shared, with its bytes; closing its handles leaves them so. A
+    // second mapping of a memory that is mapped already stops the code (GuestStop::Kind::kUnsupported).
+    void MapSharedMemory(BiwaCpu& c);
+    // svcUnmapSharedMemory (0x14): w0, x1, x2 as above, for where that memory is mapped
+    // (InvalidMemoryRegion for other Shared pages). The pages become Free; their bytes go back to it.
+    void UnmapSharedMemory(BiwaCpu& c);
 
     // Waits until every thread the game started has exited.
     void WaitForThreads();

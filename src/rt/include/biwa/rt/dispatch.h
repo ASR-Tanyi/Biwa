@@ -48,6 +48,7 @@ struct GuestStop : std::exception {
         kInfo,            // svcGetInfo for something Biwa does not report yet: `detail` is the info type
         kBreak,           // svcBreak that is not only a notification: `detail` is the reason
         kIpc,             // an IPC request Biwa does not serve yet: `subject` says which
+        kUnsupported,     // an SVC with arguments Biwa does not handle yet: `subject` says how
         kExit,            // svcExitProcess: the game ended
         kExitThread,      // svcExitThread: the thread ended
     };
@@ -68,6 +69,8 @@ struct GuestStop : std::exception {
                 return "guest code called svcBreak";
             case Kind::kIpc:
                 return "guest code made an IPC request Biwa does not serve";
+            case Kind::kUnsupported:
+                return "guest code made an SVC Biwa does not handle that way yet";
             case Kind::kExit:
                 return "the game ended its process";
             case Kind::kExitThread:
@@ -79,7 +82,7 @@ struct GuestStop : std::exception {
     Kind kind = Kind::kTrap;
     std::uint32_t detail = 0;
     std::uint64_t pc = 0;  // the instruction that stopped (for an SVC, the one after it)
-    std::string subject;   // what it is about, in words (kIpc)
+    std::string subject;   // what it is about, in words (kIpc, kUnsupported)
 };
 
 // What rt_svc does: the kernel's handler, once there is one. Without one, an SVC stops the code.

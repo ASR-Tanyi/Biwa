@@ -986,6 +986,12 @@ void Kernel::SupervisorCall(BiwaCpu& c, std::uint32_t imm) {
         case 0x12:
             ClearEvent(c);
             return;
+        case 0x13:
+            MapSharedMemory(c);
+            return;
+        case 0x14:
+            UnmapSharedMemory(c);
+            return;
         case 0x16:
             CloseHandle(c);
             return;
