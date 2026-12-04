@@ -18,7 +18,6 @@ concurrency:
 
 env:
   LLVM_MINGW_VERSION: "20261117"
-  LLVM_MINGW_LINUX_SHA256: e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701
   LLVM_MINGW_WINDOWS_SHA256: 4d002e330a0f703625aa5ccbc37e96f8f824413e163bfc7336774aabd2c3a412
   NINJA_VERSION: "1.13.2"
   NINJA_WINDOWS_SHA256: 07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65
@@ -81,34 +80,6 @@ jobs:
           path: build/win-release/bin/
           if-no-files-found: error
 
-  cross:
-    name: ${{ matrix.preset }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        preset: [cross-debug]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Install Ninja and Wine
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build wine64
-          run_dir="/run/user/$(id -u)"
-          sudo mkdir -p "${run_dir}"
-          sudo chown "$(id -u):$(id -g)" "${run_dir}"
-          chmod 700 "${run_dir}"
-      - name: Install llvm-mingw ${{ env.LLVM_MINGW_VERSION }}
-        run: |
-          name=llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-ubuntu-22.04-x86_64
-          curl -sSfL -o /tmp/llvm-mingw.tar.xz \
-            "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/${name}.tar.xz"
-          echo "${LLVM_MINGW_LINUX_SHA256}  /tmp/llvm-mingw.tar.xz" | sha256sum -c -
-          sudo tar -C /opt -xf /tmp/llvm-mingw.tar.xz
-          echo "BIWA_LLVM_MINGW=/opt/${name}" >> "$GITHUB_ENV"
-      - name: Build and test under Wine
-        run: cmake --workflow --preset ${{ matrix.preset }}
-
   lint:
     runs-on: ubuntu-24.04
     steps:
@@ -129,7 +100,7 @@ jobs:
   # Windows and Linux x64 builds.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [linux, windows, cross, lint]
+    needs: [linux, windows, lint]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

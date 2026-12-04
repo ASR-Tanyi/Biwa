@@ -66,4 +66,4 @@ NVN calls made directly by test code render synthetic scenes on lavapipe, compar
 
 ## CI
 
-GitHub Actions on every push to `main`: `linux-debug` + tests, `linux-asan`, `linux-tsan`, `cross-release` + tests under Wine, `lint`. A red build is fixed before the next step.
+GitHub Actions on every push to `main` and every pull request: `linux-debug`, `linux-asan`, `linux-tsan` and `linux-release` with their tests, `win-release` with its tests on a Windows runner, and `lint` ([01](01-build-and-toolchain.md)). A red build is fixed before the next step.

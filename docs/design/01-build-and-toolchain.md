@@ -26,7 +26,7 @@ MSYS2 can be the shell on Windows (git, cmake, ninja from pacman), but the compi
 | Preset | Host | Builds | Runs tests with |
 |---|---|---|---|
 | `win-debug`, `win-release` | Windows | Everything, Windows | Native |
-| `cross-debug`, `cross-release` | Linux | Everything, Windows (llvm-mingw on Linux) | Wine |
+| `cross-debug`, `cross-release` | Linux | Everything, Windows (llvm-mingw on Linux); local only, not in CI | Wine |
 | `linux-debug` | Linux | Everything except the Win32 platform layer | Native |
 | `linux-asan` | Linux | Same, AddressSanitizer + UBSan | Native |
 | `linux-tsan` | Linux | Same, ThreadSanitizer | Native |
@@ -108,8 +108,8 @@ The runtime library and its headers are built from this repository (later shippe
 - GitHub Actions (`.github/workflows/ci.yml`) on every push to `main` and every pull request:
   - `linux-debug`, `linux-asan`, `linux-tsan`, `linux-release` on Ubuntu 24.04;
   - `win-release` natively on a `windows-2025` runner (llvm-mingw and Ninja downloaded and checked by SHA-256);
-  - `cross-debug`: the Windows build made on Linux, tests under Wine;
   - `lint`.
+- The cross presets (the Windows build made on Linux, tests under Wine) are for local checks only: CI builds and tests Windows natively.
 - When every job passes on `main`, a last job replaces the **`dev` pre-release** with `biwa-dev-windows-x64.tar.zst` and `biwa-dev-linux-x64.tar.zst`: `biwa`, the test programs, PDBs on Windows, the licence and the commit. The Linux build links libc++ statically, so it needs only glibc.
 - Each preset has a workflow, so CI and a local check run the same command: `cmake --workflow --preset <name>`.
 
