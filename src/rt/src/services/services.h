@@ -5,6 +5,8 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
+#include <string>
 #include <string_view>
 
 #include "biwa/rt/ipc.h"
@@ -20,6 +22,10 @@ constexpr std::uint32_t MakeResult(std::uint32_t module, std::uint32_t descripti
 }
 
 std::shared_ptr<ServiceObject> MakeServiceManager();  // "sm:"
+std::shared_ptr<ServiceObject> MakeLogService();      // "lm"
 std::shared_ptr<ServiceObject> MakeTestService();     // "biwatest", for tests/guest/ipc_main.c
+
+// A log packet of lm (nn::diag's): "info: <text> (<file>:<line> <function>)".
+std::string FormatLogPacket(std::span<const std::byte> packet);
 
 }  // namespace biwa::rt::services

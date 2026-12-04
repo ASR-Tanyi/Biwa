@@ -4,8 +4,8 @@
 // IPC as Horizon's: sm: over TIPC and CMIF, then Biwa's test service over CMIF with parameters,
 // the client's process ID, every buffer kind (A, B, W, X with a receive list C, auto-select),
 // handles copied and moved both ways, objects as sessions (cloned, closed) and in a domain (made,
-// copied out, closed), a message in the guest's own buffer, and the SVC errors. Returns 0 when
-// all is as Horizon does it, else the number of the check that failed.
+// copied out, closed), a message in the guest's own buffer, the SVC errors, and a log line through
+// lm. Returns 0 when all is as Horizon does it, else the number of the check that failed.
 
 #include "ipc.h"
 
@@ -237,6 +237,27 @@ int main(void) {
     unmapped.a[0] = (Buf){0x1300000000ULL, 16};
     unmapped.b[0] = (Buf){(uint64_t)out, 16};
     CHECK(72, CallCmif(test, &unmapped, 1, 0, 0, 8).svc == kInvalidCurrentMemory);
+
+    // lm: a logger, and a log packet with one line of text.
+    const uint32_t lm = GetService(sm.value, "lm");
+    CHECK(80, lm != 0);
+    reply = CallCmif(lm, &with_pid, 0, &zero, 8, 0);
+    CHECK(81, reply.result == kSuccess && reply.nmoves == 1);
+    const uint32_t logger = reply.moves[0];
+    static const char kLine[] = "hello from lm";
+    uint8_t* packet = data;
+    __builtin_memset(packet, 0, 0x18);
+    packet[0x10] = 3;  // the message's head and tail
+    packet[0x12] = 1;  // info
+    const uint32_t payload = 2 + (sizeof kLine - 1);
+    Put32(packet + 0x14, payload);
+    packet[0x18] = 2;                 // text
+    packet[0x19] = sizeof kLine - 1;  // its size
+    __builtin_memcpy(packet + 0x1A, kLine, sizeof kLine - 1);
+    Req log = {.type = kCmifRequest, .na = 1, .nx = 1};
+    log.a[0] = (Buf){(uint64_t)packet, 0x18 + payload};
+    log.x[0] = (Buf){0, 0};
+    CHECK(82, CallCmif(logger, &log, 0, 0, 0, 0).result == kSuccess);
 
     // Closing: TIPC's close, CMIF's detach.
     Hipc(m, &(Req){.type = kTipcClose}, 0);

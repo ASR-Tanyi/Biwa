@@ -120,7 +120,8 @@ Services are implemented on demand: command by command, as the games of ports re
 | `aoc:u` | Real | DLC count, list, prepare, change event |
 | `nifm`, `bsd:u`, `sfdnsres`, `ssl`, `friends`, `bcat` | Offline | No network |
 | `nfp:user`, `irs`, `ldn` | Offline | No amiibo, IR camera or local wireless |
-| `pctl`, `prepo`, `caps:su`, `erpt`, `mm:u`, `apm`, `psm`, `lm` | Accept | Answer success; `lm` forwards the game's logs to Biwa's log |
+| `lm` | Real | OpenLogger; `ILogger::Log` writes each packet to Biwa's log as one line (severity, text, file, line, function); SetDestination accepted |
+| `pctl`, `prepo`, `caps:su`, `erpt`, `mm:u`, `apm`, `psm` | Accept | Answer success |
 | `fatal:u` | Real | Stop with the game's error code and a guest backtrace |
 
 ## Reported system
