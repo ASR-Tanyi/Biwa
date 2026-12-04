@@ -1,4 +1,7 @@
-# The a64 tests without bugprone-exception-escape: on lowered_gen.cpp it follows main into every
-# lowering and takes minutes, the rest of the lint together.
+# bugprone-exception-escape follows a function's calls as a tree, analysing a callee again on every
+# path that reaches it; from the lowered-forms generator's main, through the lowering (a template
+# in a header) into CallWriter and libc++, that took minutes. The a64 tests' mains (the generator,
+# the sweep), which catch what they throw, are left out; everything else is still checked.
 InheritParentConfig: true
-Checks: '-bugprone-exception-escape'
+CheckOptions:
+  bugprone-exception-escape.CheckMain: false
