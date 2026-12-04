@@ -4,21 +4,26 @@
 #include "biwa/rt/kernel.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <optional>
+#include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "biwa/a64/a64_sem.h"
 #include "biwa/platform/fault.h"
 #include "biwa/platform/virtual_memory.h"
 #include "biwa/rt/address_space.h"
 #include "biwa/rt/dispatch.h"
+#include "biwa/rt/ipc.h"
 #include "biwa/rt/report.h"
 
 namespace biwa::rt {
@@ -339,6 +344,14 @@ void Kernel::SignalEvent(BiwaCpu& c) {
         Notify(*event->readable);
     }
     c.x[0] = kResultSuccess;
+}
+
+void Kernel::Signal(Event& event) {
+    const std::scoped_lock lock(mutex_);
+    if (!event.readable->signaled) {
+        event.readable->signaled = true;
+        Notify(*event.readable);
+    }
 }
 
 void Kernel::ClearEvent(BiwaCpu& c) {
@@ -1003,6 +1016,15 @@ void Kernel::SupervisorCall(BiwaCpu& c, std::uint32_t imm) {
         case 0x1D:
             SignalProcessWideKey(c);
             return;
+        case 0x1F:
+            ConnectToNamedPort(c);
+            return;
+        case 0x21:
+            SendSyncRequest(c);
+            return;
+        case 0x22:
+            SendSyncRequestWithUserBuffer(c);
+            return;
         case 0x25:
             GetThreadId(c);
             return;
@@ -1024,6 +1046,72 @@ void Kernel::SupervisorCall(BiwaCpu& c, std::uint32_t imm) {
         default:
             throw GuestStop(GuestStop::Kind::kSupervisorCall, imm, c.pc);
     }
+}
+
+void Kernel::ConnectToNamedPort(BiwaCpu& c) {
+    constexpr std::size_t kNameMax = 12;  // with its zero
+    const std::uint64_t address = c.x[1];
+    std::string name;
+    for (std::size_t i = 0; i < kNameMax; ++i) {
+        if (!memory_.HasPermission(address + i, 1, kPermissionRead)) {
+            c.x[0] = kResultInvalidPointer;
+            return;
+        }
+        const auto character = static_cast<char>(sem_read(address + i, 1));
+        if (character == '\0') {
+            break;
+        }
+        name += character;
+    }
+    if (name.size() == kNameMax) {
+        c.x[0] = kResultOutOfRange;
+        return;
+    }
+    std::shared_ptr<ServiceObject> port = OpenNamedPort(name);
+    if (port == nullptr) {
+        throw GuestStop(GuestStop::Kind::kIpc, 0, c.pc, std::format("named port \"{}\" is not implemented", name));
+    }
+    const std::optional<std::uint32_t> handle = handles_.Add(std::make_shared<Session>(std::move(port)));
+    c.x[0] = handle ? kResultSuccess : kResultOutOfHandles;
+    c.x[1] = handle.value_or(0);
+}
+
+void Kernel::SendSyncRequest(BiwaCpu& c) {
+    const std::shared_ptr<Session> session = handles_.Get<Session>(W(c.x[0]));
+    if (session == nullptr) {
+        c.x[0] = kResultInvalidHandle;
+        return;
+    }
+    std::array<std::byte, hipc::kTlsMessageSize> message{};
+    std::memcpy(message.data(), sem_host(c.tpidrro_el0), message.size());
+    c.x[0] = Serve(*this, *session, message, process_.process_id);
+    std::memcpy(sem_host(c.tpidrro_el0), message.data(), message.size());
+}
+
+void Kernel::SendSyncRequestWithUserBuffer(BiwaCpu& c) {
+    const std::uint64_t address = c.x[0];
+    const std::uint64_t size = c.x[1];
+    if (address % platform::kPageSize != 0) {
+        c.x[0] = kResultInvalidAddress;
+        return;
+    }
+    if (size == 0 || size % platform::kPageSize != 0) {
+        c.x[0] = kResultInvalidSize;
+        return;
+    }
+    if (address + size < address || !memory_.HasPermission(address, size, kPermissionRead | kPermissionWrite)) {
+        c.x[0] = kResultInvalidCurrentMemory;
+        return;
+    }
+    const std::shared_ptr<Session> session = handles_.Get<Session>(W(c.x[2]));
+    if (session == nullptr) {
+        c.x[0] = kResultInvalidHandle;
+        return;
+    }
+    std::vector<std::byte> message(size);
+    std::memcpy(message.data(), sem_host(address), message.size());
+    c.x[0] = Serve(*this, *session, message, process_.process_id);
+    std::memcpy(sem_host(address), message.data(), message.size());
 }
 
 void Kernel::Break(BiwaCpu& c) {

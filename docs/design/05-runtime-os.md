@@ -90,11 +90,15 @@ Per-process handle table with generation bits; pseudo-handles `0xFFFF8000` (curr
 
 ## IPC
 
-- The message lives in the thread's TLS (the first 0x100 bytes at `TPIDRRO_EL0`).
-- **HIPC** (`biwa/rt/hipc.h`), the transport: two header words; the special header with the client's process ID (which the kernel fills in) and the handles copied and moved; the pointer (X), send (A), receive (B) and exchange (W) descriptors, each with the high bits of its address and size where it keeps them; the raw data; the receive list (C): none, the message buffer, one entry, or n − 2 entries for a type n above 2, at the header's offset when it gives one and right after the raw data otherwise. What the raw data holds is the protocol's.
-- CMIF (`SFCI` / `SFCO`) with domains (object IDs, close); TIPC for `sm:`, which the SDK uses on newer system versions.
-- A request is served synchronously on the calling guest thread. A service that must block (for example waiting for audio) blocks that thread, as the real call would.
-- Services are C++ classes with a table of commands. Each handler gets typed inputs and outputs, and unknown commands stop with the service name, command ID and the guest caller.
+The transport (HIPC, `biwa/rt/hipc.h`) is kept apart from the two protocols on top of it (CMIF and TIPC, `biwa/rt/ipc.h`).
+
+- **The message** lives in the first 0x100 bytes of the thread-local region (`svcSendSyncRequest`), or in the guest's own buffer (`svcSendSyncRequestWithUserBuffer`, checked as Horizon checks it: the address page-aligned or `InvalidAddress`, the size page-aligned and not 0 or `InvalidSize`, the pages read-write or `InvalidCurrentMemory`, then the handle).
+- **HIPC:** two header words; the special header with the client's process ID (which the kernel fills in, `0x81`) and the handles copied and moved; the pointer (X), send (A), receive (B) and exchange (W) descriptors, each with the high bits of its address and size where it keeps them; the raw data; the receive list (C): none, the message buffer, one entry, or n − 2 entries for a type n above 2, at the header's offset when it gives one and right after the raw data otherwise. Before the server sees a request, the kernel checks every buffer against the client's memory (A and X readable, B and C writable, W both: `InvalidCurrentMemory` otherwise) and translates the handles (a moved one leaves the client's table; one that names nothing makes the call `InvalidHandle`).
+- **Sessions:** a session is the client's and the server's session in one, a kernel object holding the service object it was opened to. A request is served synchronously on the calling guest thread, one at a time per session; a service that must block (for example waiting for audio) blocks that thread, as the real call would. A close message (CMIF 2, TIPC 15) closes the session: that call and any later one on the handle return `SessionClosed`, and `svcCloseHandle` frees it.
+- **CMIF:** requests are message type 4 (6 with a context token), control 5 (7), close 2. The payload starts at the message's first 16-byte boundary: `SFCI`, version, command ID and token, then the parameters; the reply has `SFCO`, version, result and token, then the outputs. The reply's handles are its copied ones, then the objects it gives out (each a new session, moved), then its moved ones. Once a session is a domain, each request starts with the domain's 16-byte header (send or close, the object ID, the data's size), each reply with the count of objects it gives out, whose IDs follow the outputs, and objects given out join the domain instead of becoming sessions. Control commands: ConvertCurrentObjectToDomain (the session's object becomes ID 1), CopyFromCurrentDomain, CloneCurrentObject and CloneCurrentObjectEx (to a session that is not a domain), QueryPointerBufferSize.
+- **TIPC** (`sm:`, which the SDK of newer system versions speaks): the message type is the command ID + 16; the raw data is the parameters as they are; the reply keeps the request's message type and its raw data is the result, then the outputs. No header, no 16-byte alignment, no domains.
+- **Services** are C++ classes (`ServiceObject`): `Invoke` switches on the command ID and gets the parameters, buffers (by kind, or auto-select: the send or receive buffer when the client gave it a size, else the pointer or receive-list one), handles and the client's process ID from an `IpcContext`, which collects the result, outputs, handles and objects of the reply. Pointer data for the client goes into its receive list entry, and the reply's pointer descriptor says where, as the kernel's copy does. The same class serves both protocols.
+- **Fail fast:** an unknown named port, a service `sm:` does not have (Horizon's `sm:` would make the client wait for it to register; nothing registers later in Biwa), an unknown command or control command, and a message that does not hold together each stop with a report naming the port, service, protocol and command, and the guest caller.
 
 ## Services
 
@@ -102,7 +106,7 @@ Services are implemented on demand: command by command, as the games of ports re
 
 | Service | Level | Notes |
 |---|---|---|
-| `sm:` | Real | CMIF and TIPC |
+| `sm:` | Real | CMIF and TIPC: RegisterClient, GetServiceHandle (the name checked as Horizon's `sm:` checks it; `InvalidClient` before RegisterClient), DetachClient |
 | `fsp-srv` | Real | RomFS from `romfs.bin`; DLC by data ID from `aoc/`; save data as a host folder (`save/`), with commit semantics; no SD card |
 | `hid` | Real | Shared memory layout, Pro Controller and handheld; [08](08-audio-input-media.md) |
 | `appletOE` and its interfaces | Real | Operation mode (docked by default), focus, message queue, launch parameters, desired language, `EnsureSaveData`; software keyboard and error applet later |

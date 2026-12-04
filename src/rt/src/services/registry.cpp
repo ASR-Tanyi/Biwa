@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+#include <array>
+#include <utility>
+
+#include "services.h"
+
+namespace biwa::rt {
+namespace {
+
+using Factory = std::shared_ptr<ServiceObject> (*)();
+
+constexpr std::array kServices = {
+    std::pair<std::string_view, Factory>{"biwatest", services::MakeTestService},
+};
+
+}  // namespace
+
+std::shared_ptr<ServiceObject> OpenNamedPort(std::string_view name) {
+    return name == "sm:" ? services::MakeServiceManager() : nullptr;
+}
+
+std::shared_ptr<ServiceObject> OpenService(std::string_view name) {
+    for (const auto& [service, make] : kServices) {
+        if (service == name) {
+            return make();
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace biwa::rt

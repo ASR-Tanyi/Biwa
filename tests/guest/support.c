@@ -21,3 +21,14 @@ void* memset(void* to, int value, size_t size) {
     }
     return to;
 }
+
+int memcmp(const void* a, const void* b, size_t size) {
+    const unsigned char* left = a;
+    const unsigned char* right = b;
+    for (size_t i = 0; i < size; ++i) {
+        if (left[i] != right[i]) {
+            return left[i] < right[i] ? -1 : 1;
+        }
+    }
+    return 0;
+}

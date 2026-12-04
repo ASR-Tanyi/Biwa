@@ -8,6 +8,8 @@
 
 #include <stdint.h>
 
+#include "ipc.h"
+
 enum { kPage = 0x1000, kMiB = 0x100000, kStack = 0x10000, kGuard = 0x4000 };
 enum { kStateFree = 0 };
 enum {
@@ -19,6 +21,9 @@ enum {
     kInfo = 6,      // svcGetInfo for something it does not report (ResourceLimit)
     kThread = 7,    // a read of free memory on a second thread
     kPanic = 8,     // svcOutputDebugString, a notification svcBreak (which returns), then a panic
+    kPort = 9,      // svcConnectToNamedPort to a port the runtime does not have
+    kService = 10,  // sm: GetServiceHandle of a service it does not have
+    kCommand = 11,  // a CMIF command the test service does not know
 };
 enum { kHeapRegion = 4, kStackRegion = 14, kStackRegionSize = 15, kProgramId = 18, kResourceLimit = 9 };
 
@@ -171,6 +176,17 @@ __attribute__((noinline)) static void Stop(int which) {
             }
             Break(0x80000004, (uint64_t)kNotice, sizeof kNotice);  // PostLoadDll, only a notification
             Break(0, (uint64_t)&kResult, sizeof kResult);          // Panic
+            break;
+        }
+        case kPort:
+            sink = ConnectToNamedPort("nope:").result;
+            break;
+        case kService:
+            sink = GetService(ConnectToNamedPort("sm:").value, "nosuch");
+            break;
+        case kCommand: {
+            const Req plain = {.type = kCmifRequest};
+            sink = CallCmif(GetService(ConnectToNamedPort("sm:").value, "biwatest"), &plain, 99, 0, 0, 0).result;
             break;
         }
         case kThread:

@@ -15,7 +15,7 @@
 // svcSendSyncRequestWithUserBuffer). Two header words; the special header with the client's
 // process ID and the handles it copies and moves; the pointer (X), send (A), receive (B) and
 // exchange (W) descriptors; the raw data; the receive list (C). What the raw data holds is the
-// protocol's: CMIF or TIPC.
+// protocol's: CMIF or TIPC (biwa/rt/ipc.h).
 
 namespace biwa::rt::hipc {
 

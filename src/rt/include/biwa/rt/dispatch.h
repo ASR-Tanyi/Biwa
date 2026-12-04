@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <exception>
 #include <span>
+#include <string>
+#include <utility>
 
 #include "biwa/a64/lifted.h"
 
@@ -45,12 +47,13 @@ struct GuestStop : std::exception {
         kResume,          // a branch to a resume site with no guarded call of its SP on this thread
         kInfo,            // svcGetInfo for something Biwa does not report yet: `detail` is the info type
         kBreak,           // svcBreak that is not only a notification: `detail` is the reason
+        kIpc,             // an IPC request Biwa does not serve yet: `subject` says which
         kExit,            // svcExitProcess: the game ended
         kExitThread,      // svcExitThread: the thread ended
     };
     GuestStop() = default;
-    GuestStop(Kind stop_kind, std::uint32_t stop_detail, std::uint64_t stop_pc)
-        : kind(stop_kind), detail(stop_detail), pc(stop_pc) {}
+    GuestStop(Kind stop_kind, std::uint32_t stop_detail, std::uint64_t stop_pc, std::string stop_subject = {})
+        : kind(stop_kind), detail(stop_detail), pc(stop_pc), subject(std::move(stop_subject)) {}
     [[nodiscard]] const char* what() const noexcept override {
         switch (kind) {
             case Kind::kTrap:
@@ -63,6 +66,8 @@ struct GuestStop : std::exception {
                 return "guest code asked svcGetInfo for something Biwa does not report";
             case Kind::kBreak:
                 return "guest code called svcBreak";
+            case Kind::kIpc:
+                return "guest code made an IPC request Biwa does not serve";
             case Kind::kExit:
                 return "the game ended its process";
             case Kind::kExitThread:
@@ -74,6 +79,7 @@ struct GuestStop : std::exception {
     Kind kind = Kind::kTrap;
     std::uint32_t detail = 0;
     std::uint64_t pc = 0;  // the instruction that stopped (for an SVC, the one after it)
+    std::string subject;   // what it is about, in words (kIpc)
 };
 
 // What rt_svc does: the kernel's handler, once there is one. Without one, an SVC stops the code.

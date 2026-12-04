@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+// IPC as Horizon's: sm: over TIPC and CMIF, then Biwa's test service over CMIF with parameters,
+// the client's process ID, every buffer kind (A, B, W, X with a receive list C, auto-select),
+// handles copied and moved both ways, objects as sessions (cloned, closed) and in a domain (made,
+// copied out, closed), a message in the guest's own buffer, and the SVC errors. Returns 0 when
+// all is as Horizon does it, else the number of the check that failed.
+
+#include "ipc.h"
+
+enum {
+    kSuccess = 0,
+    kInvalidSize = 0xCA01,
+    kInvalidAddress = 0xCC01,
+    kInvalidCurrentMemory = 0xD401,
+    kInvalidHandle = 0xE401,
+    kOutOfRange = 0xEE01,
+    kSessionClosed = 0xF601,
+    kSmInvalidClient = 0x415,
+    kSmInvalidServiceName = 0xC15,
+};
+
+#define CHECK(number, condition) \
+    do {                         \
+        if (!(condition)) {      \
+            return number;       \
+        }                        \
+    } while (0)
+
+static Pair CreateEvent(void) {
+    register uint64_t x0 __asm__("x0");
+    register uint64_t x1 __asm__("x1");
+    register uint64_t x2 __asm__("x2");
+    __asm__ volatile("svc #0x45" : "=r"(x0), "=r"(x1), "=r"(x2) : : "memory");
+    return (Pair){(uint32_t)x1, (uint32_t)x2};  // writable, readable
+}
+
+static uint32_t Poll(uint32_t handle) {
+    register uint64_t x0 __asm__("x0");
+    register uint64_t x1 __asm__("x1") = (uint64_t)&handle;
+    register uint64_t x2 __asm__("x2") = 1;
+    register uint64_t x3 __asm__("x3") = 0;
+    __asm__ volatile("svc #0x18" : "=r"(x0), "+r"(x1) : "r"(x2), "r"(x3), "m"(handle) : "memory");
+    return (uint32_t)x0;
+}
+
+static uint32_t U32(const Reply* reply) { return Get32(reply->out); }
+static uint64_t U64(const Reply* reply) {
+    uint64_t value;
+    __builtin_memcpy(&value, reply->out, 8);
+    return value;
+}
+
+static uint8_t user_buffer[0x1000] __attribute__((aligned(0x1000)));
+static uint8_t data[0x100];
+static uint8_t out[0x100];
+
+// A domain request of `command` to `object` of the domain `session`.
+static Reply CallDomain(uint32_t session, uint32_t object, uint32_t command, const void* in, uint32_t size,
+                        uint32_t out_size) {
+    uint32_t* m = MessageBuffer();
+    const Req r = {.type = kCmifRequest};
+    Cmif(m, &r, command, in, size, object, kDomainSend);
+    Reply reply = {0};
+    reply.svc = SendSyncRequest(session);
+    if (reply.svc == 0) reply = ParseReply(m, 1, 1, out_size);
+    return reply;
+}
+
+static Reply Control(uint32_t session, uint32_t command, const void* in, uint32_t size) {
+    const Req r = {.type = kCmifControl};
+    return CallCmif(session, &r, command, in, size, 0);
+}
+
+int main(void) {
+    const Req plain = {.type = kCmifRequest};
+    const uint32_t numbers[2] = {3, 4};
+    Reply reply;
+
+    // Named ports: a name of 12 characters has no room for its zero.
+    const Pair sm = ConnectToNamedPort("sm:");
+    CHECK(1, sm.result == kSuccess && sm.value != 0);
+    CHECK(2, ConnectToNamedPort("abcdefghijkl").result == kOutOfRange);
+
+    // sm: over TIPC: a client registers before it gets services; names are checked.
+    Req get = {0};
+    const uint64_t test_name = ServiceName("biwatest");
+    reply = CallTipc(sm.value, &get, 1, &test_name, 8);
+    CHECK(3, reply.svc == kSuccess && reply.result == kSmInvalidClient && reply.nmoves == 0);
+    Req registration = {.send_pid = 1};
+    const uint64_t zero = 0;
+    reply = CallTipc(sm.value, &registration, 0, &zero, 8);
+    CHECK(4, reply.svc == kSuccess && reply.result == kSuccess);
+    const uint64_t bad_name = 0x61006962ULL;  // "bi", a zero, then an 'a'
+    reply = CallTipc(sm.value, &get, 1, &bad_name, 8);
+    CHECK(5, reply.result == kSmInvalidServiceName);
+    reply = CallTipc(sm.value, &get, 1, &test_name, 8);
+    CHECK(6, reply.result == kSuccess && reply.nmoves == 1 && reply.moves[0] != 0);
+    const uint32_t test = reply.moves[0];
+
+    // sm: over CMIF, on a session of its own.
+    const Pair sm2 = ConnectToNamedPort("sm:");
+    CHECK(7, sm2.result == kSuccess);
+    const Req with_pid = {.type = kCmifRequest, .send_pid = 1};
+    CHECK(8, CallCmif(sm2.value, &with_pid, 0, &zero, 8, 0).result == kSuccess);
+    reply = CallCmif(sm2.value, &plain, 1, &test_name, 8, 0);
+    CHECK(9, reply.svc == kSuccess && reply.result == kSuccess && reply.nmoves == 1);
+    const uint32_t test2 = reply.moves[0];
+
+    // Parameters, the process ID, the pointer buffer's size.
+    reply = CallCmif(test, &plain, 0, numbers, 8, 4);
+    CHECK(10, reply.svc == kSuccess && reply.result == kSuccess && U32(&reply) == 7);
+    reply = CallCmif(test, &with_pid, 9, 0, 0, 12);
+    CHECK(11, U64(&reply) == 0x81 && Get32(reply.out + 8) == 1);
+    reply = CallCmif(test, &plain, 9, 0, 0, 12);
+    CHECK(12, Get32(reply.out + 8) == 0);
+    reply = Control(test, 3, 0, 0);
+    CHECK(13, reply.result == kSuccess && (Get32(reply.out) & 0xFFFF) == 0x400);
+
+    // Buffers: send into receive, pointer into the receive list (the reply's pointer descriptor
+    // names where the data went), auto-select either way, exchange.
+    __builtin_memcpy(data, "hello", 5);
+    Req ab = {.type = kCmifRequest, .na = 1, .nb = 1};
+    ab.a[0] = (Buf){(uint64_t)data, 5};
+    ab.b[0] = (Buf){(uint64_t)out, sizeof out};
+    reply = CallCmif(test, &ab, 1, 0, 0, 8);
+    CHECK(20, reply.result == kSuccess && U64(&reply) == 5 && __builtin_memcmp(out, "olleh", 5) == 0);
+    __builtin_memcpy(data, "abc", 3);
+    __builtin_memset(out, 0, sizeof out);
+    Req xc = {.type = kCmifRequest, .nx = 1, .nc = 1};
+    xc.x[0] = (Buf){(uint64_t)data, 3};
+    xc.c[0] = (Buf){(uint64_t)out, sizeof out};
+    reply = CallCmif(test, &xc, 2, 0, 0, 8);
+    CHECK(21, reply.result == kSuccess && U64(&reply) == 3 && __builtin_memcmp(out, "abc", 3) == 0);
+    CHECK(22, reply.nx == 1 && reply.x_address == (uint64_t)out && reply.x_size == 3);
+    __builtin_memcpy(data, "auto", 4);
+    __builtin_memset(out, 0, sizeof out);
+    Req by_send = {.type = kCmifRequest, .na = 1, .nb = 1, .nx = 1, .nc = 1};
+    by_send.a[0] = (Buf){(uint64_t)data, 4};
+    by_send.b[0] = (Buf){(uint64_t)out, 4};
+    by_send.x[0] = (Buf){0, 0};
+    by_send.c[0] = (Buf){0, 0};
+    reply = CallCmif(test, &by_send, 3, 0, 0, 8);
+    CHECK(23, U64(&reply) == 4 && __builtin_memcmp(out, "auto", 4) == 0 && reply.nx == 0);
+    __builtin_memset(out, 0, sizeof out);
+    Req by_pointer = {.type = kCmifRequest, .na = 1, .nb = 1, .nx = 1, .nc = 1};
+    by_pointer.a[0] = (Buf){0, 0};
+    by_pointer.b[0] = (Buf){0, 0};
+    by_pointer.x[0] = (Buf){(uint64_t)data, 4};
+    by_pointer.c[0] = (Buf){(uint64_t)out, 16};
+    reply = CallCmif(test, &by_pointer, 3, 0, 0, 8);
+    CHECK(24, U64(&reply) == 4 && __builtin_memcmp(out, "auto", 4) == 0 && reply.nx == 1);
+    data[0] = 1;
+    data[1] = 2;
+    data[2] = 0xFF;
+    Req w = {.type = kCmifRequest, .nw = 1};
+    w.w[0] = (Buf){(uint64_t)data, 3};
+    reply = CallCmif(test, &w, 4, 0, 0, 0);
+    CHECK(25, reply.result == kSuccess && data[0] == 2 && data[1] == 3 && data[2] == 0);
+
+    // Handles: a copied one stays the client's, a moved one does not; the reply's are new.
+    const Pair event = CreateEvent();
+    Req copy = {.type = kCmifRequest, .ncopies = 1};
+    copy.copies[0] = event.result;
+    reply = CallCmif(test, &copy, 6, 0, 0, 4);
+    CHECK(30, U32(&reply) == 1 && Poll(event.value) == kSuccess);
+    CHECK(31, CloseHandle(event.result) == kSuccess && CloseHandle(event.value) == kSuccess);
+    const Pair moved = CreateEvent();
+    Req move = {.type = kCmifRequest, .nmoves = 1};
+    move.moves[0] = moved.result;
+    reply = CallCmif(test, &move, 7, 0, 0, 4);
+    CHECK(32, U32(&reply) == 1 && CloseHandle(moved.result) == kInvalidHandle);
+    CHECK(33, CloseHandle(moved.value) == kSuccess);
+    reply = CallCmif(test, &plain, 8, 0, 0, 0);
+    CHECK(34, reply.ncopies == 1 && Poll(reply.copies[0]) == kSuccess && CloseHandle(reply.copies[0]) == kSuccess);
+
+    // Objects as sessions: a sub-object, a clone of it (the same object), a close.
+    reply = CallCmif(test, &plain, 5, 0, 0, 0);
+    CHECK(40, reply.result == kSuccess && reply.nmoves == 1);
+    const uint32_t counter = reply.moves[0];
+    reply = CallCmif(counter, &plain, 0, 0, 0, 4);
+    CHECK(41, U32(&reply) == 1);
+    reply = CallCmif(counter, &plain, 0, 0, 0, 4);
+    CHECK(42, U32(&reply) == 2);
+    reply = Control(counter, 2, 0, 0);
+    CHECK(43, reply.result == kSuccess && reply.nmoves == 1);
+    const uint32_t clone = reply.moves[0];
+    reply = CallCmif(clone, &plain, 0, 0, 0, 4);
+    CHECK(44, U32(&reply) == 3);
+    uint32_t* m = MessageBuffer();
+    const Req close = {.type = kCmifClose};
+    Hipc(m, &close, 0);
+    CHECK(45, SendSyncRequest(clone) == kSessionClosed);
+    CHECK(46, CallCmif(clone, &plain, 0, 0, 0, 4).svc == kSessionClosed && CloseHandle(clone) == kSuccess);
+    reply = CallCmif(counter, &plain, 1, 0, 0, 4);
+    CHECK(47, U32(&reply) == 3);
+
+    // A domain: the session's object is 1; objects it gives out get IDs; one copied out to a
+    // session of its own outlives its closing in the domain.
+    reply = Control(test2, 0, 0, 0);
+    CHECK(50, reply.result == kSuccess && U32(&reply) == 1);
+    const uint32_t five_six[2] = {5, 6};
+    reply = CallDomain(test2, 1, 0, five_six, 8, 4);
+    CHECK(51, reply.svc == kSuccess && reply.result == kSuccess && U32(&reply) == 11 && reply.objects == 0);
+    reply = CallDomain(test2, 1, 5, 0, 0, 0);
+    CHECK(52, reply.result == kSuccess && reply.objects == 1 && reply.object > 1 && reply.nmoves == 0);
+    const uint32_t object = reply.object;
+    reply = CallDomain(test2, object, 0, 0, 0, 4);
+    CHECK(53, U32(&reply) == 1);
+    reply = Control(test2, 1, &object, 4);
+    CHECK(54, reply.result == kSuccess && reply.nmoves == 1);
+    const uint32_t copied = reply.moves[0];
+    reply = CallCmif(copied, &plain, 0, 0, 0, 4);
+    CHECK(55, U32(&reply) == 2);
+    Cmif(m, &plain, 0, 0, 0, object, kDomainClose);
+    CHECK(56, SendSyncRequest(test2) == kSuccess);
+    reply = CallCmif(copied, &plain, 0, 0, 0, 4);
+    CHECK(57, U32(&reply) == 3);
+
+    // The guest's own buffer: whole pages.
+    Cmif((uint32_t*)user_buffer, &plain, 0, numbers, 8, 0, 0);
+    CHECK(60, SendSyncRequestWithUserBuffer((uint64_t)user_buffer, sizeof user_buffer, test) == kSuccess);
+    reply = ParseReply((const uint32_t*)user_buffer, 1, 0, 4);
+    CHECK(61, reply.result == kSuccess && U32(&reply) == 7);
+    CHECK(62, SendSyncRequestWithUserBuffer((uint64_t)user_buffer + 8, sizeof user_buffer, test) == kInvalidAddress);
+    CHECK(63, SendSyncRequestWithUserBuffer((uint64_t)user_buffer, 0, test) == kInvalidSize);
+    CHECK(64, SendSyncRequestWithUserBuffer((uint64_t)user_buffer, sizeof user_buffer, 0x1234) == kInvalidHandle);
+
+    // The SVC's own errors: no session, a buffer the client may not use.
+    Cmif(m, &plain, 0, numbers, 8, 0, 0);
+    CHECK(70, SendSyncRequest(0x1234) == kInvalidHandle);
+    const Pair other = CreateEvent();
+    Cmif(m, &plain, 0, numbers, 8, 0, 0);
+    CHECK(71, SendSyncRequest(other.value) == kInvalidHandle);
+    Req unmapped = {.type = kCmifRequest, .na = 1, .nb = 1};
+    unmapped.a[0] = (Buf){0x1300000000ULL, 16};
+    unmapped.b[0] = (Buf){(uint64_t)out, 16};
+    CHECK(72, CallCmif(test, &unmapped, 1, 0, 0, 8).svc == kInvalidCurrentMemory);
+
+    // Closing: TIPC's close, CMIF's detach.
+    Hipc(m, &(Req){.type = kTipcClose}, 0);
+    CHECK(90, SendSyncRequest(sm.value) == kSessionClosed && CloseHandle(sm.value) == kSuccess);
+    CHECK(91, CallCmif(sm2.value, &with_pid, 4, &zero, 8, 0).result == kSuccess);
+    return 0;
+}

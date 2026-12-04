@@ -717,6 +717,10 @@ void WriteStopReport(ReportText& text, const GuestStop& stop, const BiwaCpu& c, 
             text.Add(" is not reported yet");
             at = stop.pc - 4;
             break;
+        case GuestStop::Kind::kIpc:
+            text.Add(stop.subject);
+            at = stop.pc - 4;
+            break;
         case GuestStop::Kind::kBreak:
             text.Add("svcBreak ");
             AddBreak(text, stop.detail, c.x[1], c.x[2]);

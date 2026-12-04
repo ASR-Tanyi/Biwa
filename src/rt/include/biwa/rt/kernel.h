@@ -100,6 +100,9 @@ struct ProcessInfo {
     std::uint64_t system_resource_size = 0;         // the NPDM's; svcMapPhysicalMemory needs some
     std::array<std::uint64_t, 4> random_entropy{};  // drawn once, when the process is made
     bool is_application = true;
+    // Its process ID: Horizon numbers its own processes up to 0x50, and an application started at
+    // boot after its system applets comes around here.
+    std::uint64_t process_id = 0x81;
 };
 
 class Thread;
@@ -244,6 +247,8 @@ class Kernel {
     void CreateEvent(BiwaCpu& c);
     // svcSignalEvent (0x11): w0 = a writable handle.
     void SignalEvent(BiwaCpu& c);
+    // Signals `event` as svcSignalEvent does, for services.
+    void Signal(Event& event);
     // svcClearEvent (0x12): w0 = either handle of an event; clearing a clear event succeeds.
     void ClearEvent(BiwaCpu& c);
     // svcResetSignal (0x17): w0 = a readable handle (or the process's, never signaled here);
@@ -331,6 +336,18 @@ class Kernel {
     // svcQueryMemory (0x06): x0 = where to write the 0x28-byte svc::MemoryInfo, x2 = the address.
     // Returns w0 = the result, w1 = the page info (always 0).
     void QueryMemory(BiwaCpu& c) const;
+
+    // IPC (biwa/rt/ipc.h), served on the calling thread.
+    // svcConnectToNamedPort (0x1F): x1 = the port's name (up to 11 characters and a zero). Returns
+    // w0, w1 = a session to it. OutOfRange for a longer name, InvalidPointer when the guest may not
+    // read it; a port Biwa does not have stops the code.
+    void ConnectToNamedPort(BiwaCpu& c);
+    // svcSendSyncRequest (0x21): w0 = a session; the message is in the thread-local region's first
+    // 0x100 bytes, and the reply replaces it.
+    void SendSyncRequest(BiwaCpu& c);
+    // svcSendSyncRequestWithUserBuffer (0x22): x0, x1 = the message's buffer (whole pages the guest
+    // may read and write), w2 = a session.
+    void SendSyncRequestWithUserBuffer(BiwaCpu& c);
 
     // svcBreak (0x26): w0 = the reason (svc::BreakReason), x1 = an address, x2 = a size. A break
     // that is only a notification for a debugger (bit 31: an NRO loaded or unloaded) is logged and

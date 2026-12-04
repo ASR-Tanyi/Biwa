@@ -145,7 +145,7 @@ function(biwa_guest_game name)
             set(object ${dir}/obj/${module}/${file}.o)
             add_custom_command(OUTPUT ${object}
                 COMMAND ${CMAKE_C_COMPILER} ${guest_c_flags} -fPIC -c ${CMAKE_CURRENT_SOURCE_DIR}/${file} -o ${object}
-                DEPENDS ${file}
+                DEPENDS ${file} ipc.h
                 COMMENT "Building guest object ${name}/${module}/${file}"
                 VERBATIM)
             list(APPEND objects ${object})
@@ -197,4 +197,6 @@ biwa_guest_game(sync MAIN sync_main.c)
 biwa_guest_game(locks MAIN locks_main.c)
 biwa_guest_game(arbiter MAIN arbiter_main.c)
 biwa_guest_game(memory MAIN memory_main.c)
-biwa_guest_game(stops MAIN stops_main.c STOPS lent no_access read_only break svc info thread panic)
+biwa_guest_game(ipc MAIN ipc_main.c)
+biwa_guest_game(stops MAIN stops_main.c
+    STOPS lent no_access read_only break svc info thread panic port service command)

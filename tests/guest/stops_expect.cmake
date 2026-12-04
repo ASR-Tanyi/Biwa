@@ -37,3 +37,13 @@ set(stop_panic
     "SVC 0x26 Break\\(0x0, 0x[0-9a-f]+, 0x4, [^)]*\\) did not return at main\\+0x")
 set(stop_thread
     "biwa: thread 2: guest data abort: read of 0x[0-9a-f]+ \\(Free ---, block ")
+set(stop_port
+    "biwa: thread 1: named port \"nope:\" is not implemented at main\\+0x"
+    "SVC 0x1f ConnectToNamedPort\\(0x[0-9a-f]+, [^)]*\\) did not return at main\\+0x")
+set(stop_service
+    "biwa: thread 1: service \"nosuch\" \\(TIPC sm: GetServiceHandle\\) is not implemented at main\\+0x"
+    "SVC 0x21 SendSyncRequest\\(0x[0-9a-f]+, [^)]*\\) -> 0x0 at main\\+0x"
+    "SVC 0x21 SendSyncRequest\\(0x[0-9a-f]+, [^)]*\\) did not return at main\\+0x")
+set(stop_command
+    "biwa: thread 1: CMIF command 99 of biwatest is not implemented at main\\+0x"
+    "SVC 0x21 SendSyncRequest\\(0x[0-9a-f]+, [^)]*\\) did not return at main\\+0x")

@@ -5,8 +5,9 @@
 # between lifted code and the interpreter, coverage (docs/design/04-cpu-recompiler.md), the guest's
 # address space, and the kernel's first SVCs.
 biwa_add_module(rt LAYER 4
-    SOURCES src/address_space.cpp src/coverage.cpp src/dispatch.cpp src/game.cpp src/handles.cpp src/hipc.cpp
+    SOURCES src/address_space.cpp src/coverage.cpp src/dispatch.cpp src/game.cpp src/handles.cpp src/hipc.cpp src/ipc.cpp
             src/kernel.cpp src/kernel_memory.cpp src/loader.cpp src/memory_map.cpp src/report.cpp
+            src/services/registry.cpp src/services/sm.cpp src/services/test.cpp
     DEPS core a64 platform)
 
 # The runtime as a game executable links it (biwa build --runtime): this build's link flags and the
