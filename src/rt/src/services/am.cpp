@@ -89,8 +89,12 @@ class SelfController final : public ServiceObject {
 
     void Invoke(IpcContext& ctx) override {
         switch (ctx.command()) {
-            case 13:  // SetFocusHandlingMode(u8, u8, u8): what to do when the focus changes, and
-            case 16:  // SetOutOfFocusSuspendingEnabled(u8): the application stays in focus
+            case 1:   // LockExit: nothing closes the application from outside yet
+            case 11:  // SetOperationModeChangedNotification(b8) and
+            case 12:  // SetPerformanceModeChangedNotification(b8): neither mode changes while it runs
+            case 13:  // SetFocusHandlingMode(u8, u8, u8): the application stays in focus
+            case 14:  // SetRestartMessageEnabled(b8): nothing restarts it
+            case 16:  // SetOutOfFocusSuspendingEnabled(u8): nor suspends it
                 return;
             case 91:  // GetAccumulatedSuspendedTickChangedEvent: never signaled, as nothing suspends it
                 ctx.OutCopyHandle(suspended_tick_changed_->readable);

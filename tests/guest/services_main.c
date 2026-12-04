@@ -193,7 +193,14 @@ int main(void) {
     CHECK(55, reply.result == kSuccess && reply.ncopies == 1 && Poll(reply.copies[0]) == kTimedOut);
     reply = CallCmif(functions, &plain, 130, 0, 0, 0);
     CHECK(56, reply.result == kSuccess && reply.ncopies == 1 && Poll(reply.copies[0]) == kTimedOut);
-    CHECK(57, CloseHandle(proxy) == kSuccess && CloseHandle(applet) == kSuccess && CloseHandle(apm) == kSuccess);
+    // What an application's main sets next: the mode change notifications, the restart message,
+    // and LockExit; none has anything to show yet.
+    const uint8_t on = 1;
+    CHECK(57, CallCmif(self, &plain, 11, &on, 1, 0).result == kSuccess &&
+                  CallCmif(self, &plain, 12, &on, 1, 0).result == kSuccess);
+    CHECK(58, CallCmif(self, &plain, 14, &on, 1, 0).result == kSuccess &&
+                  CallCmif(self, &plain, 1, 0, 0, 0).result == kSuccess);
+    CHECK(59, CloseHandle(proxy) == kSuccess && CloseHandle(applet) == kSuccess && CloseHandle(apm) == kSuccess);
 
     // What the SDK's initialization does with aoc:u (gets it), ectx:aw (makes it a domain) and
     // pctl (a service for its process ID, initialized).
