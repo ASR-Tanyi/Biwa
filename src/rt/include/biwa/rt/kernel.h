@@ -332,6 +332,16 @@ class Kernel {
     // Returns w0 = the result, w1 = the page info (always 0).
     void QueryMemory(BiwaCpu& c) const;
 
+    // svcBreak (0x26): w0 = the reason (svc::BreakReason), x1 = an address, x2 = a size. A break
+    // that is only a notification for a debugger (bit 31: an NRO loaded or unloaded) is logged and
+    // returns, with the registers as they were, as Horizon's does when no debugger is attached;
+    // any other ends the process, so it stops the code (GuestStop::Kind::kBreak) with a report.
+    static void Break(BiwaCpu& c);
+
+    // svcOutputDebugString (0x27): x0 = the text, x1 = its size. Logs the text (as much of it as
+    // the guest may read) and returns w0 = success, as a retail console does.
+    static void OutputDebugString(BiwaCpu& c);
+
     // svcGetInfo (0x29): w1 = the info type, w2 = a handle, x3 = the subtype. Returns w0 = the
     // result, x1 = the value. Info types Horizon has that Biwa does not report yet stop the code
     // (GuestStop::Kind::kInfo); others are an invalid enum value, as Atmosphère's kernel answers.

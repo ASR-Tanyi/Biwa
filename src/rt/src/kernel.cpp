@@ -1006,6 +1006,12 @@ void Kernel::SupervisorCall(BiwaCpu& c, std::uint32_t imm) {
         case 0x25:
             GetThreadId(c);
             return;
+        case 0x26:
+            Break(c);
+            return;
+        case 0x27:
+            OutputDebugString(c);
+            return;
         case 0x34:
             WaitForAddress(c);
             return;
@@ -1018,6 +1024,25 @@ void Kernel::SupervisorCall(BiwaCpu& c, std::uint32_t imm) {
         default:
             throw GuestStop(GuestStop::Kind::kSupervisorCall, imm, c.pc);
     }
+}
+
+void Kernel::Break(BiwaCpu& c) {
+    const auto reason = static_cast<std::uint32_t>(c.x[0]);
+    if ((reason & kBreakNotificationOnly) == 0) {
+        throw GuestStop(GuestStop::Kind::kBreak, reason, c.pc);
+    }
+    ReportText text;
+    WriteBreakNotification(text, c, CurrentThreadId());
+    platform::WriteError(text.view());
+}
+
+void Kernel::OutputDebugString(BiwaCpu& c) {
+    if (c.x[1] != 0) {
+        ReportText text;
+        WriteDebugString(text, c, CurrentThreadId());
+        platform::WriteError(text.view());
+    }
+    c.x[0] = kResultSuccess;
 }
 
 void Kernel::QueryMemory(BiwaCpu& c) const {

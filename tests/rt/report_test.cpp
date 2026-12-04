@@ -211,6 +211,65 @@ TEST_F(ReportTest, ReportsAStopWithItsContext) {
         << report;
 }
 
+// svcBreak's reason, address and size, and what the buffer holds: an nn::Result (module,
+// description and the console's error code) for 4 bytes, else its first bytes.
+TEST_F(ReportTest, ReportsABreakWithWhatItsBufferHolds) {
+    BiwaCpu c{};
+    c.pc = kMain + 0x124;
+    const auto report = [&](std::uint32_t reason, std::uint64_t address, std::uint64_t size) {
+        c.x[0] = reason;
+        c.x[1] = address;
+        c.x[2] = size;
+        biwa::rt::ReportText text;
+        biwa::rt::WriteStopReport(text, biwa::rt::GuestStop(biwa::rt::GuestStop::Kind::kBreak, reason, c.pc), c, 1);
+        const std::string_view view = text.view();
+        return std::string(view.substr(0, view.find('\n')));
+    };
+    sem_write(kStack, 4, 0x0000'2A02);  // module 2, description 21
+    EXPECT_EQ(report(0, kStack, 4),
+              "biwa: thread 1: svcBreak Panic (0x0), address 0x1800100000, size 0x4: result "
+              "0x2a02 (module 2, description 21, error code 2002-0021) at main+0x120 (in "
+              "main+0x100)");
+    sem_write(kStack, 8, 0x0807'0605'0403'0201);
+    EXPECT_EQ(report(2, kStack, 8),
+              "biwa: thread 1: svcBreak User (0x2), address 0x1800100000, size 0x8: 01 02 03 04 05 06 07 08 at "
+              "main+0x120 (in main+0x100)");
+    EXPECT_EQ(report(1, kStack + (4 * kPage), 4),  // the guest may not read it
+              "biwa: thread 1: svcBreak Assert (0x1), address 0x1800104000, size 0x4 at main+0x120 (in main+0x100)");
+    EXPECT_EQ(report(0x55, 0, 0),
+              "biwa: thread 1: svcBreak reason 0x55, address 0x0, size 0x0 at main+0x120 (in main+0x100)");
+}
+
+TEST_F(ReportTest, LogsBreakNotificationsAndDebugStrings) {
+    BiwaCpu c{};
+    c.pc = kMain + 0x124;
+    c.x[0] = 0x8000'0004;
+    c.x[1] = kStack;
+    c.x[2] = 0x10;
+    biwa::rt::ReportText text;
+    biwa::rt::WriteBreakNotification(text, c, 3);
+    EXPECT_EQ(text.view(),
+              "biwa: thread 3: svcBreak notification: PostLoadDll (0x80000004), address 0x1800100000, size 0x10 at "
+              "main+0x120\n");
+
+    const std::string_view message = "line\tone\x01\nline two\n\n";
+    for (std::size_t i = 0; i < message.size(); ++i) {
+        sem_write(kStack + i, 1, static_cast<std::uint8_t>(message[i]));
+    }
+    const auto said = [&](std::uint64_t address, std::uint64_t size) {
+        c.x[0] = address;
+        c.x[1] = size;
+        biwa::rt::ReportText out;
+        biwa::rt::WriteDebugString(out, c, 3);
+        return std::string(out.view());
+    };
+    EXPECT_EQ(said(kStack, message.size()), "biwa: thread 3: guest says: line\tone\\x01\nline two\n");
+    EXPECT_EQ(said(kStack + (4 * kPage) - 2, 4),
+              "biwa: thread 3: svcOutputDebugString of 0x4 bytes at 0x1800103ffe, which the guest may not read\n");
+    const std::string long_text = said(kStack, 0x5000);  // more than it shows, all of it readable
+    EXPECT_TRUE(long_text.ends_with(" ... (0x5000 bytes)\n")) << long_text;
+}
+
 // Not a fault of guest code: the handler leaves it to the host, saying nothing before the last
 // chance.
 TEST(ReportFaultTest, PassesOnFaultsOutsideGuestCode) {

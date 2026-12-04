@@ -212,6 +212,12 @@ constexpr std::array<const char*, 39> kInfoNames = {
     "ShadowStackRegionSize",
 };
 
+// svc::BreakReason without the notification flag.
+constexpr std::array<const char*, 8> kBreakReasons = {
+    "Panic", "Assert", "User", "PreLoadDll", "PostLoadDll", "PreUnloadDll", "PostUnloadDll", "CppException",
+};
+constexpr std::uint64_t kDebugStringMax = 4096;  // what svcOutputDebugString's log line shows of the text
+
 constexpr std::array<const char*, 0x18> kStateNames = {
     "Free",         "Io",         "Static",           "Code",          "CodeData",     "Normal",
     "Shared",       "Alias",      "AliasCode",        "AliasCodeData", "Ipc",          "Stack",
@@ -400,6 +406,39 @@ void AddGuestContext(ReportText& text, const BiwaCpu& c, std::uint64_t pc, bool 
     }
 }
 
+// "Panic (0x0), address 0x..., size 0x4": svcBreak's arguments.
+void AddBreak(ReportText& text, std::uint32_t reason, std::uint64_t address, std::uint64_t size) {
+    if (const char* name = BreakReasonName(reason & ~kBreakNotificationOnly)) {
+        text.Add(name).Add(" (").Hex(reason).Add(")");
+    } else {
+        text.Add("reason ").Hex(reason);
+    }
+    text.Add(", address ").Hex(address).Add(", size ").Hex(size);
+}
+
+// What a break's buffer holds: an nn::Result (module, description and the error code the console
+// shows) when it is 4 bytes, else its first bytes.
+void AddBreakData(ReportText& text, std::uint64_t address, std::uint64_t size) {
+    if (size == 0 || !GuestMayRead(address, std::min<std::uint64_t>(size, 32))) {
+        return;
+    }
+    if (size == 4) {
+        const auto result = static_cast<std::uint32_t>(sem_read(address, 4));
+        const std::uint32_t module = result & 0x1FF;
+        const std::uint32_t description = (result >> 9) & 0x1FFF;
+        text.Add(": result ").Hex(result).Add(" (module ").Decimal(module).Add(", description ").Decimal(description);
+        text.Add(", error code ").Decimal(2000 + module, 4).Add("-").Decimal(description, 4).Add(")");
+        return;
+    }
+    text.Add(": ");
+    for (std::uint64_t i = 0; i < std::min<std::uint64_t>(size, 32); ++i) {
+        text.Add(i == 0 ? "" : " ").Hex(sem_read(address + i, 1), 2);
+    }
+    if (size > 32) {
+        text.Add(" ...");
+    }
+}
+
 void AddThread(ReportText& text, std::uint64_t thread) {
     text.Add("biwa: ");
     if (thread != 0) {
@@ -440,6 +479,52 @@ const char* AccessName(platform::Fault::Access access) {
 }  // namespace
 
 const char* SvcName(std::uint32_t imm) { return imm < kSvcNames.size() ? kSvcNames[imm] : nullptr; }
+
+const char* BreakReasonName(std::uint32_t reason) {
+    return reason < kBreakReasons.size() ? kBreakReasons[reason] : nullptr;
+}
+
+void WriteBreakNotification(ReportText& text, const BiwaCpu& c, std::uint64_t thread) {
+    AddThread(text, thread);
+    text.Add("svcBreak notification: ");
+    AddBreak(text, static_cast<std::uint32_t>(c.x[0]), c.x[1], c.x[2]);
+    text.Add(" at ");
+    AddWhere(text, c.pc - 4);
+    text.Add("\n");
+}
+
+void WriteDebugString(ReportText& text, const BiwaCpu& c, std::uint64_t thread) {
+    AddThread(text, thread);
+    const std::uint64_t address = c.x[0];
+    const std::uint64_t size = c.x[1];
+    const std::uint64_t shown = std::min(size, kDebugStringMax);
+    if (!GuestMayRead(address, shown)) {
+        text.Add("svcOutputDebugString of ")
+            .Hex(size)
+            .Add(" bytes at ")
+            .Hex(address)
+            .Add(", which the guest may not read\n");
+        return;
+    }
+    text.Add("guest says: ");
+    std::uint64_t end = shown;
+    while (end > 0 && sem_read(address + end - 1, 1) == '\n') {
+        --end;
+    }
+    for (std::uint64_t i = 0; i < end; ++i) {
+        const auto byte = static_cast<std::uint8_t>(sem_read(address + i, 1));
+        if (byte < 0x20 && byte != '\n' && byte != '\t') {
+            text.Add("\\x").Hex(byte, 2);
+        } else {
+            const char character = static_cast<char>(byte);
+            text.Add({&character, 1});
+        }
+    }
+    if (size > shown) {
+        text.Add(" ... (").Hex(size).Add(" bytes)");
+    }
+    text.Add("\n");
+}
 
 void RecordSvcStart(const BiwaCpu& c, std::uint32_t imm) {
     SvcRing& ring = t_svcs;
@@ -499,10 +584,14 @@ ReportText& ReportText::Hex(std::uint64_t value, int digits) {
     return Add({text.data(), static_cast<std::size_t>(length)});
 }
 
-ReportText& ReportText::Decimal(std::uint64_t value) {
+ReportText& ReportText::Decimal(std::uint64_t value, int digits) {
     std::array<char, 20> text{};
     const auto end = std::to_chars(text.data(), text.data() + text.size(), value).ptr;
-    return Add({text.data(), static_cast<std::size_t>(end - text.data())});
+    const auto length = static_cast<int>(end - text.data());
+    for (int i = length; i < digits; ++i) {
+        Add("0");
+    }
+    return Add({text.data(), static_cast<std::size_t>(length)});
 }
 
 void SetReportGame(std::span<const BiwaModule> modules, std::span<const BiwaLiftedFunction> functions,
@@ -626,6 +715,12 @@ void WriteStopReport(ReportText& text, const GuestStop& stop, const BiwaCpu& c, 
                 text.Add(" (").Add(kInfoNames[stop.detail]).Add(")");
             }
             text.Add(" is not reported yet");
+            at = stop.pc - 4;
+            break;
+        case GuestStop::Kind::kBreak:
+            text.Add("svcBreak ");
+            AddBreak(text, stop.detail, c.x[1], c.x[2]);
+            AddBreakData(text, c.x[1], c.x[2]);
             at = stop.pc - 4;
             break;
         case GuestStop::Kind::kExit:

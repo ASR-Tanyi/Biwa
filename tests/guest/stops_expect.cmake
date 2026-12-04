@@ -28,5 +28,12 @@ set(stop_svc
 set(stop_info
     "biwa: thread 1: svcGetInfo type 9 \\(ResourceLimit\\) is not reported yet at main\\+0x"
     "SVC 0x29 GetInfo\\(0x[0-9a-f]+, 0x9, 0xffff8001, [^)]*\\) did not return")
+set(stop_panic
+    "biwa: thread 1: guest says: about to panic\n"
+    "biwa: thread 1: svcBreak notification: PostLoadDll \\(0x80000004\\), address 0x[0-9a-f]+, size 0x8 at main\\+0x"
+    "biwa: thread 1: svcBreak Panic \\(0x0\\), address 0x[0-9a-f]+, size 0x4: result 0x2a02 \\(module 2, description 21, error code 2002-0021\\) at main\\+0x"
+    "SVC 0x27 OutputDebugString\\(0x[0-9a-f]+, 0xf, [^)]*\\) -> 0x0 at main\\+0x"
+    "SVC 0x26 Break\\(0x80000004, 0x[0-9a-f]+, 0x8, [^)]*\\) -> 0x80000004 at main\\+0x"
+    "SVC 0x26 Break\\(0x0, 0x[0-9a-f]+, 0x4, [^)]*\\) did not return at main\\+0x")
 set(stop_thread
     "biwa: thread 2: guest data abort: read of 0x[0-9a-f]+ \\(Free ---, block ")

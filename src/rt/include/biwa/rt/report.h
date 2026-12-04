@@ -59,9 +59,9 @@ class RunningGuest {
 class ReportText {
    public:
     ReportText& Add(std::string_view text);
-    ReportText& Hex(std::uint64_t value);              // 0x1a4
-    ReportText& Hex(std::uint64_t value, int digits);  // fixed width, no 0x: 00000000000001a4
-    ReportText& Decimal(std::uint64_t value);
+    ReportText& Hex(std::uint64_t value);                      // 0x1a4
+    ReportText& Hex(std::uint64_t value, int digits);          // fixed width, no 0x: 00000000000001a4
+    ReportText& Decimal(std::uint64_t value, int digits = 0);  // at least `digits`, zero-padded
     void Clear() { size_ = 0; }
     [[nodiscard]] std::string_view view() const { return {buffer_.data(), size_}; }
 
@@ -92,8 +92,21 @@ bool AddWhere(ReportText& text, std::uint64_t address);
 // size: a corrupt chain ends the backtrace rather than faulting again. Returns the frames.
 std::size_t Backtrace(const BiwaCpu& c, std::uint64_t pc, std::span<std::uint64_t> out);
 
+// svc::BreakReason's names, and its flag for breaks that only notify a debugger.
+inline constexpr std::uint32_t kBreakNotificationOnly = 0x8000'0000;
+[[nodiscard]] const char* BreakReasonName(std::uint32_t reason);  // without the flag; null for none
+
+// The line svcBreak logs for a notification (c's x0-x2 are the reason, address and size).
+void WriteBreakNotification(ReportText& text, const BiwaCpu& c, std::uint64_t thread);
+
+// The line svcOutputDebugString logs: the guest's text (x0, x1 bytes; at most 4 KiB of it), with
+// bytes below 0x20 but tabs and newlines escaped, or what kept it from being read.
+void WriteDebugString(ReportText& text, const BiwaCpu& c, std::uint64_t thread);
+
 // A guest stop's report, for thread `thread` (its svcGetThreadId; 0 for none): what stopped and
-// where, then the registers, the backtrace and the recent SVCs.
+// where, then the registers, the backtrace and the recent SVCs. A break shows its reason, address
+// and size, and the nn::Result there when the size is 4 (where the SDK's aborts put it), else up
+// to 32 bytes of what is there.
 void WriteStopReport(ReportText& text, const GuestStop& stop, const BiwaCpu& c, std::uint64_t thread);
 
 // Reports host faults of guest code (platform::InstallFaultHandler): an access from guest code to a

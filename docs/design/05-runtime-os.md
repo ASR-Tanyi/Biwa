@@ -86,7 +86,7 @@ Per-process handle table with generation bits; pseudo-handles `0xFFFF8000` (curr
 | IPC | ConnectToNamedPort (0x1F), SendSyncRequest (0x21), SendSyncRequestWithUserBuffer (0x22), CloseHandle (0x16) |
 | Info, debug | ExitProcess (0x07), GetSystemTick (0x1E), GetProcessId (0x24), Break (0x26), OutputDebugString (0x27), GetInfo (0x29) |
 
-Any other SVC, or a `GetInfo` type Horizon answers that Biwa does not report yet, stops with a report; types Atmosphère's kernel does not answer either return `InvalidEnumValue`, as there. The NPDM's SVC mask is checked too: a game calling an SVC it was not granted is a Biwa bug.
+`svcBreak` that only notifies a debugger (reason bit 31: an NRO loaded or unloaded) is logged and returns, with the registers as they were, as Horizon's does when no debugger is attached; any other break ends the process, so it stops with a report of its reason, address and size, and the `nn::Result` there when the size is 4 (where the SDK's aborts put it: module, description and the console's error code `2xxx-yyyy`). `svcOutputDebugString` logs the guest's text (the first 4 KiB) and returns success, as a retail console does without logging anything. Any other SVC, or a `GetInfo` type Horizon answers that Biwa does not report yet, stops with a report; types Atmosphère's kernel does not answer either return `InvalidEnumValue`, as there. The NPDM's SVC mask is checked too: a game calling an SVC it was not granted is a Biwa bug.
 
 ## IPC
 

@@ -359,6 +359,38 @@ TEST_F(KernelTest, StopsWhenTheGameEndsItsProcess) {
 }
 
 // Guest code's SVCs reach the installed kernel; SVCs it does not have stop the code.
+// A notification returns with the registers as they were; any other break stops the code.
+TEST_F(KernelTest, BreaksOnlyForMoreThanANotification) {
+    BiwaCpu c{};
+    c.x[0] = 0x8000'0003;  // PreLoadDll, a notification
+    c.x[1] = 0x1234;
+    kernel_.SupervisorCall(c, 0x26);
+    EXPECT_EQ(c.x[0], 0x8000'0003U);
+    EXPECT_EQ(c.x[1], 0x1234U);
+    c.x[0] = 1;  // Assert
+    c.pc = 0x10'0000'0104;
+    try {
+        kernel_.SupervisorCall(c, 0x26);
+        ADD_FAILURE() << "no stop";
+    } catch (const GuestStop& stop) {
+        EXPECT_EQ(stop.kind, GuestStop::Kind::kBreak);
+        EXPECT_EQ(stop.detail, 1U);
+        EXPECT_EQ(stop.pc, 0x10'0000'0104U);
+    }
+}
+
+// svcOutputDebugString succeeds, whatever the guest may read: a retail console logs nothing.
+TEST_F(KernelTest, AcceptsDebugStrings) {
+    sem_write(kHeapRegion.base, 4, 0x2169'6948);  // "Hi!!"
+    for (const auto& [address, size] : {std::pair{kHeapRegion.base, 4}, {kHeapRegion.base, 0}, {0, 16}}) {
+        BiwaCpu c{};
+        c.x[0] = address;
+        c.x[1] = static_cast<std::uint64_t>(size);
+        kernel_.SupervisorCall(c, 0x27);
+        EXPECT_EQ(c.x[0], biwa::rt::kResultSuccess) << address << ' ' << size;
+    }
+}
+
 TEST_F(KernelTest, TakesTheGuestsSupervisorCalls) {
     biwa::rt::InstallKernel(&kernel_);
     BiwaCpu c{};

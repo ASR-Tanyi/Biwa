@@ -18,6 +18,7 @@ enum {
     kSvc = 5,       // an SVC the runtime does not implement (CallSecureMonitor)
     kInfo = 6,      // svcGetInfo for something it does not report (ResourceLimit)
     kThread = 7,    // a read of free memory on a second thread
+    kPanic = 8,     // svcOutputDebugString, a notification svcBreak (which returns), then a panic
 };
 enum { kHeapRegion = 4, kStackRegion = 14, kStackRegionSize = 15, kProgramId = 18, kResourceLimit = 9 };
 
@@ -60,6 +61,20 @@ static void MapMemory(uint64_t destination, uint64_t source, uint64_t size) {
     register uint64_t x1 __asm__("x1") = source;
     register uint64_t x2 __asm__("x2") = size;
     __asm__ volatile("svc #0x4" : "+r"(x0) : "r"(x1), "r"(x2) : "memory");
+}
+
+static uint32_t OutputDebugString(const char* text, uint64_t size) {
+    register uint64_t x0 __asm__("x0") = (uint64_t)text;
+    register uint64_t x1 __asm__("x1") = size;
+    __asm__ volatile("svc #0x27" : "+r"(x0) : "r"(x1) : "memory");
+    return (uint32_t)x0;
+}
+
+static void Break(uint32_t reason, uint64_t address, uint64_t size) {
+    register uint64_t x0 __asm__("x0") = reason;
+    register uint64_t x1 __asm__("x1") = address;
+    register uint64_t x2 __asm__("x2") = size;
+    __asm__ volatile("svc #0x26" : "+r"(x0) : "r"(x1), "r"(x2) : "memory");
 }
 
 static MemoryInfo Query(uint64_t address) {
@@ -147,6 +162,17 @@ __attribute__((noinline)) static void Stop(int which) {
         case kInfo:
             sink = Info(kResourceLimit);
             break;
+        case kPanic: {
+            static const char kText[] = "about to panic\n";
+            static const uint8_t kNotice[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+            static const uint32_t kResult = 0x2A02;  // module 2, description 21: what the SDK's aborts pass
+            if (OutputDebugString(kText, sizeof kText - 1) != 0) {
+                break;
+            }
+            Break(0x80000004, (uint64_t)kNotice, sizeof kNotice);  // PostLoadDll, only a notification
+            Break(0, (uint64_t)&kResult, sizeof kResult);          // Panic
+            break;
+        }
         case kThread:
             Join(CreateAndStart(ReadOnThread, Info(kHeapRegion) + (64 * kMiB),
                                 (uint64_t)(thread_stack + sizeof thread_stack)));
