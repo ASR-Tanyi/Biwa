@@ -93,7 +93,7 @@ jobs:
           python3 -m venv /opt/lint
           /opt/lint/bin/pip install "clang-format==${LINT_LLVM_VERSION}" "clang-tidy==${LINT_LLVM_VERSION}"
           echo /opt/lint/bin >> "$GITHUB_PATH"
-      - name: Format check and clang-tidy
+      - name: Format check and clang-tidy (configure only; nothing is built)
         run: cmake --workflow --preset lint
 
   # Every push to main that passes everything replaces the `dev` pre-release with fresh

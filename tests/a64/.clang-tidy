@@ -1,0 +1,4 @@
+# The a64 tests without bugprone-exception-escape: on lowered_gen.cpp it follows main into every
+# lowering and takes minutes, the rest of the lint together.
+InheritParentConfig: true
+Checks: '-bugprone-exception-escape'

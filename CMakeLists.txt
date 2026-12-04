@@ -28,6 +28,7 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 include(BiwaOptions)
 include(BiwaModule)
 include(BiwaFormat)
+include(BiwaTidy)
 include(Dependencies)
 
 add_subdirectory(src)

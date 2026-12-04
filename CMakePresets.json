@@ -126,7 +126,7 @@
     },
     {
       "name": "lint",
-      "displayName": "Lint: clang-tidy on every Biwa target, format check",
+      "displayName": "Lint: format check, clang-tidy on every Biwa source (nothing built)",
       "inherits": "linux-base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
@@ -173,7 +173,7 @@
       "configurePreset": "lint",
       "targets": [
         "biwa_format_check",
-        "all"
+        "biwa_tidy"
       ]
     }
   ],

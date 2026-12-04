@@ -72,8 +72,7 @@ if(NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # With the project's warnings as errors, but for GNU C (the emitter's `return f(c, ret);` in a
     # void function) and functions that never read `ret`.
     set_source_files_properties(${emitted} PROPERTIES
-        COMPILE_OPTIONS "-O2;-march=x86-64-v3;-fno-strict-aliasing;-fexceptions;-Wno-pedantic;-Wno-unused-parameter"
-        SKIP_LINTING ON)  # generated; lift_test checks the emitter's C
+        COMPILE_OPTIONS "-O2;-march=x86-64-v3;-fno-strict-aliasing;-fexceptions;-Wno-pedantic;-Wno-unused-parameter")
     biwa_add_test(lift_emit_test
         SOURCES lift/emit_e2e_test.cpp lift/emit_program.cpp ${emitted}
         DEPS lift)
