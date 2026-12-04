@@ -18,7 +18,8 @@ target_include_directories(guest_pack PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_link_libraries(guest_pack PRIVATE biwa::core LZ4::lz4)
 biwa_warnings(guest_pack)
 
-# The build runs guest_pack and biwa by their paths, through the emulator (Wine) when there is one.
+# The build runs the tools it makes (guest_pack, biwa, a guest program for its coverage) by their
+# paths, through the emulator (Wine) when there is one.
 # Not by target name: CMake puts a target's path in for its name only when not cross-compiling or
 # with an emulator, and the llvm-mingw toolchain makes even a build on Windows a cross build.
 set(run_built ${CMAKE_CROSSCOMPILING_EMULATOR})
@@ -111,7 +112,8 @@ function(biwa_guest_program name)
             COMMAND ${CMAKE_COMMAND} -E rm -rf ${relift}
             COMMAND ${CMAKE_COMMAND} -E copy ${dir}/work/exefs/main ${relift}/exefs/main
             COMMAND ${CMAKE_COMMAND} -E copy ${dir}/work/manifest.json ${relift}/manifest.json
-            COMMAND guest_${name} --interpreted ${ARG_INTERPRETED} --coverage ${relift}/coverage > ${dir}/run.log
+            COMMAND ${run_built} $<TARGET_FILE:guest_${name}> --interpreted ${ARG_INTERPRETED}
+                    --coverage ${relift}/coverage > ${dir}/run.log
             DEPENDS guest_${name}
             COMMENT "Running guest program ${name} for its coverage"
             VERBATIM)
