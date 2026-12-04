@@ -91,7 +91,7 @@ Per-process handle table with generation bits; pseudo-handles `0xFFFF8000` (curr
 ## IPC
 
 - The message lives in the thread's TLS (the first 0x100 bytes at `TPIDRRO_EL0`).
-- HIPC: header, copy / move handles, PID, descriptors (pointer X, send A, receive B, exchange W, receive-list C), raw data.
+- **HIPC** (`biwa/rt/hipc.h`), the transport: two header words; the special header with the client's process ID (which the kernel fills in) and the handles copied and moved; the pointer (X), send (A), receive (B) and exchange (W) descriptors, each with the high bits of its address and size where it keeps them; the raw data; the receive list (C): none, the message buffer, one entry, or n − 2 entries for a type n above 2, at the header's offset when it gives one and right after the raw data otherwise. What the raw data holds is the protocol's.
 - CMIF (`SFCI` / `SFCO`) with domains (object IDs, close); TIPC for `sm:`, which the SDK uses on newer system versions.
 - A request is served synchronously on the calling guest thread. A service that must block (for example waiting for audio) blocks that thread, as the real call would.
 - Services are C++ classes with a table of commands. Each handler gets typed inputs and outputs, and unknown commands stop with the service name, command ID and the guest caller.
