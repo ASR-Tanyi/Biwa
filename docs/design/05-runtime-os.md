@@ -37,7 +37,7 @@ The memory SVCs follow Horizon's `KPageTableBase` (Atmosphère's kernel as the r
 - `svcSetMemoryPermission` sets None, R or RW (`InvalidNewMemoryPermission` for anything else) on pages whose state may be reprotected and that carry no attribute, and the host pages get the same protection.
 - `svcSetMemoryAttribute` sets and clears `Uncached` and only sets `PermissionLocked` (`InvalidCombination` otherwise), where the state allows each; the blocks of the range may differ in those attributes but in nothing else. Pages permission-locked cannot be reprotected.
 - `svcMapPhysicalMemory` / `svcUnmapPhysicalMemory` work in the alias region (`InvalidMemoryRegion` elsewhere) and only for a process with a system resource in its NPDM (`InvalidState`). Mapping fills the free pages of the range with zeroed `Normal` read-write pages and counts only those against the process's memory; unmapping frees the `Normal` pages and refuses a range holding anything else.
-- `svcGetInfo`'s used memory is the code, the `Normal` pages (heap and physical memory) and the main thread's stack, as Horizon counts it.
+- `svcGetInfo`'s used memory (7) is the code, the `Normal` pages (heap and physical memory), the main thread's stack and the system resource the NPDM reserves, as Horizon counts it (`GetUsedUserPhysicalMemorySize`); the heap's and physical memory's limit counts the same. The system resource's size (16) is reported, and the non-system sizes leave it out: the total (21) is the process's memory less the resource, the used (22) all but the resource. The alias region's extra size (28) is 0: Horizon gives one only to processes made for its address sanitizer. What the resource holds (17) is not reported yet.
 
 Mapping without page aliasing:
 

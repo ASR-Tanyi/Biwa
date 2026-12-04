@@ -57,10 +57,12 @@ std::vector<MemoryInfo> Pieces(const MemoryMap& memory, std::uint64_t address, s
 
 }  // namespace
 
-std::uint64_t Kernel::UsedMemory() const {
+std::uint64_t Kernel::UsedNonSystemMemory() const {
     return memory_.SizeOf(MemoryState::kCode) + memory_.SizeOf(MemoryState::kCodeData) +
            memory_.SizeOf(MemoryState::kNormal) + process_.main_stack_size;
 }
+
+std::uint64_t Kernel::UsedMemory() const { return UsedNonSystemMemory() + process_.system_resource_size; }
 
 std::optional<MemoryProperties> Kernel::CheckRange(std::uint64_t address, std::uint64_t size, std::uint32_t state_flags,
                                                    std::optional<std::uint32_t> permission,

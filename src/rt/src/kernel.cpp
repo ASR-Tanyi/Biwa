@@ -1103,6 +1103,16 @@ void Kernel::GetInfo(BiwaCpu& c) const {
                 return kStackRegion.base;
             case InfoType::kStackRegionSize:
                 return kStackRegion.size;
+            case InfoType::kSystemResourceSizeTotal:
+                return process_.system_resource_size;
+            case InfoType::kTotalNonSystemMemorySize:  // the system resource is reserved from it
+                return process_.memory_size - std::min(process_.system_resource_size, process_.memory_size);
+            case InfoType::kUsedNonSystemMemorySize: {
+                const std::scoped_lock lock(mutex_);
+                return UsedNonSystemMemory();
+            }
+            case InfoType::kAliasRegionExtraSize:  // only processes made for the address sanitizer have one
+                return 0;
             case InfoType::kProgramId:
                 return process_.program_id;
             case InfoType::kIsApplication:

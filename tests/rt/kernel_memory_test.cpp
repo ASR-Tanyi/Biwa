@@ -65,43 +65,58 @@ class KernelMemoryTest : public ::testing::Test {
         kernel_.SetHeapSize(c);
         return {c.x[0], c.x[1]};
     }
-    std::uint64_t Used() {
+    std::uint64_t Info(InfoType type) {
         BiwaCpu c{};
-        c.x[1] = static_cast<std::uint32_t>(InfoType::kUsedMemorySize);
+        c.x[1] = static_cast<std::uint32_t>(type);
         c.x[2] = biwa::rt::kCurrentProcessHandle;
         kernel_.GetInfo(c);
         EXPECT_EQ(c.x[0], biwa::rt::kResultSuccess);
         return c.x[1];
     }
+    std::uint64_t Used() { return Info(InfoType::kUsedMemorySize); }
 
     Kernel kernel_{Process(kMiB)};
 };
 
-// The heap may take what the code and the main thread's stack leave of the process's memory.
+// The system resource is reserved from the process's memory: used, and not the process's own.
+TEST_F(KernelMemoryTest, CountsTheSystemResourceAsUsed) {
+    EXPECT_EQ(Info(InfoType::kTotalMemorySize), 32 * kMiB);
+    EXPECT_EQ(Info(InfoType::kUsedMemorySize), 2 * kMiB);  // the main stack and the system resource
+    EXPECT_EQ(Info(InfoType::kSystemResourceSizeTotal), kMiB);
+    EXPECT_EQ(Info(InfoType::kTotalNonSystemMemorySize), 31 * kMiB);
+    EXPECT_EQ(Info(InfoType::kUsedNonSystemMemorySize), kMiB);
+    EXPECT_EQ(Info(InfoType::kAliasRegionExtraSize), 0U);
+}
+
+// The heap may take what the code and the main thread's stack leave of the process's memory, as
+// far as the system resource leaves it.
 TEST_F(KernelMemoryTest, GrowsTheHeapAsFarAsTheProcesssMemoryGoes) {
     EXPECT_EQ(SetHeapSize(32 * kMiB).result, biwa::rt::kResultOutOfMemory);  // with the stack: 33 MiB
     EXPECT_EQ(SetHeapSize(kMiB).result, biwa::rt::kResultInvalidSize);
-    EXPECT_EQ(Used(), kMiB);
-    const Answer grown = SetHeapSize(30 * kMiB);
+    EXPECT_EQ(Used(), 2 * kMiB);
+    EXPECT_EQ(SetHeapSize(32 * kMiB - (2 * kMiB)).result, biwa::rt::kResultSuccess);  // 30 MiB: all there is
+    EXPECT_EQ(SetHeapSize(0).result, biwa::rt::kResultSuccess);
+    const Answer grown = SetHeapSize(28 * kMiB);
     EXPECT_EQ(grown.result, biwa::rt::kResultSuccess);
     EXPECT_EQ(grown.value, kHeapRegion.base);
-    EXPECT_EQ(Used(), 31 * kMiB);
+    EXPECT_EQ(Used(), 30 * kMiB);
+    EXPECT_EQ(Info(InfoType::kUsedNonSystemMemorySize), 29 * kMiB);
     EXPECT_EQ(SetHeapSize(0).result, biwa::rt::kResultSuccess);
-    EXPECT_EQ(Used(), kMiB);
+    EXPECT_EQ(Used(), 2 * kMiB);
 }
 
 // The heap and physical memory share the process's memory: what one maps, the other cannot.
 TEST_F(KernelMemoryTest, ReachesTheLimitTheHeapAndPhysicalMemoryShare) {
     ASSERT_EQ(MapPhysicalMemory(kernel_, kAlias, 16 * kMiB), biwa::rt::kResultSuccess);
-    EXPECT_EQ(Used(), 17 * kMiB);
+    EXPECT_EQ(Used(), 18 * kMiB);
     EXPECT_EQ(SetHeapSize(16 * kMiB).result, biwa::rt::kResultLimitReached);
-    EXPECT_EQ(SetHeapSize(14 * kMiB).result, biwa::rt::kResultSuccess);
-    EXPECT_EQ(MapPhysicalMemory(kernel_, kAlias + (16 * kMiB), 2 * kMiB), biwa::rt::kResultLimitReached);
-    EXPECT_EQ(MapPhysicalMemory(kernel_, kAlias + (8 * kMiB), 9 * kMiB), biwa::rt::kResultSuccess);  // 1 MiB new
+    EXPECT_EQ(SetHeapSize(12 * kMiB).result, biwa::rt::kResultSuccess);
+    EXPECT_EQ(MapPhysicalMemory(kernel_, kAlias + (16 * kMiB), 4 * kMiB), biwa::rt::kResultLimitReached);
+    EXPECT_EQ(MapPhysicalMemory(kernel_, kAlias + (8 * kMiB), 10 * kMiB), biwa::rt::kResultSuccess);  // 2 MiB new
     EXPECT_EQ(Used(), 32 * kMiB);
-    EXPECT_EQ(UnmapPhysicalMemory(kernel_, kAlias, 17 * kMiB), biwa::rt::kResultSuccess);
+    EXPECT_EQ(UnmapPhysicalMemory(kernel_, kAlias, 18 * kMiB), biwa::rt::kResultSuccess);
     EXPECT_EQ(SetHeapSize(0).result, biwa::rt::kResultSuccess);
-    EXPECT_EQ(Used(), kMiB);
+    EXPECT_EQ(Used(), 2 * kMiB);
 }
 
 TEST_F(KernelMemoryTest, MapsPhysicalMemoryOnlyWithASystemResource) {

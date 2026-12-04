@@ -242,8 +242,8 @@ TEST_F(KernelTest, AnswersOtherInfoTypesAsInvalid) {
 }
 
 TEST_F(KernelTest, StopsForInfoItDoesNotReportYet) {
-    for (const InfoType type : {InfoType::kResourceLimit, InfoType::kSystemResourceSizeTotal,
-                                InfoType::kThreadTickCount, InfoType::kUsedNonSystemMemorySize}) {
+    for (const InfoType type : {InfoType::kResourceLimit, InfoType::kSystemResourceSizeUsed, InfoType::kThreadTickCount,
+                                InfoType::kFreeThreadCount}) {
         try {
             (void)Info(static_cast<std::uint32_t>(type), kCurrentProcessHandle, 0);
             ADD_FAILURE() << static_cast<std::uint32_t>(type);

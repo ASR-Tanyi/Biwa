@@ -363,9 +363,11 @@ class Kernel {
     static Thread* TakeLockWaiter(Thread& owner, std::uint64_t address, bool& more);
     static void EndLockWait(Thread& thread, std::uint32_t result);
     void SignalWaiter(Thread& thread);
-    // Memory the process uses as svcGetInfo counts it: code, heap and physical memory, the main
-    // stack (under the lock).
+    // Memory the process uses, as its memory limit counts it and svcGetInfo reports it: code, heap
+    // and physical memory, the main stack, and the system resource the NPDM reserves (Horizon's
+    // GetUsedUserPhysicalMemorySize); without that resource (UsedNonSystemMemory). Under the lock.
     [[nodiscard]] std::uint64_t UsedMemory() const;
+    [[nodiscard]] std::uint64_t UsedNonSystemMemory() const;
     // The properties every page of a range shares when they include `state_flags` (KernelState),
     // the permission when one is given, and no attribute outside `attribute_ignored`; nothing
     // otherwise (Horizon's CheckMemoryState).
