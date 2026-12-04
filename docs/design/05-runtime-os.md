@@ -114,7 +114,7 @@ Services are implemented on demand: command by command, as the games of ports re
 | `apm` | Real | The performance mode follows the docked state (Boost docked, Normal handheld); the configuration a game sets for each mode is the system's, as on the console |
 | `acc:u0` | Real | One user, named in the config |
 | `set`, `set:sys` | Real | Language, region, reported system version |
-| `time:u` | Real | System clock from the host's UTC, steady clock, time zone rules |
+| `time:u` | Real | System clock from the host's UTC, steady clock, time zone rules. So far GetTimeZoneService (with no command yet) and the shared memory the SDK reads the clocks from: the steady clock counting with the 19.2 MHz counter, the user and network clocks on the host's UTC, all on one random clock source ID, automatic correction off |
 | `pl:u` | Real | Shared fonts: from the player's own system dump, or open replacement fonts whose licences are checked first |
 | `audren:u`, `audout:u`, `hwopus` | Real | [08](08-audio-input-media.md) |
 | `vi:u` / `vi:m` | Minimal | Displays, layers, the vsync event; presentation itself belongs to Biwa's NVN window. `IHOSBinderDriver` only as far as the SDK uses it before `nvnWindowInitialize` (`AdjustRefcount`, `GetNativeHandle`, and the parcels traces show); no buffer queue |

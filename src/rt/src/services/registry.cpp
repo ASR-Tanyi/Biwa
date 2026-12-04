@@ -19,6 +19,7 @@ constexpr std::array kServices = {
     std::pair<std::string_view, Factory>{"ectx:aw", services::MakeErrorContextWriter},
     std::pair<std::string_view, Factory>{"lm", services::MakeLogService},
     std::pair<std::string_view, Factory>{"pctl", services::MakeParentalControlServiceFactory},
+    std::pair<std::string_view, Factory>{"time:u", services::MakeTimeService},
 };
 
 }  // namespace

@@ -2,15 +2,25 @@
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
 // The runtime's services as the SDK uses them, each through sm: as a game gets it, as far as its
-// NPDM allows (guest_pack's: aoc:u, apm, appletOE, biwa*, ectx:aw, lm, pctl): apm (the performance
-// mode follows the docked state; configurations are kept for the system), appletOE as far as the
-// SDK's oe initialization goes (the application proxy and its interfaces, the first message, the
-// modes as apm's), and what the SDK's initialization gets of aoc:u, ectx:aw and pctl. Returns 0
-// when all is as the console does it, else the number of the check that failed.
+// NPDM allows (guest_pack's: aoc:u, apm, appletOE, biwa*, ectx:aw, lm, pctl, time:u): apm (the
+// performance mode follows the docked state; configurations are kept for the system), appletOE as
+// far as the SDK's oe initialization goes (the application proxy and its interfaces, the first
+// message, the modes as apm's), what the SDK's initialization gets of aoc:u, ectx:aw and pctl, and
+// time:u's shared memory with the clocks, through svcMapSharedMemory and svcUnmapSharedMemory.
+// Returns 0 when all is as the console does it, else the number of the check that failed.
 
 #include "ipc.h"
 
 enum { kSuccess = 0, kTimedOut = 0xEA01, kAmNoMessage = 0x680, kSmNotAllowed = 0x1015 };
+enum {
+    kInvalidSize = 0xCA01,
+    kInvalidAddress = 0xCC01,
+    kInvalidCurrentMemory = 0xD401,
+    kInvalidNewMemoryPermission = 0xD801,
+    kInvalidMemoryRegion = 0xDC01,
+    kInvalidHandle = 0xE401,
+};
+enum { kRead = 1, kReadWrite = 3, kStateFree = 0, kStateShared = 6 };
 enum { kDocked = 1, kInFocus = 1, kFocusStateChanged = 15, kProcessId = 0x81 };
 enum { kNormal = 0, kBoost = 1 };
 enum { kDefaultConfiguration = 0x00020003, kDockedConfiguration = 0x92220007 };
@@ -29,6 +39,55 @@ static uint64_t U64(const Reply* reply) {
     return value;
 }
 
+typedef struct MemoryInfo {
+    uint64_t base;
+    uint64_t size;
+    uint32_t state;
+    uint32_t attribute;
+    uint32_t permission;
+    uint32_t ipc_count;
+    uint32_t device_count;
+    uint32_t padding;
+} MemoryInfo;
+
+static MemoryInfo Query(uint64_t address) {
+    MemoryInfo info = {0};
+    register uint64_t x0 __asm__("x0") = (uint64_t)&info;
+    register uint64_t x1 __asm__("x1");
+    register uint64_t x2 __asm__("x2") = address;
+    __asm__ volatile("svc #0x6" : "+r"(x0), "=r"(x1) : "r"(x2) : "memory");
+    return info;
+}
+
+static uint32_t MapShared(uint32_t handle, uint64_t address, uint64_t size, uint32_t permission) {
+    register uint64_t x0 __asm__("x0") = handle;
+    register uint64_t x1 __asm__("x1") = address;
+    register uint64_t x2 __asm__("x2") = size;
+    register uint64_t x3 __asm__("x3") = permission;
+    __asm__ volatile("svc #0x13" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3) : "memory");
+    return (uint32_t)x0;
+}
+
+static uint32_t UnmapShared(uint32_t handle, uint64_t address, uint64_t size) {
+    register uint64_t x0 __asm__("x0") = handle;
+    register uint64_t x1 __asm__("x1") = address;
+    register uint64_t x2 __asm__("x2") = size;
+    __asm__ volatile("svc #0x14" : "+r"(x0) : "r"(x1), "r"(x2) : "memory");
+    return (uint32_t)x0;
+}
+
+static uint64_t Ticks(void) {
+    uint64_t ticks;
+    __asm__ volatile("mrs %0, cntpct_el0" : "=r"(ticks));
+    return ticks;
+}
+
+static uint64_t Load64(uint64_t address) {
+    uint64_t value;
+    __builtin_memcpy(&value, (const void*)address, 8);
+    return value;
+}
+
 // An interface the application proxy gives out by `command`, as a session of its own.
 static uint32_t Interface(uint32_t proxy, uint32_t command) {
     const Req plain = {.type = kCmifRequest};
@@ -43,12 +102,13 @@ int main(void) {
 
     // sm: hands out what the NPDM lists, a '*' standing for any end; nothing else, even a name
     // that starts like a listed one.
-    CHECK(2, GetService(sm.value, "biwatest") != 0);
+    const uint32_t biwatest = GetService(sm.value, "biwatest");
+    CHECK(2, biwatest != 0);
     Req get = {0};
     const uint64_t privileged = ServiceName("pctl:s");
     Reply denied = CallTipc(sm.value, &get, 1, &privileged, 8);
     CHECK(3, denied.svc == kSuccess && denied.result == kSmNotAllowed && denied.nmoves == 0);
-    const uint64_t unlisted = ServiceName("time:u");
+    const uint64_t unlisted = ServiceName("time:a");
     denied = CallTipc(sm.value, &get, 1, &unlisted, 8);
     CHECK(4, denied.result == kSmNotAllowed);
 
@@ -152,5 +212,69 @@ int main(void) {
     const uint32_t parental = reply.moves[0];
     CHECK(65, CallCmif(parental, &plain, 1, 0, 0, 0).result == kSuccess);
     CHECK(66, CloseHandle(parental) == kSuccess && CloseHandle(pctl) == kSuccess);
+
+    // time:u: a time zone service, and the shared memory with the clocks.
+    const uint32_t time = GetService(sm.value, "time:u");
+    CHECK(70, time != 0);
+    reply = CallCmif(time, &plain, 3, 0, 0, 0);
+    CHECK(71, reply.result == kSuccess && reply.nmoves == 1 && CloseHandle(reply.moves[0]) == kSuccess);
+    reply = CallCmif(time, &plain, 20, 0, 0, 0);
+    CHECK(72, reply.result == kSuccess && reply.ncopies == 1);
+    uint32_t clocks = reply.copies[0];
+
+    // svcMapSharedMemory's refusals: misaligned, empty or another size, a permission other than R,
+    // something else than shared memory, the heap region or outside the address space, pages in use.
+    const uint64_t at = 0x1100000000ULL;  // in the ASLR region, outside the heap and alias regions
+    const uint64_t elsewhere = at + 0x10000;
+    CHECK(80, MapShared(clocks, at + 0x10, 0x1000, kRead) == kInvalidAddress);
+    CHECK(81, MapShared(clocks, at, 0, kRead) == kInvalidSize && MapShared(clocks, at, 0x2000, kRead) == kInvalidSize);
+    CHECK(82, MapShared(clocks, at, 0x1000, kReadWrite) == kInvalidNewMemoryPermission &&
+                  MapShared(clocks, at, 0x1000, 0) == kInvalidNewMemoryPermission &&
+                  MapShared(clocks, at, 0x1000, 5) == kInvalidNewMemoryPermission);
+    CHECK(83, MapShared(0x1234, at, 0x1000, kRead) == kInvalidHandle &&
+                  MapShared(time, at, 0x1000, kRead) == kInvalidHandle);
+    CHECK(84, MapShared(clocks, 0x1200000000ULL, 0x1000, kRead) == kInvalidMemoryRegion &&
+                  MapShared(clocks, 0x10000, 0x1000, kRead) == kInvalidMemoryRegion);
+    CHECK(85, MapShared(clocks, 0x1000000000ULL, 0x1000, kRead) == kInvalidCurrentMemory);  // the first module
+    CHECK(86, Query(at).state == kStateFree);
+
+    // Mapped read-only: Shared pages with the clocks, each object current in the copy its counter
+    // says, every one on the same nonzero clock source. The user clock reads the host's time.
+    CHECK(90, MapShared(clocks, at, 0x1000, kRead) == kSuccess);
+    const MemoryInfo shared = Query(at);
+    CHECK(91, shared.state == kStateShared && shared.permission == kRead && shared.base == at && shared.size == 0x1000);
+    const volatile uint32_t* counters = (const volatile uint32_t*)at;
+    CHECK(92, counters[0] == 1 && counters[0x38 / 4] == 1 && counters[0x80 / 4] == 1 && counters[0xC8 / 4] == 1);
+    const uint64_t source[2] = {Load64(at + 0x20 + 8), Load64(at + 0x20 + 16)};  // the steady clock's
+    CHECK(93, (source[0] | source[1]) != 0);
+    CHECK(94, Load64(at + 0x60 + 16) == source[0] && Load64(at + 0x60 + 24) == source[1] &&
+                  Load64(at + 0xA8 + 16) == source[0] && Load64(at + 0xA8 + 24) == source[1]);
+    const uint64_t steady_seconds = (Load64(at + 0x20) + Ticks() * 625 / 12) / 1000000000ULL;
+    const int64_t utc = (int64_t)Load64(at + 0x60) + (int64_t)steady_seconds;
+    reply = CallCmif(biwatest, &plain, 12, 0, 0, 0);
+    const int64_t host_utc = (int64_t)U64(&reply);
+    CHECK(95, reply.result == kSuccess && utc - host_utc <= 60 && host_utc - utc <= 60);
+    // Both system clocks were set moments ago on the steady clock, which counts with the counter.
+    CHECK(96, steady_seconds - Load64(at + 0x68) <= 60 && steady_seconds - Load64(at + 0xA8 + 8) <= 60);
+    CHECK(97, ((const volatile uint8_t*)at)[0xCC + 1] == 0);  // automatic correction off
+
+    // The memory stays mapped when its handle closes; another handle names the same memory.
+    CHECK(100, CloseHandle(clocks) == kSuccess && counters[0] == 1 && Query(at).state == kStateShared);
+    reply = CallCmif(time, &plain, 20, 0, 0, 0);
+    CHECK(101, reply.result == kSuccess && reply.ncopies == 1);
+    clocks = reply.copies[0];
+
+    // svcUnmapSharedMemory: its size, where it is mapped; then the pages are Free, and the memory
+    // maps again elsewhere with the same bytes.
+    CHECK(110, UnmapShared(clocks, at, 0x2000) == kInvalidSize &&
+                   UnmapShared(clocks, elsewhere, 0x1000) == kInvalidCurrentMemory);
+    CHECK(111,
+          UnmapShared(clocks, at + 8, 0x1000) == kInvalidAddress && UnmapShared(0x1234, at, 0x1000) == kInvalidHandle);
+    const uint64_t user_offset = Load64(at + 0x60);
+    CHECK(112, UnmapShared(clocks, at, 0x1000) == kSuccess && Query(at).state == kStateFree);
+    CHECK(113, UnmapShared(clocks, at, 0x1000) == kInvalidCurrentMemory);
+    CHECK(114, MapShared(clocks, elsewhere, 0x1000, kRead) == kSuccess && Load64(elsewhere + 0x60) == user_offset);
+    CHECK(115, ((const volatile uint32_t*)elsewhere)[0] == 1 && UnmapShared(clocks, elsewhere, 0x1000) == kSuccess);
+    CHECK(116, CloseHandle(clocks) == kSuccess && CloseHandle(time) == kSuccess);
     return 0;
 }

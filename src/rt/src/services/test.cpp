@@ -3,9 +3,12 @@
 
 // biwatest: Biwa's own service, for its IPC test (tests/guest/ipc_main.c), with a command for each
 // kind of thing a request can carry: parameters, every buffer kind, handles copied and moved both
-// ways, the client's process ID, and objects (sessions or a domain's).
+// ways, the client's process ID, and objects (sessions or a domain's); and the host's time, which
+// the services test (tests/guest/services_main.c) checks time:u's clocks against.
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
 #include <vector>
 
 #include "biwa/rt/kernel.h"
@@ -118,6 +121,11 @@ class TestService final : public ServiceObject {
                 ctx.kernel().Signal(*event);
                 ctx.OutCopyHandle(event->readable);
                 ctx.OutObject(std::make_shared<Counter>());
+                return;
+            }
+            case 12: {  // -> s64 the host's UTC, POSIX seconds
+                const auto now = std::chrono::system_clock::now().time_since_epoch();
+                ctx.Out(0, static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::seconds>(now).count()));
                 return;
             }
             default:

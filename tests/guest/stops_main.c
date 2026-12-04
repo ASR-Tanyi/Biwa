@@ -13,17 +13,18 @@
 enum { kPage = 0x1000, kMiB = 0x100000, kStack = 0x10000, kGuard = 0x4000 };
 enum { kStateFree = 0 };
 enum {
-    kLent = 1,      // a read of heap pages lent to the stack region with svcMapMemory
-    kNoAccess = 2,  // a read of heap pages made inaccessible with svcSetMemoryPermission
-    kReadOnly = 3,  // a write to heap pages made read-only
-    kBreak = 4,     // BRK #0x1234
-    kSvc = 5,       // an SVC the runtime does not implement (CallSecureMonitor)
-    kInfo = 6,      // svcGetInfo for something it does not report (ResourceLimit)
-    kThread = 7,    // a read of free memory on a second thread
-    kPanic = 8,     // svcOutputDebugString, a notification svcBreak (which returns), then a panic
-    kPort = 9,      // svcConnectToNamedPort to a port the runtime does not have
-    kService = 10,  // sm: GetServiceHandle of a service the NPDM allows that the runtime does not have
-    kCommand = 11,  // a CMIF command the test service does not know
+    kLent = 1,          // a read of heap pages lent to the stack region with svcMapMemory
+    kNoAccess = 2,      // a read of heap pages made inaccessible with svcSetMemoryPermission
+    kReadOnly = 3,      // a write to heap pages made read-only
+    kBreak = 4,         // BRK #0x1234
+    kSvc = 5,           // an SVC the runtime does not implement (CallSecureMonitor)
+    kInfo = 6,          // svcGetInfo for something it does not report (ResourceLimit)
+    kThread = 7,        // a read of free memory on a second thread
+    kPanic = 8,         // svcOutputDebugString, a notification svcBreak (which returns), then a panic
+    kPort = 9,          // svcConnectToNamedPort to a port the runtime does not have
+    kService = 10,      // sm: GetServiceHandle of a service the NPDM allows that the runtime does not have
+    kCommand = 11,      // a CMIF command the test service does not know
+    kSharedTwice = 12,  // time:u's shared memory mapped at a second address while mapped at a first
 };
 enum { kHeapRegion = 4, kStackRegion = 14, kStackRegionSize = 15, kProgramId = 18, kResourceLimit = 9 };
 
@@ -72,6 +73,15 @@ static uint32_t OutputDebugString(const char* text, uint64_t size) {
     register uint64_t x0 __asm__("x0") = (uint64_t)text;
     register uint64_t x1 __asm__("x1") = size;
     __asm__ volatile("svc #0x27" : "+r"(x0) : "r"(x1) : "memory");
+    return (uint32_t)x0;
+}
+
+static uint32_t MapShared(uint32_t handle, uint64_t address, uint64_t size, uint32_t permission) {
+    register uint64_t x0 __asm__("x0") = handle;
+    register uint64_t x1 __asm__("x1") = address;
+    register uint64_t x2 __asm__("x2") = size;
+    register uint64_t x3 __asm__("x3") = permission;
+    __asm__ volatile("svc #0x13" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3) : "memory");
     return (uint32_t)x0;
 }
 
@@ -187,6 +197,14 @@ __attribute__((noinline)) static void Stop(int which) {
         case kCommand: {
             const Req plain = {.type = kCmifRequest};
             sink = CallCmif(GetService(ConnectToNamedPort("sm:").value, "biwatest"), &plain, 99, 0, 0, 0).result;
+            break;
+        }
+        case kSharedTwice: {
+            const Req plain = {.type = kCmifRequest};
+            const Reply reply = CallCmif(GetService(ConnectToNamedPort("sm:").value, "time:u"), &plain, 20, 0, 0, 0);
+            if (MapShared(reply.copies[0], 0x1100000000ULL, 0x1000, 1) == 0) {
+                sink = MapShared(reply.copies[0], 0x1100010000ULL, 0x1000, 1);
+            }
             break;
         }
         case kThread:

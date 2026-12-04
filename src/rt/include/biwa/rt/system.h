@@ -5,12 +5,16 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 
 // What the console reports about itself (docs/design/05-runtime-os.md, "Reported system"), kept in
 // one place so that the services answering from it agree: apm's performance mode and am's
 // operation mode are both docked or both handheld.
 
 namespace biwa::rt {
+
+class SharedMemory;
 
 // apm's performance modes: Normal is handheld, Boost docked.
 inline constexpr std::uint32_t kPerformanceModeNormal = 0;
@@ -27,6 +31,9 @@ struct SystemState {
     std::atomic<std::uint32_t> normal_configuration{kDefaultPerformanceConfiguration};
     std::atomic<std::uint32_t> boost_configuration{kDefaultPerformanceConfiguration};
     std::atomic<bool> cpu_overclock{false};
+    // The time service's shared memory (the clocks), made when a client first asks for it.
+    std::mutex time_mutex;
+    std::shared_ptr<SharedMemory> time_memory;
 
     [[nodiscard]] std::uint32_t PerformanceMode() const {
         return docked ? kPerformanceModeBoost : kPerformanceModeNormal;

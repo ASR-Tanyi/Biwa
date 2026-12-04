@@ -47,3 +47,7 @@ set(stop_service
 set(stop_command
     "biwa: thread 1: CMIF command 99 of biwatest is not implemented at main\\+0x"
     "SVC 0x21 SendSyncRequest\\(0x[0-9a-f]+, [^)]*\\) did not return at main\\+0x")
+set(stop_shared_twice
+    "biwa: thread 1: svcMapSharedMemory: shared memory mapped at 0x1100000000 mapped again at 0x1100010000 \\(Biwa maps each at one address at a time\\) at main\\+0x"
+    "SVC 0x13 MapSharedMemory\\(0x[0-9a-f]+, 0x1100000000, 0x1000, 0x1, [^)]*\\) -> 0x0 at main\\+0x"
+    "SVC 0x13 MapSharedMemory\\(0x[0-9a-f]+, 0x1100010000, 0x1000, 0x1, [^)]*\\) did not return at main\\+0x")

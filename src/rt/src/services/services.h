@@ -28,6 +28,7 @@ std::shared_ptr<ServiceObject> MakeApplicationProxyService();        // "appletO
 std::shared_ptr<ServiceObject> MakeAddOnContentManager();            // "aoc:u"
 std::shared_ptr<ServiceObject> MakeErrorContextWriter();             // "ectx:aw"
 std::shared_ptr<ServiceObject> MakeParentalControlServiceFactory();  // "pctl"
+std::shared_ptr<ServiceObject> MakeTimeService();                    // "time:u"
 std::shared_ptr<ServiceObject> MakeTestService();                    // "biwatest", for tests/guest/ipc_main.c
 
 // A log packet of lm (nn::diag's): "info: <text> (<file>:<line> <function>)".
