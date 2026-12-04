@@ -3,10 +3,10 @@
 
 // The runtime's services as the SDK uses them, each through sm: as a game gets it, as far as its
 // NPDM allows (guest_pack's: aoc:u, apm, appletOE, biwa*, ectx:aw, lm, pctl): apm (the performance
-// mode follows the docked state; configurations are kept for the system), and appletOE as far as
-// the SDK's oe initialization goes (the application proxy and its interfaces, the first message,
-// the modes as apm's). Returns 0 when all is as the console does it, else the number of the check
-// that failed.
+// mode follows the docked state; configurations are kept for the system), appletOE as far as the
+// SDK's oe initialization goes (the application proxy and its interfaces, the first message, the
+// modes as apm's), and what the SDK's initialization gets of aoc:u, ectx:aw and pctl. Returns 0
+// when all is as the console does it, else the number of the check that failed.
 
 #include "ipc.h"
 
@@ -134,5 +134,23 @@ int main(void) {
     reply = CallCmif(functions, &plain, 130, 0, 0, 0);
     CHECK(56, reply.result == kSuccess && reply.ncopies == 1 && Poll(reply.copies[0]) == kTimedOut);
     CHECK(57, CloseHandle(proxy) == kSuccess && CloseHandle(applet) == kSuccess && CloseHandle(apm) == kSuccess);
+
+    // What the SDK's initialization does with aoc:u (gets it), ectx:aw (makes it a domain) and
+    // pctl (a service for its process ID, initialized).
+    const uint32_t aoc = GetService(sm.value, "aoc:u");
+    CHECK(60, aoc != 0 && CloseHandle(aoc) == kSuccess);
+    const uint32_t ectx = GetService(sm.value, "ectx:aw");
+    CHECK(61, ectx != 0);
+    const Req control = {.type = kCmifControl};
+    reply = CallCmif(ectx, &control, 0, 0, 0, 4);
+    CHECK(62, reply.result == kSuccess && U32(&reply) == 1 && CloseHandle(ectx) == kSuccess);
+    const uint32_t pctl = GetService(sm.value, "pctl");
+    CHECK(63, pctl != 0);
+    const Req with_pid = {.type = kCmifRequest, .send_pid = 1};
+    reply = CallCmif(pctl, &with_pid, 1, &reserved, 8, 0);
+    CHECK(64, reply.result == kSuccess && reply.nmoves == 1);
+    const uint32_t parental = reply.moves[0];
+    CHECK(65, CallCmif(parental, &plain, 1, 0, 0, 0).result == kSuccess);
+    CHECK(66, CloseHandle(parental) == kSuccess && CloseHandle(pctl) == kSuccess);
     return 0;
 }

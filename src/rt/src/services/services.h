@@ -21,11 +21,14 @@ constexpr std::uint32_t MakeResult(std::uint32_t module, std::uint32_t descripti
     return module | (description << 9);
 }
 
-std::shared_ptr<ServiceObject> MakeServiceManager();           // "sm:"
-std::shared_ptr<ServiceObject> MakeLogService();               // "lm"
-std::shared_ptr<ServiceObject> MakePerformanceManager();       // "apm"
-std::shared_ptr<ServiceObject> MakeApplicationProxyService();  // "appletOE"
-std::shared_ptr<ServiceObject> MakeTestService();              // "biwatest", for tests/guest/ipc_main.c
+std::shared_ptr<ServiceObject> MakeServiceManager();                 // "sm:"
+std::shared_ptr<ServiceObject> MakeLogService();                     // "lm"
+std::shared_ptr<ServiceObject> MakePerformanceManager();             // "apm"
+std::shared_ptr<ServiceObject> MakeApplicationProxyService();        // "appletOE"
+std::shared_ptr<ServiceObject> MakeAddOnContentManager();            // "aoc:u"
+std::shared_ptr<ServiceObject> MakeErrorContextWriter();             // "ectx:aw"
+std::shared_ptr<ServiceObject> MakeParentalControlServiceFactory();  // "pctl"
+std::shared_ptr<ServiceObject> MakeTestService();                    // "biwatest", for tests/guest/ipc_main.c
 
 // A log packet of lm (nn::diag's): "info: <text> (<file>:<line> <function>)".
 std::string FormatLogPacket(std::span<const std::byte> packet);

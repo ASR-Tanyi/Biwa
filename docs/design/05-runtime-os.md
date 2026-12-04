@@ -118,11 +118,13 @@ Services are implemented on demand: command by command, as the games of ports re
 | `audren:u`, `audout:u`, `hwopus` | Real | [08](08-audio-input-media.md) |
 | `vi:u` / `vi:m` | Minimal | Displays, layers, the vsync event; presentation itself belongs to Biwa's NVN window. `IHOSBinderDriver` only as far as the SDK uses it before `nvnWindowInitialize` (`AdjustRefcount`, `GetNativeHandle`, and the parcels traces show); no buffer queue |
 | `nvdrv` | Minimal | Only what the SDK's graphics initialisation calls before NVN takes over |
-| `aoc:u` | Real | DLC count, list, prepare, change event |
+| `aoc:u` | Real | DLC count, list, prepare, change event (so far only the session, which the SDK's initialization gets) |
 | `nifm`, `bsd:u`, `sfdnsres`, `ssl`, `friends`, `bcat` | Offline | No network |
 | `nfp:user`, `irs`, `ldn` | Offline | No amiibo, IR camera or local wireless |
 | `lm` | Real | OpenLogger; `ILogger::Log` writes each packet to Biwa's log as one line (severity, text, file, line, function); SetDestination accepted |
-| `pctl`, `prepo`, `caps:su`, `erpt`, `mm:u`, `psm` | Accept | Answer success |
+| `pctl` | Real | No parental controls set, so nothing is restricted. So far CreateServiceWithoutInitialize and the service's Initialize |
+| `ectx:aw` | Accept | The SDK's error contexts, which no error report keeps. So far only the session (made a domain) |
+| `prepo`, `caps:su`, `erpt`, `mm:u`, `psm` | Accept | Answer success |
 | `fatal:u` | Real | Stop with the game's error code and a guest backtrace |
 
 ## Reported system
