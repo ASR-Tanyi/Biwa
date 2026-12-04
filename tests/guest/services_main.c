@@ -2,12 +2,15 @@
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
 // The runtime's services as the SDK uses them, each through sm: as a game gets it: apm (the
-// performance mode follows the docked state; configurations are kept for the system). Returns 0
-// when all is as the console does it, else the number of the check that failed.
+// performance mode follows the docked state; configurations are kept for the system), and
+// appletOE as far as the SDK's oe initialization goes (the application proxy and its interfaces,
+// the first message, the modes as apm's). Returns 0 when all is as the console does it, else the
+// number of the check that failed.
 
 #include "ipc.h"
 
-enum { kSuccess = 0 };
+enum { kSuccess = 0, kTimedOut = 0xEA01, kAmNoMessage = 0x680 };
+enum { kDocked = 1, kInFocus = 1, kFocusStateChanged = 15, kProcessId = 0x81 };
 enum { kNormal = 0, kBoost = 1 };
 enum { kDefaultConfiguration = 0x00020003, kDockedConfiguration = 0x92220007 };
 
@@ -19,6 +22,18 @@ enum { kDefaultConfiguration = 0x00020003, kDockedConfiguration = 0x92220007 };
     } while (0)
 
 static uint32_t U32(const Reply* reply) { return Get32(reply->out); }
+static uint64_t U64(const Reply* reply) {
+    uint64_t value;
+    __builtin_memcpy(&value, reply->out, 8);
+    return value;
+}
+
+// An interface the application proxy gives out by `command`, as a session of its own.
+static uint32_t Interface(uint32_t proxy, uint32_t command) {
+    const Req plain = {.type = kCmifRequest};
+    const Reply reply = CallCmif(proxy, &plain, command, 0, 0, 0);
+    return reply.svc == kSuccess && reply.result == kSuccess && reply.nmoves == 1 ? reply.moves[0] : 0;
+}
 
 int main(void) {
     const Req plain = {.type = kCmifRequest};
@@ -55,6 +70,57 @@ int main(void) {
     CHECK(20, CallCmif(session, &plain, 2, &enable, 1, 0).result == kSuccess);
     reply = CallCmif(apm, &plain, 6, 0, 0, 1);
     CHECK(21, reply.out[0] == 1);
-    CHECK(22, CloseHandle(other) == kSuccess && CloseHandle(session) == kSuccess && CloseHandle(apm) == kSuccess);
+    CHECK(22, CloseHandle(other) == kSuccess && CloseHandle(session) == kSuccess);
+
+    // appletOE: the proxy, for the client's process ID and its process's handle.
+    const uint32_t applet = GetService(sm.value, "appletOE");
+    CHECK(30, applet != 0);
+    Req open = {.type = kCmifRequest, .send_pid = 1, .ncopies = 1};
+    open.copies[0] = 0xFFFF8001;
+    const uint64_t reserved = 0;
+    reply = CallCmif(applet, &open, 0, &reserved, 8, 0);
+    CHECK(31, reply.svc == kSuccess && reply.result == kSuccess && reply.nmoves == 1);
+    const uint32_t proxy = reply.moves[0];
+    const uint32_t functions = Interface(proxy, 20);
+    const uint32_t creator = Interface(proxy, 11);
+    const uint32_t state = Interface(proxy, 0);
+    const uint32_t self = Interface(proxy, 1);
+    const uint32_t window = Interface(proxy, 2);
+    CHECK(32, functions != 0 && creator != 0 && state != 0 && self != 0 && window != 0);
+    CHECK(33, Interface(proxy, 3) != 0 && Interface(proxy, 4) != 0 && Interface(proxy, 1000) != 0);
+
+    // The first message says the focus came; the event is clear once it is taken.
+    reply = CallCmif(state, &plain, 0, 0, 0, 0);
+    CHECK(34, reply.result == kSuccess && reply.ncopies == 1);
+    const uint32_t messages = reply.copies[0];
+    CHECK(35, Poll(messages) == kSuccess);
+    reply = CallCmif(state, &plain, 1, 0, 0, 4);
+    CHECK(36, reply.result == kSuccess && U32(&reply) == kFocusStateChanged);
+    CHECK(37, Poll(messages) == kTimedOut && CallCmif(state, &plain, 1, 0, 0, 4).result == kAmNoMessage);
+    reply = CallCmif(state, &plain, 9, 0, 0, 1);
+    CHECK(38, reply.result == kSuccess && reply.out[0] == kInFocus);
+
+    // Docked, in am's modes as in apm's.
+    reply = CallCmif(state, &plain, 5, 0, 0, 1);
+    CHECK(40, reply.result == kSuccess && reply.out[0] == kDocked);
+    reply = CallCmif(state, &plain, 6, 0, 0, 4);
+    const uint32_t am_mode = U32(&reply);
+    reply = CallCmif(apm, &plain, 1, 0, 0, 4);
+    CHECK(41, am_mode == kBoost && U32(&reply) == am_mode);
+
+    // What the SDK's oe initialization sets and asks for; the events it gets are not signaled.
+    CHECK(50, CallCmif(state, &plain, 900, 0, 0, 0).result == kSuccess);
+    reply = CallCmif(window, &plain, 1, 0, 0, 8);
+    CHECK(51, reply.result == kSuccess && U64(&reply) == kProcessId);
+    CHECK(52, CallCmif(window, &plain, 10, 0, 0, 0).result == kSuccess);
+    const uint8_t focus_handling[3] = {0, 0, 1};
+    CHECK(53, CallCmif(self, &plain, 13, focus_handling, 3, 0).result == kSuccess);
+    const uint8_t suspending = 0;
+    CHECK(54, CallCmif(self, &plain, 16, &suspending, 1, 0).result == kSuccess);
+    reply = CallCmif(self, &plain, 91, 0, 0, 0);
+    CHECK(55, reply.result == kSuccess && reply.ncopies == 1 && Poll(reply.copies[0]) == kTimedOut);
+    reply = CallCmif(functions, &plain, 130, 0, 0, 0);
+    CHECK(56, reply.result == kSuccess && reply.ncopies == 1 && Poll(reply.copies[0]) == kTimedOut);
+    CHECK(57, CloseHandle(proxy) == kSuccess && CloseHandle(applet) == kSuccess && CloseHandle(apm) == kSuccess);
     return 0;
 }

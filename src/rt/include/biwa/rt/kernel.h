@@ -257,8 +257,9 @@ class Kernel {
     void CreateEvent(BiwaCpu& c);
     // svcSignalEvent (0x11): w0 = a writable handle.
     void SignalEvent(BiwaCpu& c);
-    // Signals `event` as svcSignalEvent does, for services.
+    // Signals and clears `event` as svcSignalEvent and svcClearEvent do, for services.
     void Signal(Event& event);
+    void Clear(Event& event);
     // svcClearEvent (0x12): w0 = either handle of an event; clearing a clear event succeeds.
     void ClearEvent(BiwaCpu& c);
     // svcResetSignal (0x17): w0 = a readable handle (or the process's, never signaled here);

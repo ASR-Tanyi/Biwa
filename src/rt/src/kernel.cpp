@@ -364,6 +364,11 @@ void Kernel::Signal(Event& event) {
     }
 }
 
+void Kernel::Clear(Event& event) {
+    const std::scoped_lock lock(mutex_);
+    event.readable->signaled = false;
+}
+
 void Kernel::ClearEvent(BiwaCpu& c) {
     const std::uint32_t handle = W(c.x[0]);
     std::shared_ptr<ReadableEvent> readable = handles_.Get<ReadableEvent>(handle);

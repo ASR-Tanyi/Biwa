@@ -13,6 +13,7 @@ using Factory = std::shared_ptr<ServiceObject> (*)();
 
 constexpr std::array kServices = {
     std::pair<std::string_view, Factory>{"apm", services::MakePerformanceManager},
+    std::pair<std::string_view, Factory>{"appletOE", services::MakeApplicationProxyService},
     std::pair<std::string_view, Factory>{"biwatest", services::MakeTestService},
     std::pair<std::string_view, Factory>{"lm", services::MakeLogService},
 };

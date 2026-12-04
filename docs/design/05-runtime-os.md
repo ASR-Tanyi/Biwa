@@ -109,7 +109,7 @@ Services are implemented on demand: command by command, as the games of ports re
 | `sm:` | Real | CMIF and TIPC: RegisterClient, GetServiceHandle (the name checked as Horizon's `sm:` checks it; `InvalidClient` before RegisterClient), DetachClient |
 | `fsp-srv` | Real | RomFS from `romfs.bin`; DLC by data ID from `aoc/`; save data as a host folder (`save/`), with commit semantics; no SD card |
 | `hid` | Real | Shared memory layout, Pro Controller and handheld; [08](08-audio-input-media.md) |
-| `appletOE` and its interfaces | Real | Operation mode (docked by default), focus, message queue, launch parameters, desired language, `EnsureSaveData`; software keyboard and error applet later |
+| `appletOE` and its interfaces | Real | Operation mode (docked by default), focus, message queue, launch parameters, desired language, `EnsureSaveData`; software keyboard and error applet later. So far what the SDK's `nn::oe::Initialize` uses: the application proxy and its interfaces, the message event with the launch's first message (focus changed, in focus), the operation and performance modes, the applet resource user ID (the process ID), foreground rights, focus handling, and the never-signaled suspended-tick and GPU-error events |
 | `apm` | Real | The performance mode follows the docked state (Boost docked, Normal handheld); the configuration a game sets for each mode is the system's, as on the console |
 | `acc:u0` | Real | One user, named in the config |
 | `set`, `set:sys` | Real | Language, region, reported system version |
@@ -129,7 +129,7 @@ Services are implemented on demand: command by command, as the games of ports re
 
 The system version Biwa reports is configurable and starts at the content meta's required system version or newer. It decides, among other things, which `sm:` protocol and HID shared memory layout the SDK uses, so services follow it.
 
-What the console reports about itself is kept in one place, the kernel's system state (`biwa/rt/system.h`), so that the services answering from it agree: the console is docked by default, so `apm` reports the performance mode Boost; `apm`'s performance configurations are kept there too.
+What the console reports about itself is kept in one place, the kernel's system state (`biwa/rt/system.h`), so that the services answering from it agree: the console is docked by default, so `apm` reports the performance mode Boost and `appletOE` the operation mode docked and the same performance mode; `apm`'s performance configurations are kept there too.
 
 ## Open questions
 
