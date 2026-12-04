@@ -8,7 +8,13 @@
 
 #include <gtest/gtest.h>
 
+#include <cstring>
+
 #include "biwa/a64/a64_sem.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -21,6 +27,15 @@ TEST(AddressSpaceTest, ReservesTheWindowBeforeMainOnWindows) {
     ASSERT_TRUE(window) << window.error();
 #ifdef _WIN32
     EXPECT_TRUE(biwa::rt::WindowReservedBeforeMain());
+    // Without high-entropy ASLR, which would start the process's first allocations anywhere in its
+    // first TiB, at times inside the window, before the TLS callback could reserve it.
+    const auto* image = reinterpret_cast<const std::byte*>(GetModuleHandleW(nullptr));
+    IMAGE_DOS_HEADER dos{};
+    std::memcpy(&dos, image, sizeof dos);
+    IMAGE_NT_HEADERS64 nt{};
+    std::memcpy(&nt, image + dos.e_lfanew, sizeof nt);
+    EXPECT_EQ(nt.OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA, 0);
+    EXPECT_NE(nt.OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE, 0);
 #endif
 #ifndef BIWA_GUEST_OFFSET
     EXPECT_EQ(reinterpret_cast<std::uintptr_t>(*window), biwa::rt::kWindow.base);

@@ -11,10 +11,19 @@ biwa_add_module(rt LAYER 4
             src/services/registry.cpp src/services/sm.cpp src/services/test.cpp
     DEPS core a64 platform)
 
+# On Windows an executable with the runtime does without high-entropy ASLR: its bottom-up
+# randomization starts the process's first allocations (stack, heap) anywhere in its first TiB,
+# sometimes inside the guest window, which then cannot be reserved. Ordinary ASLR stays.
+if(WIN32)
+    set(biwa_window_link_options -Wl,--disable-high-entropy-va)
+    target_link_options(biwa_rt INTERFACE ${biwa_window_link_options})
+endif()
+
 # The runtime as a game executable links it (biwa build --runtime): this build's link flags and the
 # runtime's libraries in link order, one per line, for Clang's @file.
 set(BIWA_RUNTIME_RSP ${CMAKE_BINARY_DIR}/lib/biwa-runtime.rsp CACHE INTERNAL "")
 separate_arguments(biwa_runtime_flags NATIVE_COMMAND "${CMAKE_EXE_LINKER_FLAGS}")
+list(APPEND biwa_runtime_flags ${biwa_window_link_options})
 if(BIWA_SANITIZE)
     list(APPEND biwa_runtime_flags -fsanitize=${BIWA_SANITIZE})
 endif()
