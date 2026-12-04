@@ -5,6 +5,9 @@
 # compile database, src/ and tests/, with .clang-tidy's checks and warnings as errors. LLVM's
 # run-clang-tidy runs it in parallel, from the commands configure wrote: nothing is built, and the
 # headers Biwa generates are written at configure time.
+# biwa_tidy_full: the same with the top .clang-tidy alone, without what directories below relax
+# (the a64 tests' mains in bugprone-exception-escape): some minutes more, for a change that
+# touches what they leave out. Not part of the lint preset.
 if(NOT BIWA_CLANG_TIDY)
     return()
 endif()
@@ -18,9 +21,14 @@ if(biwa_clang_tidy_result EQUAL 0 AND NOT biwa_clang_tidy_version MATCHES "versi
 endif()
 
 string(REGEX REPLACE "([][+.*()^$?|\\\\])" "\\\\\\1" biwa_source_regex "${PROJECT_SOURCE_DIR}")
+set(biwa_tidy_command ${BIWA_RUN_CLANG_TIDY} -p ${CMAKE_BINARY_DIR} -quiet -clang-tidy-binary ${BIWA_CLANG_TIDY_PATH})
 add_custom_target(biwa_tidy
-    COMMAND ${BIWA_RUN_CLANG_TIDY} -p ${CMAKE_BINARY_DIR} -quiet -clang-tidy-binary ${BIWA_CLANG_TIDY_PATH}
-            "^${biwa_source_regex}/(src|tests)/"
+    COMMAND ${biwa_tidy_command} "^${biwa_source_regex}/(src|tests)/"
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
     COMMENT "clang-tidy on Biwa's sources"
+    VERBATIM)
+add_custom_target(biwa_tidy_full
+    COMMAND ${biwa_tidy_command} -config-file ${PROJECT_SOURCE_DIR}/.clang-tidy "^${biwa_source_regex}/(src|tests)/"
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+    COMMENT "clang-tidy on Biwa's sources, with the top .clang-tidy alone"
     VERBATIM)

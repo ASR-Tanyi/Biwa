@@ -20,6 +20,15 @@ The [`dev` pre-release](https://github.com/ASR-Tanyi/Biwa/releases/tag/dev) alwa
 
 Each workflow configures, builds and runs the tests. Other presets: `win-release`, `cross-release`, `linux-asan`, `linux-tsan`, `lint`.
 
+Linting (Linux) needs clang-format and clang-tidy 23.1.4, e.g. `pip install clang-format==23.1.4 clang-tidy==23.1.4`, which also brings `run-clang-tidy.py`:
+
+| What | Command |
+|---|---|
+| What CI runs: the format check and clang-tidy, nothing built | `cmake --workflow --preset lint` |
+| Format the sources | `cmake --build build/lint --target biwa_format` |
+| clang-tidy with every check everywhere, mains of the a64 tests included (some minutes more) | `cmake --build build/lint --target biwa_tidy_full` |
+| clang-tidy on one file | `clang-tidy -p build/lint <file>` (add `--config-file=.clang-tidy` for every check) |
+
 ## What it is made of
 
 | Part | What it does | Design |
