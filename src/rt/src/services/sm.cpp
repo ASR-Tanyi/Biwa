@@ -9,8 +9,6 @@
 #include <optional>
 #include <string>
 
-#include "biwa/rt/dispatch.h"
-#include "biwa/rt/report.h"
 #include "services.h"
 
 namespace biwa::rt::services {
@@ -62,10 +60,8 @@ class ServiceManager final : public ServiceObject {
                 if (service == nullptr) {
                     // Horizon's sm makes the client wait until the service registers; Biwa has none
                     // that registers later, so it stops.
-                    const BiwaCpu* const c = RunningCpu();
-                    throw GuestStop(GuestStop::Kind::kIpc, 0, c != nullptr ? c->pc : 0,
-                                    std::format("service \"{}\" ({} sm: GetServiceHandle) is not implemented", *name,
-                                                ctx.protocol));
+                    StopRequest(std::format("service \"{}\" ({} sm: GetServiceHandle) is not implemented", *name,
+                                            ctx.protocol));
                 }
                 ctx.OutMoveHandle(std::make_shared<Session>(std::move(service)));
                 return;

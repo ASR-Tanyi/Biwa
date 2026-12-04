@@ -192,6 +192,10 @@ class IpcContext {
 // client may use that way. A message Biwa cannot serve stops the code (GuestStop::Kind::kIpc).
 std::uint32_t Serve(Kernel& kernel, Session& session, std::span<std::byte> message, std::uint64_t pid);
 
+// Stops the code at the request being served (GuestStop::Kind::kIpc), for what Biwa does not serve
+// yet; `subject` says what, for the report.
+[[noreturn]] void StopRequest(std::string subject);
+
 // The services: the named ports svcConnectToNamedPort reaches ("sm:"), and those sm: hands out by
 // name; null for a name Biwa has none of yet.
 std::shared_ptr<ServiceObject> OpenNamedPort(std::string_view name);

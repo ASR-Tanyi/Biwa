@@ -57,15 +57,10 @@ void Append(std::vector<std::byte>& bytes, const T& value) {
     bytes.insert(bytes.end(), begin, begin + sizeof(T));
 }
 
-[[noreturn]] void Stop(std::string subject) {
-    const BiwaCpu* const c = RunningCpu();
-    throw GuestStop(GuestStop::Kind::kIpc, 0, c != nullptr ? c->pc : 0, std::move(subject));
-}
-
 std::uint32_t AddHandle(Kernel& kernel, std::shared_ptr<KernelObject> object) {
     const std::optional<std::uint32_t> handle = kernel.handles().Add(std::move(object));
     if (!handle) {
-        Stop("the reply's handles do not fit in the handle table");
+        StopRequest("the reply's handles do not fit in the handle table");
     }
     return *handle;
 }
@@ -116,7 +111,7 @@ hipc::Message ReplyHeader(Kernel& kernel, std::uint16_t tag, IpcContext::Reply& 
 
 void WriteReply(const hipc::Message& header, std::span<const std::byte> raw, std::span<std::byte> message) {
     if (Status written = hipc::Write(header, raw, message); !written) {
-        Stop(std::format("the reply does not fit in the message buffer: {}", written.error().message()));
+        StopRequest(std::format("the reply does not fit in the message buffer: {}", written.error().message()));
     }
 }
 
@@ -184,7 +179,7 @@ void ServeCmif(Kernel& kernel, Session& session, const hipc::Message& request, s
     std::size_t end = raw_end;
     if (session.domain) {
         if (at + kDomainHeader > raw_end) {
-            Stop("a domain request without its domain header");
+            StopRequest("a domain request without its domain header");
         }
         const auto type = Load<std::uint8_t>(bytes, at);
         const auto data_size = Load<std::uint16_t>(bytes, at + 2);
@@ -196,18 +191,18 @@ void ServeCmif(Kernel& kernel, Session& session, const hipc::Message& request, s
             return;
         }
         if (type != kDomainSend) {
-            Stop(std::format("domain request type {}", type));
+            StopRequest(std::format("domain request type {}", type));
         }
         const auto found = session.objects.find(id);
         if (found == session.objects.end()) {
-            Stop(std::format("a request to object {} of a {} domain, which has no such object", id,
-                             session.object->Name()));
+            StopRequest(std::format("a request to object {} of a {} domain, which has no such object", id,
+                                    session.object->Name()));
         }
         target = found->second;
         end = std::min(raw_end, at + data_size);
     }
     if (at + kCmifHeader > end || Load<std::uint32_t>(bytes, at) != kCmifIn) {
-        Stop(std::format("a CMIF request to {} without its SFCI header", target->Name()));
+        StopRequest(std::format("a CMIF request to {} without its SFCI header", target->Name()));
     }
     const auto command = Load<std::uint32_t>(bytes, at + 8);
     at += kCmifHeader;
@@ -221,7 +216,7 @@ void ServeControl(Kernel& kernel, Session& session, const hipc::Message& request
     const std::span<const std::byte> bytes = message;
     const std::size_t at = Align16(request.raw_offset);
     if (at + kCmifHeader > request.raw_offset + request.raw_size || Load<std::uint32_t>(bytes, at) != kCmifIn) {
-        Stop("a control request without its SFCI header");
+        StopRequest("a control request without its SFCI header");
     }
     const auto command = Load<std::uint32_t>(bytes, at + 8);
     const std::span<const std::byte> parameters = bytes.subspan(at + kCmifHeader);
@@ -230,7 +225,7 @@ void ServeControl(Kernel& kernel, Session& session, const hipc::Message& request
     switch (command) {
         case kConvertCurrentObjectToDomain:
             if (session.domain) {
-                Stop(std::format("converting a {} session that is a domain already", session.object->Name()));
+                StopRequest(std::format("converting a {} session that is a domain already", session.object->Name()));
             }
             session.domain = true;
             session.objects.emplace(session.next_object, session.object);
@@ -240,8 +235,8 @@ void ServeControl(Kernel& kernel, Session& session, const hipc::Message& request
             const auto id = Load<std::uint32_t>(parameters, 0);
             const auto found = session.objects.find(id);
             if (!session.domain || found == session.objects.end()) {
-                Stop(std::format("copying object {} out of a {} session, which has no such object", id,
-                                 session.object->Name()));
+                StopRequest(std::format("copying object {} out of a {} session, which has no such object", id,
+                                        session.object->Name()));
             }
             reply.moves.push_back(std::make_shared<Session>(found->second));
             break;
@@ -249,7 +244,7 @@ void ServeControl(Kernel& kernel, Session& session, const hipc::Message& request
         case kCloneCurrentObject:
         case kCloneCurrentObjectEx:
             if (session.domain) {
-                Stop(std::format("cloning a {} session that is a domain", session.object->Name()));
+                StopRequest(std::format("cloning a {} session that is a domain", session.object->Name()));
             }
             reply.moves.push_back(std::make_shared<Session>(session.object));
             break;
@@ -257,7 +252,7 @@ void ServeControl(Kernel& kernel, Session& session, const hipc::Message& request
             out(session.object->PointerBufferSize());
             break;
         default:
-            Stop(std::format("CMIF control command {} (to {})", command, session.object->Name()));
+            StopRequest(std::format("CMIF control command {} (to {})", command, session.object->Name()));
     }
     WriteCmifReply(kernel, session, std::move(reply), false, message);
 }
@@ -265,8 +260,8 @@ void ServeControl(Kernel& kernel, Session& session, const hipc::Message& request
 void ServeTipc(Kernel& kernel, Session& session, const hipc::Message& request, std::span<std::byte> message,
                std::uint64_t pid, Translated handles) {
     if (!session.object->SpeaksTipc()) {
-        Stop(std::format("a TIPC request (message type {}) to {}, which speaks CMIF", request.tag,
-                         session.object->Name()));
+        StopRequest(std::format("a TIPC request (message type {}) to {}, which speaks CMIF", request.tag,
+                                session.object->Name()));
     }
     const std::span<const std::byte> bytes = message;
     IpcContext ctx(kernel, request, bytes.subspan(request.raw_offset, request.raw_size), request.tag - kTipcFirst, pid,
@@ -283,6 +278,11 @@ void ServeTipc(Kernel& kernel, Session& session, const hipc::Message& request, s
 }
 
 }  // namespace
+
+void StopRequest(std::string subject) {
+    const BiwaCpu* const c = RunningCpu();
+    throw GuestStop(GuestStop::Kind::kIpc, 0, c != nullptr ? c->pc : 0, std::move(subject));
+}
 
 GuestBuffer IpcContext::Send(std::size_t i) const {
     return i < request_.sends.size() ? GuestBuffer{request_.sends[i].address, request_.sends[i].size} : GuestBuffer{};
@@ -336,8 +336,8 @@ void IpcContext::Write(const GuestBuffer& buffer, std::span<const std::byte> dat
 
 void IpcContext::WritePointer(std::size_t i, std::span<const std::byte> data) {
     if (request_.receive_list_type == hipc::kReceiveListMessageBuffer) {
-        Stop(std::format("{} command {}: pointer data into the message buffer itself (receive list type 1)", protocol,
-                         command_));
+        StopRequest(std::format("{} command {}: pointer data into the message buffer itself (receive list type 1)",
+                                protocol, command_));
     }
     const GuestBuffer entry = ReceiveList(i);
     const std::size_t size = std::min<std::size_t>(data.size(), entry.size);
@@ -361,7 +361,7 @@ void IpcContext::OutMoveHandle(std::shared_ptr<KernelObject> object) { moves_.pu
 void IpcContext::OutObject(std::shared_ptr<ServiceObject> object) { objects_.push_back(std::move(object)); }
 
 void IpcContext::NotImplemented(std::string_view service) const {
-    Stop(std::format("{} command {} of {} is not implemented", protocol, command_, service));
+    StopRequest(std::format("{} command {} of {} is not implemented", protocol, command_, service));
 }
 
 std::uint32_t Serve(Kernel& kernel, Session& session, std::span<std::byte> message, std::uint64_t pid) {
@@ -371,7 +371,7 @@ std::uint32_t Serve(Kernel& kernel, Session& session, std::span<std::byte> messa
     }
     Result<hipc::Message> request = hipc::Parse(message);
     if (!request) {
-        Stop(std::format("to {}: {}", session.object->Name(), request.error().message()));
+        StopRequest(std::format("to {}: {}", session.object->Name(), request.error().message()));
     }
     if (!BuffersUsable(kernel, *request)) {
         return kResultInvalidCurrentMemory;
@@ -392,7 +392,7 @@ std::uint32_t Serve(Kernel& kernel, Session& session, std::span<std::byte> messa
     } else if (tag >= kTipcFirst) {
         ServeTipc(kernel, session, *request, message, pid, std::move(*handles));
     } else {
-        Stop(std::format("message type {} to {}", tag, session.object->Name()));
+        StopRequest(std::format("message type {} to {}", tag, session.object->Name()));
     }
     return kResultSuccess;
 }

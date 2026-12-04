@@ -18,6 +18,7 @@
 #include "biwa/rt/address_space.h"
 #include "biwa/rt/handles.h"
 #include "biwa/rt/memory_map.h"
+#include "biwa/rt/system.h"
 
 // Horizon's kernel as guest code reaches it, through SVCs (docs/design/05-runtime-os.md, "SVCs"):
 // each SVC follows Horizon's rules, with Atmosphère's kernel as the reference. So far the process's
@@ -201,6 +202,8 @@ class Kernel {
     [[nodiscard]] MemoryMap& memory() { return memory_; }
     [[nodiscard]] const MemoryMap& memory() const { return memory_; }
     [[nodiscard]] HandleTable& handles() { return handles_; }
+    // What the console reports about itself, which services share.
+    [[nodiscard]] SystemState& system() { return system_; }
     // The object a request's handle names as the kernel takes it for IPC: the current thread's and
     // process's pseudo-handles name their objects. Null when it names nothing.
     [[nodiscard]] std::shared_ptr<KernelObject> ObjectForIpc(std::uint32_t handle) const;
@@ -410,6 +413,7 @@ class Kernel {
 
     ProcessInfo process_;
     std::shared_ptr<Process> process_object_ = std::make_shared<Process>();
+    SystemState system_;
     MemoryMap memory_;
     HandleTable handles_;
     mutable std::mutex mutex_;                // guards the fields below

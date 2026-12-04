@@ -110,6 +110,7 @@ Services are implemented on demand: command by command, as the games of ports re
 | `fsp-srv` | Real | RomFS from `romfs.bin`; DLC by data ID from `aoc/`; save data as a host folder (`save/`), with commit semantics; no SD card |
 | `hid` | Real | Shared memory layout, Pro Controller and handheld; [08](08-audio-input-media.md) |
 | `appletOE` and its interfaces | Real | Operation mode (docked by default), focus, message queue, launch parameters, desired language, `EnsureSaveData`; software keyboard and error applet later |
+| `apm` | Real | The performance mode follows the docked state (Boost docked, Normal handheld); the configuration a game sets for each mode is the system's, as on the console |
 | `acc:u0` | Real | One user, named in the config |
 | `set`, `set:sys` | Real | Language, region, reported system version |
 | `time:u` | Real | System clock from the host's UTC, steady clock, time zone rules |
@@ -121,12 +122,14 @@ Services are implemented on demand: command by command, as the games of ports re
 | `nifm`, `bsd:u`, `sfdnsres`, `ssl`, `friends`, `bcat` | Offline | No network |
 | `nfp:user`, `irs`, `ldn` | Offline | No amiibo, IR camera or local wireless |
 | `lm` | Real | OpenLogger; `ILogger::Log` writes each packet to Biwa's log as one line (severity, text, file, line, function); SetDestination accepted |
-| `pctl`, `prepo`, `caps:su`, `erpt`, `mm:u`, `apm`, `psm` | Accept | Answer success |
+| `pctl`, `prepo`, `caps:su`, `erpt`, `mm:u`, `psm` | Accept | Answer success |
 | `fatal:u` | Real | Stop with the game's error code and a guest backtrace |
 
 ## Reported system
 
 The system version Biwa reports is configurable and starts at the content meta's required system version or newer. It decides, among other things, which `sm:` protocol and HID shared memory layout the SDK uses, so services follow it.
+
+What the console reports about itself is kept in one place, the kernel's system state (`biwa/rt/system.h`), so that the services answering from it agree: the console is docked by default, so `apm` reports the performance mode Boost; `apm`'s performance configurations are kept there too.
 
 ## Open questions
 
