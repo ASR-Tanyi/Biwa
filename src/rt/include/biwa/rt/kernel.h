@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "biwa/a64/cpu.h"
@@ -101,6 +102,9 @@ struct ProcessInfo {
     std::uint64_t system_resource_size = 0;         // the NPDM's; svcMapPhysicalMemory needs some
     std::array<std::uint64_t, 4> random_entropy{};  // drawn once, when the process is made
     bool is_application = true;
+    // The services it may use (its NPDM's service access control), which sm: checks: a name
+    // ending in '*' stands for every name with that start.
+    std::vector<std::string> services{};
     // Its process ID: Horizon numbers its own processes up to 0x50, and an application started at
     // boot after its system applets comes around here.
     std::uint64_t process_id = 0x81;

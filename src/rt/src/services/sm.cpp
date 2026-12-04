@@ -2,13 +2,17 @@
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
 // sm:, the service manager: it hands out sessions to services by name (Horizon's sm; Atmosphère's
-// reimplementation is the reference). It speaks CMIF, and TIPC, which the SDK uses from system
-// 12.0.0 on, with the same commands.
+// reimplementation is the reference), each only if the process's NPDM allows it. It speaks CMIF,
+// and TIPC, which the SDK uses from system 12.0.0 on, with the same commands.
 
+#include <algorithm>
 #include <format>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 
+#include "biwa/rt/kernel.h"
 #include "services.h"
 
 namespace biwa::rt::services {
@@ -17,6 +21,7 @@ namespace {
 constexpr std::uint32_t kModule = 21;
 constexpr std::uint32_t kResultInvalidClient = MakeResult(kModule, 2);
 constexpr std::uint32_t kResultInvalidServiceName = MakeResult(kModule, 6);
+constexpr std::uint32_t kResultNotAllowed = MakeResult(kModule, 8);
 
 constexpr std::uint32_t kRegisterClient = 0;
 constexpr std::uint32_t kGetServiceHandle = 1;
@@ -34,6 +39,14 @@ std::optional<std::string> ServiceName(std::uint64_t bytes) {
         name += c;
     }
     return name;
+}
+
+// Whether the process's service access control (`services`, its NPDM's) lets it use `name`: an
+// entry ending in '*' allows every name with that start.
+bool Allowed(std::span<const std::string> services, std::string_view name) {
+    return std::ranges::any_of(services, [&](std::string_view entry) {
+        return entry.ends_with('*') ? name.starts_with(entry.substr(0, entry.size() - 1)) : entry == name;
+    });
 }
 
 class ServiceManager final : public ServiceObject {
@@ -54,6 +67,10 @@ class ServiceManager final : public ServiceObject {
                 const std::optional<std::string> name = ServiceName(ctx.In<std::uint64_t>(0));
                 if (!name) {
                     ctx.SetResult(kResultInvalidServiceName);
+                    return;
+                }
+                if (!Allowed(ctx.kernel().process().services, *name)) {
+                    ctx.SetResult(kResultNotAllowed);
                     return;
                 }
                 std::shared_ptr<ServiceObject> service = OpenService(*name);

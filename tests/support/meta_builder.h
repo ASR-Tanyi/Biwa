@@ -3,11 +3,14 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "support/pfs0_builder.h"
@@ -44,9 +47,12 @@ inline std::vector<std::byte> BuildCnmt(std::uint64_t title_id, std::uint32_t ve
     return out;
 }
 
-// main.npdm: META at 0, ACI0 at 0x80 (kernel capabilities at +0x40), ACID at 0x100.
+// main.npdm: META at 0, ACI0 at 0x80 (kernel capabilities at +0x40, then the service access
+// control: `services` it may use, then `hosted` ones), ACID at 0x100.
 inline std::vector<std::byte> BuildNpdm(const std::vector<std::uint32_t>& caps,
-                                        std::uint64_t program_id = 0x0100000000002000) {
+                                        std::uint64_t program_id = 0x0100000000002000,
+                                        const std::vector<std::string>& services = {},
+                                        const std::vector<std::string>& hosted = {}) {
     std::vector<std::byte> out(0x400);
     std::memcpy(out.data(), "META", 4);
     out[0x0C] = std::byte{0x07};  // 64-bit, address space type 3
@@ -56,8 +62,18 @@ inline std::vector<std::byte> BuildNpdm(const std::vector<std::uint32_t>& caps,
     PutU32(out, 0x18, 3);
     PutU32(out, 0x1C, 0x100000);
     std::memcpy(out.data() + 0x20, "Application", 11);
+    std::vector<std::byte> sac;
+    for (const auto& [names, host] : {std::pair{&services, 0x00U}, std::pair{&hosted, 0x80U}}) {
+        for (const std::string& name : *names) {
+            sac.push_back(static_cast<std::byte>(host | (name.size() - 1)));
+            for (const char c : name) {
+                sac.push_back(static_cast<std::byte>(c));
+            }
+        }
+    }
+    const std::size_t sac_at = 0x40 + (caps.size() * 4);
     PutU32(out, 0x70, 0x80);
-    PutU32(out, 0x74, static_cast<std::uint32_t>(0x40 + caps.size() * 4));
+    PutU32(out, 0x74, static_cast<std::uint32_t>(sac_at + sac.size()));
     PutU32(out, 0x78, 0x100);
     PutU32(out, 0x7C, 0x240);
 
@@ -68,6 +84,9 @@ inline std::vector<std::byte> BuildNpdm(const std::vector<std::uint32_t>& caps,
     for (std::size_t i = 0; i < caps.size(); ++i) {
         PutU32(out, 0x80 + 0x40 + i * 4, caps[i]);
     }
+    PutU32(out, 0x80 + 0x28, static_cast<std::uint32_t>(sac_at));
+    PutU32(out, 0x80 + 0x2C, static_cast<std::uint32_t>(sac.size()));
+    std::ranges::copy(sac, out.begin() + static_cast<std::ptrdiff_t>(0x80 + sac_at));
 
     std::memcpy(out.data() + 0x100 + 0x200, "ACID", 4);
     PutU64(out, 0x100 + 0x210, program_id);

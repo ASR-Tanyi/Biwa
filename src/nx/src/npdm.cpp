@@ -109,6 +109,20 @@ Result<Npdm> ParseNpdm(std::span<const std::byte> bytes) {
         std::memcpy(descriptors.data(), kc->data(), descriptors.size() * 4);
     }
     npdm.capabilities = DecodeKernelCapabilities(descriptors);
+    const Result<std::span<const std::byte>> sac = Part(*aci, 0x28, 0, 0, "ACI0 service access control");
+    if (!sac) {
+        return std::unexpected(sac.error());
+    }
+    for (std::size_t at = 0; at < sac->size();) {  // entries: a control byte (bit 7 host, bits 0-2 size - 1), the name
+        const auto control = static_cast<std::uint8_t>((*sac)[at]);
+        const std::size_t size = (control & 7U) + 1;
+        if (at + 1 + size > sac->size()) {
+            return Fail(Errc::kCorrupt, "NPDM: an ACI0 service access entry goes past its end");
+        }
+        std::string name = Text(sac->subspan(at + 1, size));
+        ((control & 0x80U) != 0 ? npdm.hosted_services : npdm.services).push_back(std::move(name));
+        at += 1 + size;
+    }
 
     const Result<std::span<const std::byte>> acid = Part(bytes, 0x78, 0, 0x240, "ACID");
     if (!acid) {

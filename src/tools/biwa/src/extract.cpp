@@ -245,6 +245,7 @@ Json NpdmJson(const nx::Npdm& npdm) {
         json["cores"] = {{"min", caps.thread_info->min_core}, {"max", caps.thread_info->max_core}};
     }
     json["svcs"] = std::move(svcs);
+    json["services"] = npdm.services;
     auto optional = [&](std::string_view key, const std::optional<std::uint32_t>& value) {
         json[key] = value ? Json(*value) : Json(nullptr);
     };

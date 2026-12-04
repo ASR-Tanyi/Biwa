@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "support/meta_builder.h"
@@ -52,6 +53,17 @@ TEST(NpdmTest, ReadsMetaAndCapabilities) {
     EXPECT_EQ(caps.descriptors.size(), 6u);
 }
 
+// ACI0's service access control: the services it may use and host, a '*' at the end standing for
+// every name with that start, as the NPDM writes it.
+TEST(NpdmTest, ReadsTheServicesItMayUse) {
+    const auto npdm =
+        biwa::nx::ParseNpdm(BuildNpdm({}, 0x0100000000002000, {"lm", "appletOE", "pctl", "time:*"}, {"biwa:srv"}));
+    ASSERT_TRUE(npdm.has_value()) << npdm.error();
+    EXPECT_EQ(npdm->services, (std::vector<std::string>{"lm", "appletOE", "pctl", "time:*"}));
+    EXPECT_EQ(npdm->hosted_services, std::vector<std::string>{"biwa:srv"});
+    EXPECT_TRUE(biwa::nx::ParseNpdm(BuildNpdm({}))->services.empty());
+}
+
 TEST(NpdmTest, RejectsWhatDoesNotFit) {
     EXPECT_EQ(biwa::nx::ParseNpdm(std::vector<std::byte>(0x80)).error().code(), Errc::kInvalidArgument);
     std::vector<std::byte> bytes = BuildNpdm({});
@@ -59,6 +71,12 @@ TEST(NpdmTest, RejectsWhatDoesNotFit) {
     EXPECT_EQ(biwa::nx::ParseNpdm(bytes).error().code(), Errc::kCorrupt);
     bytes = BuildNpdm({});
     bytes[0x100 + 0x200] = std::byte{'X'};
+    EXPECT_EQ(biwa::nx::ParseNpdm(bytes).error().code(), Errc::kCorrupt);
+    bytes = BuildNpdm({}, 0x0100000000002000, {"lm"});
+    bytes[0x80 + 0x40] = std::byte{0x07};  // a name of 8 characters, in an entry of 3 bytes
+    EXPECT_EQ(biwa::nx::ParseNpdm(bytes).error().code(), Errc::kCorrupt);
+    bytes = BuildNpdm({}, 0x0100000000002000, {"lm"});
+    PutU32(bytes, 0x80 + 0x2C, 0x100);  // service access control past ACI0's end
     EXPECT_EQ(biwa::nx::ParseNpdm(bytes).error().code(), Errc::kCorrupt);
 }
 

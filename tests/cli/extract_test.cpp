@@ -118,6 +118,7 @@ TEST(CliExtractTest, WritesTheExefsModulesAndManifest) {
     EXPECT_EQ((*npdm)["program_id"], "0100000000004000");
     EXPECT_EQ((*npdm)["main_thread"]["priority"], 44);
     EXPECT_EQ((*npdm)["thread_priorities"]["lowest"], 59);
+    EXPECT_EQ((*npdm)["services"], biwa::Json::array({"lm", "time:*"}));
 
     const auto manifest = biwa::ReadJson(work / "manifest.json");
     ASSERT_TRUE(manifest.has_value()) << manifest.error();

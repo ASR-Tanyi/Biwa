@@ -49,8 +49,8 @@ inline constexpr std::uint64_t kApplicationMemorySize = std::uint64_t{3285} << 2
 
 // The process as the work folder's npdm.json describes it (program ID, core and priority masks,
 // the main thread's priority, core and stack size, the handle table's size, whether it is an
-// application), with kApplicationMemorySize and fresh random entropy. Errc::kNotFound / kIo for the
-// file, Errc::kCorrupt for what does not fit.
+// application, the services it may use), with kApplicationMemorySize and fresh random entropy. Errc::kNotFound / kIo
+// for the file, Errc::kCorrupt for what does not fit.
 Result<ProcessInfo> ReadProcessInfo(const std::filesystem::path& work);
 
 // Maps the executable's modules (`modules`, from biwa_modules; `files[i]` is modules[i]'s) as

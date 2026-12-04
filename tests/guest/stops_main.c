@@ -22,7 +22,7 @@ enum {
     kThread = 7,    // a read of free memory on a second thread
     kPanic = 8,     // svcOutputDebugString, a notification svcBreak (which returns), then a panic
     kPort = 9,      // svcConnectToNamedPort to a port the runtime does not have
-    kService = 10,  // sm: GetServiceHandle of a service it does not have
+    kService = 10,  // sm: GetServiceHandle of a service the NPDM allows that the runtime does not have
     kCommand = 11,  // a CMIF command the test service does not know
 };
 enum { kHeapRegion = 4, kStackRegion = 14, kStackRegionSize = 15, kProgramId = 18, kResourceLimit = 9 };
@@ -182,7 +182,7 @@ __attribute__((noinline)) static void Stop(int which) {
             sink = ConnectToNamedPort("nope:").result;
             break;
         case kService:
-            sink = GetService(ConnectToNamedPort("sm:").value, "nosuch");
+            sink = GetService(ConnectToNamedPort("sm:").value, "biwanope");
             break;
         case kCommand: {
             const Req plain = {.type = kCmifRequest};

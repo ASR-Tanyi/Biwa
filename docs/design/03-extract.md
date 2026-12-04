@@ -58,7 +58,8 @@ One per title:
   romfs.bin            the RomFS with the update applied, decrypted, in the standard RomFS layout
   aoc/<index>.bin      DLC RomFS images, numbered from the application's ID + 0x1000
   control/             control.nacp, icon_<language>.jpg (the update's, when there is one)
-  npdm.json            main thread priority, stack size, ideal core, address space type, SVC mask
+  npdm.json            main thread priority, stack size, ideal core, address space type, SVC mask,
+                       the services it may use (ACI0's service access control)
 ```
 
 Later tools add `lift/`, `gen/`, `build/`, `coverage/`, `nro/`, `shaders/`, `save/` and `logs/`. Their formats are in the documents for those tools.

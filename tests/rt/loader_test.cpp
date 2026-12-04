@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <string>
 #include <vector>
 
 #include "biwa/a64/a64_sem.h"
@@ -149,7 +150,7 @@ TEST(ProcessInfoTest, ReadsTheWorkFoldersNpdm) {
             "is_64bit": true, "address_space_type": 3,
             "main_thread": {"priority": 44, "core": 1, "stack_size": 1048576}, "system_resource_size": 0,
             "thread_priorities": {"highest": 24, "lowest": 59}, "cores": {"min": 0, "max": 2},
-            "svcs": [1, 2], "kernel_version": null, "handle_table_size": )" +
+            "svcs": [1, 2], "services": ["lm", "time:*"], "kernel_version": null, "handle_table_size": )" +
                                                  handles + R"(, "program_type": null, "debug_flags": null})";
     };
     write("512");
@@ -162,6 +163,7 @@ TEST(ProcessInfoTest, ReadsTheWorkFoldersNpdm) {
     EXPECT_EQ(process->ideal_core, 1);
     EXPECT_EQ(process->main_stack_size, 0x10'0000U);
     EXPECT_EQ(process->handle_table_size, 512U);
+    EXPECT_EQ(process->services, (std::vector<std::string>{"lm", "time:*"}));
     EXPECT_TRUE(process->is_application);
     EXPECT_EQ(process->memory_size, std::uint64_t{3285} << 20);
     EXPECT_NE(process->random_entropy, biwa::rt::ReadProcessInfo(work.path())->random_entropy);
@@ -170,6 +172,12 @@ TEST(ProcessInfoTest, ReadsTheWorkFoldersNpdm) {
     EXPECT_EQ(biwa::rt::ReadProcessInfo(work.path())->handle_table_size, 0U);
     write("\"512\"");
     EXPECT_EQ(biwa::rt::ReadProcessInfo(work.path()).error().code(), biwa::Errc::kCorrupt);
+    std::ofstream(work / "npdm.json") << R"({"program_id": "0100000000010000",
+        "main_thread": {"priority": 44, "core": 1, "stack_size": 1048576}})";  // an older extract's
+    const biwa::Result<biwa::rt::ProcessInfo> older = biwa::rt::ReadProcessInfo(work.path());
+    ASSERT_FALSE(older);
+    EXPECT_EQ(older.error().code(), biwa::Errc::kCorrupt);
+    EXPECT_NE(older.error().message().find("extract again"), std::string::npos);
 }
 
 }  // namespace

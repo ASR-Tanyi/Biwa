@@ -106,7 +106,7 @@ Services are implemented on demand: command by command, as the games of ports re
 
 | Service | Level | Notes |
 |---|---|---|
-| `sm:` | Real | CMIF and TIPC: RegisterClient, GetServiceHandle (the name checked as Horizon's `sm:` checks it; `InvalidClient` before RegisterClient), DetachClient |
+| `sm:` | Real | CMIF and TIPC: RegisterClient, GetServiceHandle (the name checked as Horizon's `sm:` checks it; `InvalidClient` before RegisterClient; `NotAllowed` for a service the NPDM's service access control does not list, which the SDK relies on when it tries the privileged `pctl:*`), DetachClient |
 | `fsp-srv` | Real | RomFS from `romfs.bin`; DLC by data ID from `aoc/`; save data as a host folder (`save/`), with commit semantics; no SD card |
 | `hid` | Real | Shared memory layout, Pro Controller and handheld; [08](08-audio-input-media.md) |
 | `appletOE` and its interfaces | Real | Operation mode (docked by default), focus, message queue, launch parameters, desired language, `EnsureSaveData`; software keyboard and error applet later. So far what the SDK's `nn::oe::Initialize` uses: the application proxy and its interfaces, the message event with the launch's first message (focus changed, in focus), the operation and performance modes, the applet resource user ID (the process ID), foreground rights, focus handling, and the never-signaled suspended-tick and GPU-error events |

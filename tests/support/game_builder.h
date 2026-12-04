@@ -61,9 +61,10 @@ inline NcaBuildSection ExefsSection(std::uint8_t main_seed, std::uint64_t title_
     NsoBuildOptions rtld = main;
     rtld.segments[1] = Bytes("rtld rodata");
     rtld.build_id_seed = 0x77;
-    return Pfs0Section({{"main", BuildNso(main)},
-                        {"main.npdm", BuildNpdm({(3u << 24) | (28u << 10) | (59u << 4) | 0x7}, title_id)},
-                        {"rtld", BuildNso(rtld)}});
+    return Pfs0Section(
+        {{"main", BuildNso(main)},
+         {"main.npdm", BuildNpdm({(3u << 24) | (28u << 10) | (59u << 4) | 0x7}, title_id, {"lm", "time:*"})},
+         {"rtld", BuildNso(rtld)}});
 }
 
 // A RomFS section (IVFC, AES-CTR) built from `hashed`.

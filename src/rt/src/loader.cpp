@@ -113,6 +113,11 @@ Result<ProcessInfo> ReadProcessInfo(const std::filesystem::path& work) {
         if (const Json& type = json->value("program_type", Json()); !type.is_null()) {
             process.is_application = type.get<std::uint32_t>() == 1;
         }
+        if (!json->contains("services")) {
+            return Failf(Errc::kCorrupt, "{}: no services (from a biwa extract older than this runtime): extract again",
+                         PathText(path));
+        }
+        process.services = json->at("services").get<std::vector<std::string>>();
     } catch (const Json::exception& e) {
         return Failf(Errc::kCorrupt, "{}: {}", PathText(path), e.what());
     }

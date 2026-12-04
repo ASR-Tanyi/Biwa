@@ -48,6 +48,10 @@ struct Npdm {
     std::uint64_t program_id_min = 0;  // ACID
     std::uint64_t program_id_max = 0;
     KernelCapabilities capabilities;  // ACI0's
+    // ACI0's service access control: the services it may use, and those it may host. A name ending
+    // in '*' stands for every name that starts with what comes before it.
+    std::vector<std::string> services;
+    std::vector<std::string> hosted_services;
 };
 
 // Errc::kInvalidArgument if `bytes` is not an NPDM; Errc::kCorrupt for parts that do not fit.

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
-// The runtime's services as the SDK uses them, each through sm: as a game gets it: apm (the
-// performance mode follows the docked state; configurations are kept for the system), and
-// appletOE as far as the SDK's oe initialization goes (the application proxy and its interfaces,
-// the first message, the modes as apm's). Returns 0 when all is as the console does it, else the
-// number of the check that failed.
+// The runtime's services as the SDK uses them, each through sm: as a game gets it, as far as its
+// NPDM allows (guest_pack's: aoc:u, apm, appletOE, biwa*, ectx:aw, lm, pctl): apm (the performance
+// mode follows the docked state; configurations are kept for the system), and appletOE as far as
+// the SDK's oe initialization goes (the application proxy and its interfaces, the first message,
+// the modes as apm's). Returns 0 when all is as the console does it, else the number of the check
+// that failed.
 
 #include "ipc.h"
 
-enum { kSuccess = 0, kTimedOut = 0xEA01, kAmNoMessage = 0x680 };
+enum { kSuccess = 0, kTimedOut = 0xEA01, kAmNoMessage = 0x680, kSmNotAllowed = 0x1015 };
 enum { kDocked = 1, kInFocus = 1, kFocusStateChanged = 15, kProcessId = 0x81 };
 enum { kNormal = 0, kBoost = 1 };
 enum { kDefaultConfiguration = 0x00020003, kDockedConfiguration = 0x92220007 };
@@ -39,6 +40,17 @@ int main(void) {
     const Req plain = {.type = kCmifRequest};
     const Pair sm = ConnectToNamedPort("sm:");
     CHECK(1, sm.result == kSuccess);
+
+    // sm: hands out what the NPDM lists, a '*' standing for any end; nothing else, even a name
+    // that starts like a listed one.
+    CHECK(2, GetService(sm.value, "biwatest") != 0);
+    Req get = {0};
+    const uint64_t privileged = ServiceName("pctl:s");
+    Reply denied = CallTipc(sm.value, &get, 1, &privileged, 8);
+    CHECK(3, denied.svc == kSuccess && denied.result == kSmNotAllowed && denied.nmoves == 0);
+    const uint64_t unlisted = ServiceName("time:u");
+    denied = CallTipc(sm.value, &get, 1, &unlisted, 8);
+    CHECK(4, denied.result == kSmNotAllowed);
 
     // apm: docked, so Boost; the configuration of each mode is the console's default until set,
     // and a set one is the system's, so a second session sees it.
