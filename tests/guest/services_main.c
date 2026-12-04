@@ -5,8 +5,9 @@
 // NPDM allows (guest_pack's: aoc:u, apm, appletOE, biwa*, ectx:aw, lm, pctl, time:u): apm (the
 // performance mode follows the docked state; configurations are kept for the system), appletOE as
 // far as the SDK's oe initialization goes (the application proxy and its interfaces, the first
-// message, the modes as apm's), what the SDK's initialization gets of aoc:u, ectx:aw and pctl, and
-// time:u's shared memory with the clocks, through svcMapSharedMemory and svcUnmapSharedMemory.
+// message, the modes as apm's), what the SDK's initialization gets of aoc:u, ectx:aw and pctl,
+// time:u's shared memory with the clocks, through svcMapSharedMemory and svcUnmapSharedMemory, and
+// a transfer memory a service keeps.
 // Returns 0 when all is as the console does it, else the number of the check that failed.
 
 #include "ipc.h"
@@ -20,7 +21,7 @@ enum {
     kInvalidMemoryRegion = 0xDC01,
     kInvalidHandle = 0xE401,
 };
-enum { kRead = 1, kReadWrite = 3, kStateFree = 0, kStateShared = 6 };
+enum { kRead = 1, kReadWrite = 3, kStateFree = 0, kStateShared = 6, kLocked = 1 };
 enum { kDocked = 1, kInFocus = 1, kFocusStateChanged = 15, kProcessId = 0x81 };
 enum { kNormal = 0, kBoost = 1 };
 enum { kDefaultConfiguration = 0x00020003, kDockedConfiguration = 0x92220007 };
@@ -75,6 +76,18 @@ static uint32_t UnmapShared(uint32_t handle, uint64_t address, uint64_t size) {
     __asm__ volatile("svc #0x14" : "+r"(x0) : "r"(x1), "r"(x2) : "memory");
     return (uint32_t)x0;
 }
+
+static uint32_t CreateTransferMemory(uint32_t* handle, uint64_t address, uint64_t size, uint32_t permission) {
+    register uint64_t x0 __asm__("x0");
+    register uint64_t x1 __asm__("x1") = address;
+    register uint64_t x2 __asm__("x2") = size;
+    register uint64_t x3 __asm__("x3") = permission;
+    __asm__ volatile("svc #0x15" : "=r"(x0), "+r"(x1) : "r"(x2), "r"(x3) : "memory");
+    *handle = (uint32_t)x1;
+    return (uint32_t)x0;
+}
+
+static uint8_t lent[0x1000] __attribute__((aligned(0x1000)));  // a .bss page to lend
 
 static uint64_t Ticks(void) {
     uint64_t ticks;
@@ -283,5 +296,25 @@ int main(void) {
     CHECK(114, MapShared(clocks, elsewhere, 0x1000, kRead) == kSuccess && Load64(elsewhere + 0x60) == user_offset);
     CHECK(115, ((const volatile uint32_t*)elsewhere)[0] == 1 && UnmapShared(clocks, elsewhere, 0x1000) == kSuccess);
     CHECK(116, CloseHandle(clocks) == kSuccess && CloseHandle(time) == kSuccess);
+
+    // A transfer memory a service keeps (biwatest's holder): the pages stay lent after the
+    // process's handle closes, until the service lets it go.
+    lent[0] = 0x5A;
+    uint32_t transfer = 0;
+    CHECK(120, CreateTransferMemory(&transfer, (uint64_t)lent, sizeof lent, kRead) == kSuccess);
+    Req give = {.type = kCmifRequest, .ncopies = 1};
+    give.copies[0] = transfer;
+    reply = CallCmif(biwatest, &give, 13, 0, 0, 0);
+    CHECK(121, reply.result == kSuccess && reply.nmoves == 1);
+    const uint32_t holder = reply.moves[0];
+    reply = CallCmif(holder, &plain, 0, 0, 0, 20);
+    uint64_t held_size = 0;
+    __builtin_memcpy(&held_size, reply.out + 8, 8);
+    CHECK(122, reply.result == kSuccess && U64(&reply) == (uint64_t)lent && held_size == sizeof lent &&
+                   Get32(reply.out + 16) == kRead);
+    CHECK(123, CloseHandle(transfer) == kSuccess && Query((uint64_t)lent).attribute == kLocked && lent[0] == 0x5A);
+    CHECK(124, Query((uint64_t)lent).permission == kRead && CloseHandle(holder) == kSuccess);
+    CHECK(125, Query((uint64_t)lent).attribute == 0 && Query((uint64_t)lent).permission == kReadWrite);
+    lent[1] = 0xA5;
     return 0;
 }

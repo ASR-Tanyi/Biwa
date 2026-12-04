@@ -3,12 +3,15 @@
 
 // biwatest: Biwa's own service, for its IPC test (tests/guest/ipc_main.c), with a command for each
 // kind of thing a request can carry: parameters, every buffer kind, handles copied and moved both
-// ways, the client's process ID, and objects (sessions or a domain's); and the host's time, which
-// the services test (tests/guest/services_main.c) checks time:u's clocks against.
+// ways, the client's process ID, and objects (sessions or a domain's); and, for the services test
+// (tests/guest/services_main.c), the host's time to check time:u's clocks against and an object
+// that keeps a transfer memory.
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <memory>
+#include <utility>
 #include <vector>
 
 #include "biwa/rt/kernel.h"
@@ -36,6 +39,30 @@ class Counter final : public ServiceObject {
 
    private:
     std::uint32_t count_ = 0;
+};
+
+// Keeps the object a request copied to it until it closes, as a service keeps a transfer memory.
+class Holder final : public ServiceObject {
+   public:
+    explicit Holder(std::shared_ptr<KernelObject> held) : held_(std::move(held)) {}
+    [[nodiscard]] std::string_view Name() const override { return "biwatest::IHolder"; }
+
+    void Invoke(IpcContext& ctx) override {
+        switch (ctx.command()) {
+            case 0: {  // -> u64 address, u64 size, u32 the process's permission: the transfer memory's, or 0s
+                const auto* memory = dynamic_cast<const TransferMemory*>(held_.get());
+                ctx.Out(0, memory != nullptr ? memory->address() : 0);
+                ctx.Out(8, memory != nullptr ? memory->size() : 0);
+                ctx.Out(16, memory != nullptr ? memory->permission() : 0);
+                return;
+            }
+            default:
+                ctx.NotImplemented(Name());
+        }
+    }
+
+   private:
+    std::shared_ptr<KernelObject> held_;
 };
 
 std::uint32_t Kind(const KernelObject* object) {
@@ -128,6 +155,9 @@ class TestService final : public ServiceObject {
                 ctx.Out(0, static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::seconds>(now).count()));
                 return;
             }
+            case 13:  // OpenHolder: an object keeping the copied handle's object until it closes
+                ctx.OutObject(std::make_shared<Holder>(ctx.CopyHandle(0)));
+                return;
             default:
                 ctx.NotImplemented(Name());
         }
