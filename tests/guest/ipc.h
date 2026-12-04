@@ -212,6 +212,16 @@ static inline uint32_t SendSyncRequestWithUserBuffer(uint64_t address, uint64_t 
     return (uint32_t)x0;
 }
 
+// svcWaitSynchronization on one handle without waiting: success when it is signaled, else TimedOut.
+static inline uint32_t Poll(uint32_t handle) {
+    register uint64_t x0 __asm__("x0");
+    register uint64_t x1 __asm__("x1") = (uint64_t)&handle;
+    register uint64_t x2 __asm__("x2") = 1;
+    register uint64_t x3 __asm__("x3") = 0;
+    __asm__ volatile("svc #0x18" : "=r"(x0), "+r"(x1) : "r"(x2), "r"(x3), "m"(handle) : "memory");
+    return (uint32_t)x0;
+}
+
 static inline uint32_t CloseHandle(uint32_t handle) {
     register uint64_t x0 __asm__("x0") = handle;
     __asm__ volatile("svc #0x16" : "+r"(x0) : : "memory");

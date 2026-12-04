@@ -172,6 +172,10 @@ class Event : public KernelObject {
     std::shared_ptr<ReadableEvent> readable = std::make_shared<ReadableEvent>();
 };
 
+// The process itself (Horizon's KProcess) as an object: what the current process's pseudo-handle
+// names when a request copies it to a service.
+class Process : public KernelObject {};
+
 // svcCreateThread's and svcSetThreadCoreMask's special cores.
 inline constexpr std::int32_t kIdealCoreDontCare = -1;
 inline constexpr std::int32_t kIdealCoreUseProcessValue = -2;
@@ -197,6 +201,9 @@ class Kernel {
     [[nodiscard]] MemoryMap& memory() { return memory_; }
     [[nodiscard]] const MemoryMap& memory() const { return memory_; }
     [[nodiscard]] HandleTable& handles() { return handles_; }
+    // The object a request's handle names as the kernel takes it for IPC: the current thread's and
+    // process's pseudo-handles name their objects. Null when it names nothing.
+    [[nodiscard]] std::shared_ptr<KernelObject> ObjectForIpc(std::uint32_t handle) const;
 
     // Starts the process as Horizon's KProcess::Run does, once the modules are mapped:
     // - the process-local region (svcGetInfo's UserExceptionContextAddress), the first 0x200 bytes
@@ -402,6 +409,7 @@ class Kernel {
     Result<std::uint64_t> CreateThreadLocalRegion();
 
     ProcessInfo process_;
+    std::shared_ptr<Process> process_object_ = std::make_shared<Process>();
     MemoryMap memory_;
     HandleTable handles_;
     mutable std::mutex mutex_;                // guards the fields below

@@ -167,6 +167,16 @@ std::shared_ptr<Thread> Kernel::ThreadOf(std::uint32_t handle) const {
     return handle == kCurrentThreadHandle ? t_current : handles_.Get<Thread>(handle);
 }
 
+std::shared_ptr<KernelObject> Kernel::ObjectForIpc(std::uint32_t handle) const {
+    if (handle == kCurrentThreadHandle) {
+        return t_current;
+    }
+    if (handle == kCurrentProcessHandle) {
+        return process_object_;
+    }
+    return handles_.Get(handle);
+}
+
 Kernel::~Kernel() {
     const std::scoped_lock lock(mutex_);
     for (const std::shared_ptr<Thread>& thread : threads_) {

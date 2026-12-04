@@ -148,22 +148,29 @@ struct Translated {
     std::vector<std::shared_ptr<KernelObject>> moved;
 };
 
-// The request's handles, as the kernel translates them before the server sees them: a moved one
-// leaves the client's table. Nothing when one names no object.
+// The request's handles, as the kernel translates them before the server sees them: a copied one
+// may be the current thread's or process's pseudo-handle; a moved one may not, and leaves the
+// client's table. Handle 0 passes as no object. Nothing when another handle names no object.
 std::optional<Translated> TranslateHandles(Kernel& kernel, const hipc::Message& request) {
     Translated handles;
     for (const std::uint32_t handle : request.copy_handles) {
-        handles.copied.push_back(kernel.handles().Get(handle));  // a pseudo-handle has no object yet
+        std::shared_ptr<KernelObject> object = handle != 0 ? kernel.ObjectForIpc(handle) : nullptr;
+        if (handle != 0 && object == nullptr) {
+            return std::nullopt;
+        }
+        handles.copied.push_back(std::move(object));
     }
     for (const std::uint32_t handle : request.move_handles) {
-        std::shared_ptr<KernelObject> object = kernel.handles().Get(handle);
-        if (object == nullptr) {
+        std::shared_ptr<KernelObject> object = handle != 0 ? kernel.handles().Get(handle) : nullptr;
+        if (handle != 0 && object == nullptr) {
             return std::nullopt;
         }
         handles.moved.push_back(std::move(object));
     }
     for (const std::uint32_t handle : request.move_handles) {
-        kernel.handles().Remove(handle);
+        if (handle != 0) {
+            kernel.handles().Remove(handle);
+        }
     }
     return handles;
 }

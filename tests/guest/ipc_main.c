@@ -3,9 +3,10 @@
 
 // IPC as Horizon's: sm: over TIPC and CMIF, then Biwa's test service over CMIF with parameters,
 // the client's process ID, every buffer kind (A, B, W, X with a receive list C, auto-select),
-// handles copied and moved both ways, objects as sessions (cloned, closed) and in a domain (made,
-// copied out, closed), a message in the guest's own buffer, the SVC errors, and a log line through
-// lm. Returns 0 when all is as Horizon does it, else the number of the check that failed.
+// handles copied and moved both ways (pseudo-handles and 0 among them), objects as sessions
+// (cloned, closed) and in a domain (made, given out with handles, copied out, closed), a message in
+// the guest's own buffer, the SVC errors, and a log line through lm. Returns 0 when all is as
+// Horizon does it, else the number of the check that failed.
 
 #include "ipc.h"
 
@@ -34,15 +35,6 @@ static Pair CreateEvent(void) {
     register uint64_t x2 __asm__("x2");
     __asm__ volatile("svc #0x45" : "=r"(x0), "=r"(x1), "=r"(x2) : : "memory");
     return (Pair){(uint32_t)x1, (uint32_t)x2};  // writable, readable
-}
-
-static uint32_t Poll(uint32_t handle) {
-    register uint64_t x0 __asm__("x0");
-    register uint64_t x1 __asm__("x1") = (uint64_t)&handle;
-    register uint64_t x2 __asm__("x2") = 1;
-    register uint64_t x3 __asm__("x3") = 0;
-    __asm__ volatile("svc #0x18" : "=r"(x0), "+r"(x1) : "r"(x2), "r"(x3), "m"(handle) : "memory");
-    return (uint32_t)x0;
 }
 
 static uint32_t U32(const Reply* reply) { return Get32(reply->out); }
@@ -175,6 +167,27 @@ int main(void) {
     reply = CallCmif(test, &plain, 8, 0, 0, 0);
     CHECK(34, reply.ncopies == 1 && Poll(reply.copies[0]) == kSuccess && CloseHandle(reply.copies[0]) == kSuccess);
 
+    // A copied handle may be the current process's or thread's pseudo-handle, or 0 (none); a moved
+    // one may be 0 but no pseudo-handle; any other handle that names nothing fails the call.
+    Req kind = {.type = kCmifRequest, .ncopies = 1};
+    kind.copies[0] = 0xFFFF8001;
+    reply = CallCmif(test, &kind, 10, 0, 0, 4);
+    CHECK(35, reply.svc == kSuccess && reply.result == kSuccess && U32(&reply) == 2);
+    kind.copies[0] = 0xFFFF8000;
+    reply = CallCmif(test, &kind, 10, 0, 0, 4);
+    CHECK(36, reply.svc == kSuccess && U32(&reply) == 1);
+    kind.copies[0] = 0;
+    reply = CallCmif(test, &kind, 10, 0, 0, 4);
+    CHECK(37, reply.svc == kSuccess && U32(&reply) == 0);
+    kind.copies[0] = 0x1234;
+    CHECK(38, CallCmif(test, &kind, 10, 0, 0, 4).svc == kInvalidHandle);
+    Req pseudo_move = {.type = kCmifRequest, .nmoves = 1};
+    pseudo_move.moves[0] = 0xFFFF8001;
+    const uint32_t pseudo_moved = CallCmif(test, &pseudo_move, 7, 0, 0, 4).svc;
+    pseudo_move.moves[0] = 0;
+    reply = CallCmif(test, &pseudo_move, 7, 0, 0, 4);
+    CHECK(39, pseudo_moved == kInvalidHandle && reply.svc == kSuccess && U32(&reply) == 0);
+
     // Objects as sessions: a sub-object, a clone of it (the same object), a close.
     reply = CallCmif(test, &plain, 5, 0, 0, 0);
     CHECK(40, reply.result == kSuccess && reply.nmoves == 1);
@@ -195,6 +208,9 @@ int main(void) {
     CHECK(46, CallCmif(clone, &plain, 0, 0, 0, 4).svc == kSessionClosed && CloseHandle(clone) == kSuccess);
     reply = CallCmif(counter, &plain, 1, 0, 0, 4);
     CHECK(47, U32(&reply) == 3);
+    reply = CallCmif(test, &plain, 11, 0, 0, 0);
+    CHECK(48, reply.result == kSuccess && reply.ncopies == 1 && reply.nmoves == 1 && Poll(reply.copies[0]) == kSuccess);
+    CHECK(49, CloseHandle(reply.copies[0]) == kSuccess && CloseHandle(reply.moves[0]) == kSuccess);
 
     // A domain: the session's object is 1; objects it gives out get IDs; one copied out to a
     // session of its own outlives its closing in the domain.
@@ -217,6 +233,17 @@ int main(void) {
     CHECK(56, SendSyncRequest(test2) == kSuccess);
     reply = CallCmif(copied, &plain, 0, 0, 0, 4);
     CHECK(57, U32(&reply) == 3);
+    // Closing one object leaves the domain's others; a domain's reply carries copied handles
+    // along with its objects' IDs.
+    reply = CallDomain(test2, 1, 0, five_six, 8, 4);
+    CHECK(58, reply.result == kSuccess && U32(&reply) == 11);
+    reply = CallDomain(test2, 1, 11, 0, 0, 0);
+    const uint32_t with_event = reply.object;
+    const int domain_copy = reply.result == kSuccess && reply.objects == 1 && reply.ncopies == 1 && reply.nmoves == 0 &&
+                            Poll(reply.copies[0]) == kSuccess && CloseHandle(reply.copies[0]) == kSuccess &&
+                            with_event != object;
+    reply = CallDomain(test2, with_event, 0, 0, 0, 4);
+    CHECK(59, domain_copy && reply.result == kSuccess && U32(&reply) == 1);
 
     // The guest's own buffer: whole pages.
     Cmif((uint32_t*)user_buffer, &plain, 0, numbers, 8, 0, 0);

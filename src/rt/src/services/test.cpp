@@ -35,6 +35,16 @@ class Counter final : public ServiceObject {
     std::uint32_t count_ = 0;
 };
 
+std::uint32_t Kind(const KernelObject* object) {
+    if (object == nullptr) {
+        return 0;
+    }
+    if (dynamic_cast<const Thread*>(object) != nullptr) {
+        return 1;
+    }
+    return dynamic_cast<const Process*>(object) != nullptr ? 2 : 3;
+}
+
 class TestService final : public ServiceObject {
    public:
     [[nodiscard]] std::string_view Name() const override { return "biwatest"; }
@@ -100,6 +110,16 @@ class TestService final : public ServiceObject {
                 ctx.Out(0, ctx.pid());
                 ctx.Out(8, std::uint32_t{ctx.sent_pid() ? 1U : 0U});
                 return;
+            case 10:  // -> u32 what the copied handle names: 0 nothing, 1 a thread, 2 the process, 3 else
+                ctx.Out(0, Kind(ctx.CopyHandle(0).get()));
+                return;
+            case 11: {  // OpenCounter, with a copied handle of a signaled event's readable end
+                auto event = std::make_shared<Event>();
+                ctx.kernel().Signal(*event);
+                ctx.OutCopyHandle(event->readable);
+                ctx.OutObject(std::make_shared<Counter>());
+                return;
+            }
             default:
                 ctx.NotImplemented(Name());
         }
