@@ -72,7 +72,7 @@ The ABI note, [`docs/notes/nvn-abi.md`](../notes/nvn-abi.md), fixes the ABI Biwa
 
 ## Vulkan requirements
 
-Vulkan 1.3 plus: `VK_KHR_push_descriptor`, `VK_EXT_extended_dynamic_state2` / `3` (as far as available), `VK_EXT_vertex_input_dynamic_state`, `VK_EXT_depth_clip_control`, `VK_EXT_custom_border_color`, `VK_EXT_transform_feedback`, `VK_EXT_conditional_rendering`, `VK_EXT_provoking_vertex`, `VK_EXT_index_type_uint8`, and `VK_EXT_external_memory_host` (optional). The runtime checks them at start-up and names any that are missing.
+The device (`biwa/gpu/device.h`) is a discrete GPU if the machine has one, else an integrated one, else any other (lavapipe in the tests). The Vulkan loader is opened through volk when NVN first needs the GPU, not when the executable starts, so a game runs up to that point on a machine without Vulkan and then stops saying why (`no Vulkan 1.3 device: ...`). Each device loads its own table of device functions. What the device must have: Vulkan 1.3 with dynamic rendering, synchronization2 and timeline semaphores, and `VK_KHR_push_descriptor`. Later, as the features that need them arrive: `VK_EXT_extended_dynamic_state2` / `3` (as far as available), `VK_EXT_vertex_input_dynamic_state`, `VK_EXT_depth_clip_control`, `VK_EXT_custom_border_color`, `VK_EXT_transform_feedback`, `VK_EXT_conditional_rendering`, `VK_EXT_provoking_vertex`, `VK_EXT_index_type_uint8`, and `VK_EXT_external_memory_host` (optional). A device without what is required is passed over, and when none is left the error names what each lacked.
 
 ## Threads
 

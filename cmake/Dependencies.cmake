@@ -52,6 +52,48 @@ set(CAPSTONE_BUILD_CSTOOL OFF CACHE BOOL "" FORCE)
 set(CAPSTONE_INSTALL OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(capstone)
 
+# Vulkan-Headers and volk at Vulkan SDK 1.4.363.0: the Vulkan API, and loading its entry points
+# from the driver when the game first needs them (no import library: an executable starts on a
+# machine without Vulkan and says so only then). Neither publishes release files, so each is cloned
+# at its tag, and the commit that comes out must be the one pinned here.
+find_package(Git REQUIRED)
+function(biwa_check_commit name commit)
+    string(TOUPPER ${name} upper)
+    if(FETCHCONTENT_SOURCE_DIR_${upper})
+        return()  # a local copy, chosen by whoever configures
+    endif()
+    execute_process(COMMAND ${GIT_EXECUTABLE} -C ${${name}_SOURCE_DIR} rev-parse HEAD
+        OUTPUT_VARIABLE head OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE result)
+    if(NOT result EQUAL 0 OR NOT head STREQUAL commit)
+        message(FATAL_ERROR "${name}: checked out '${head}', not the pinned commit ${commit}")
+    endif()
+endfunction()
+
+FetchContent_Declare(vulkan_headers
+    GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
+    GIT_TAG vulkan-sdk-1.4.363.0
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR none  # the headers only, not its CMake project
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+FetchContent_MakeAvailable(vulkan_headers)
+biwa_check_commit(vulkan_headers 6802bb4733b63ed5efd3adb308a6c885ef180ea1)
+add_library(biwa_vulkan_headers INTERFACE)
+target_include_directories(biwa_vulkan_headers SYSTEM INTERFACE ${vulkan_headers_SOURCE_DIR}/include)
+
+FetchContent_Declare(volk
+    GIT_REPOSITORY https://github.com/zeux/volk.git
+    GIT_TAG vulkan-sdk-1.4.363.0
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR none  # volk.c is built here
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+FetchContent_MakeAvailable(volk)
+biwa_check_commit(volk 54fc0d7a72887cbfc5b030d26897b2b40ac53fb8)
+add_library(biwa_volk STATIC ${volk_SOURCE_DIR}/volk.c)
+target_include_directories(biwa_volk SYSTEM PUBLIC ${volk_SOURCE_DIR})
+target_link_libraries(biwa_volk PUBLIC biwa_vulkan_headers ${CMAKE_DL_LIBS})
+
 if(BIWA_BUILD_TESTS)
     # GoogleTest 1.18.0
     FetchContent_Declare(googletest
