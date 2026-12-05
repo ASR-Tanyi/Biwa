@@ -63,7 +63,7 @@ static int Device(void) {
     nvnDeviceGetInteger(&device, NVN_DEVICE_INFO_API_MAJOR_VERSION, &value);
     CHECK(12, value == 53);
     nvnDeviceGetInteger(&device, NVN_DEVICE_INFO_API_MINOR_VERSION, &value);
-    CHECK(13, value == 311);
+    CHECK(13, value == 312);
     nvnDeviceGetInteger(&device, NVN_DEVICE_INFO_TEXTURE_DESCRIPTOR_SIZE, &value);
     CHECK(14, value == 32);
     nvnDeviceGetInteger(&device, NVN_DEVICE_INFO_RESERVED_TEXTURE_DESCRIPTORS, &value);

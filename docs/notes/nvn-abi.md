@@ -78,11 +78,18 @@ Each stage reads its bound textures and storage buffers from a driver constant b
 that Biwa keeps per stage with NVN's layout; its slots are confirmed from the first translated
 shaders and listed here then.
 
-## Values pending confirmation
+## Values
 
-Biwa's guest tests use these; each is checked against the first game that relies on it.
+Confirmed against NVN:
 
-- `nvnDeviceGetInteger`: the API version (major 53, minor 311 until the game's SDK says otherwise),
-  descriptor sizes (32 bytes each), reserved texture and sampler descriptors (256 each), alignments.
-- Enum values Biwa reads and writes: `NVN_FORMAT_RGBA8` = 37, `NVN_TEXTURE_TARGET_2D` = 1,
-  `NVN_DEPTH_FUNC_LESS` = 2 (a depth-stencil state's default).
+- `nvnDeviceGetInteger`: descriptor sizes (32 bytes each), reserved texture and sampler
+  descriptors (256 each).
+- `NVN_FORMAT_RGBA8` = 37, `NVN_TEXTURE_TARGET_2D` = 1, `NVN_DEPTH_FUNC_LESS` = 2 (a depth-stencil
+  state's default).
+
+Pending confirmation, each checked against the first game that relies on it:
+
+- The API version: major 53, minor 312, what consoles on that SDK line report. A game checks that
+  the major version is its own and the minor version at least its own, so a newer game may need a
+  higher minor version or major 55.
+- The other `nvnDeviceGetInteger` values (alignments, binding counts, command memory sizes).

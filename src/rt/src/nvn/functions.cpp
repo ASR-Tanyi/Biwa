@@ -69,7 +69,7 @@ Address DeviceGetProcAddress(Nvn& nvn, Address /*device*/, Address name) { retur
 // NVNdeviceInfo, as far as Biwa answers it.
 constexpr std::array<std::pair<std::int32_t, std::int32_t>, 23> kDeviceInfo = {{
     {0, 53},      // API_MAJOR_VERSION
-    {1, 311},     // API_MINOR_VERSION
+    {1, 312},     // API_MINOR_VERSION
     {2, 14},      // UNIFORM_BUFFER_BINDINGS_PER_STAGE
     {3, 65536},   // MAX_UNIFORM_BUFFER_SIZE
     {4, 256},     // UNIFORM_BUFFER_ALIGNMENT
