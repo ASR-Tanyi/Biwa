@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+// hid as an application uses it: CreateAppletResource and GetSharedMemoryHandle, the memory mapped
+// read-only with svcMapSharedMemory, player 1 a wired Pro Controller (style, colours, device type),
+// the settings and activations an application sends, and samples biwatest pushes as the input
+// would (one before the memory is mapped): each read back from the newest entry of player 1's
+// full-key ring buffer with its buttons, sticks and sampling number, the ring buffer wrapping
+// around and keeping the 17 newest; the keyboard's and touch screen's ring buffers with their
+// first sample. Returns 0 when all is as the console does it, else the number of the check that
+// failed.
+
+#include "ipc.h"
+
+enum { kSuccess = 0, kRead = 1, kHidSize = 0x40000 };
+enum { kLifoEntries = 17, kNpadEntry = 0x30, kKeyboardEntry = 0x38, kTouchEntry = 0x298 };
+enum { kButtonA = 1, kButtonB = 2, kButtonX = 4, kConnectedWired = 3 };
+
+#define CHECK(number, condition) \
+    do {                         \
+        if (!(condition)) {      \
+            return number;       \
+        }                        \
+    } while (0)
+
+static const uint64_t kAt = 0x1100000000ULL;  // where the memory is mapped
+static const uint64_t kPlayer1 = 0x1100000000ULL + 0x9A00;
+static const uint64_t kFullKey = 0x1100000000ULL + 0x9A00 + 0x28;  // player 1's full-key ring buffer
+static const uint64_t kKeyboard = 0x1100000000ULL + 0x3800;
+static const uint64_t kTouch = 0x1100000000ULL + 0x400;
+
+static uint32_t MapShared(uint32_t handle, uint64_t address, uint64_t size, uint32_t permission) {
+    register uint64_t x0 __asm__("x0") = handle;
+    register uint64_t x1 __asm__("x1") = address;
+    register uint64_t x2 __asm__("x2") = size;
+    register uint64_t x3 __asm__("x3") = permission;
+    __asm__ volatile("svc #0x13" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3) : "memory");
+    return (uint32_t)x0;
+}
+
+static uint64_t Load64(uint64_t address) { return *(const volatile uint64_t*)address; }
+static uint32_t Load32(uint64_t address) { return *(const volatile uint32_t*)address; }
+static int32_t LoadS32(uint64_t address) { return *(const volatile int32_t*)address; }
+
+// The entry `index` of player 1's full-key ring buffer.
+static uint64_t Npad(uint64_t index) { return kFullKey + 0x20 + (index * kNpadEntry); }
+
+// Pushes a sample of player 1 through biwatest.
+static uint32_t Push(uint32_t test, uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
+    const Req plain = {.type = kCmifRequest};
+    const struct {
+        uint64_t buttons;
+        int32_t sticks[4];
+    } in = {buttons, {lx, ly, rx, ry}};
+    return CallCmif(test, &plain, 16, &in, sizeof in, 0).result;
+}
+
+int main(void) {
+    const Req plain = {.type = kCmifRequest};
+    const Req with_pid = {.type = kCmifRequest, .send_pid = 1};
+    const Pair sm = ConnectToNamedPort("sm:");
+    const uint32_t hid = GetService(sm.value, "hid");
+    const uint32_t test = GetService(sm.value, "biwatest");
+    CHECK(1, hid != 0 && test != 0);
+    CHECK(2, Push(test, kButtonX, 0, 0, 0, 0) == kSuccess);  // before the memory is mapped
+
+    // The memory, mapped read-only.
+    const uint64_t aruid = 0x81;
+    Reply reply = CallCmif(hid, &with_pid, 0, &aruid, 8, 0);
+    CHECK(10, reply.result == kSuccess && reply.nmoves == 1);
+    const uint32_t resource = reply.moves[0];
+    reply = CallCmif(resource, &plain, 0, 0, 0, 0);
+    CHECK(11, reply.result == kSuccess && reply.ncopies == 1);
+    const uint32_t memory = reply.copies[0];
+    CHECK(12, MapShared(memory, kAt, kHidSize, kRead) == kSuccess);
+
+    // Player 1: a wired Pro Controller with its colours; its first sample at rest, then the one
+    // pushed before the mapping.
+    CHECK(20, Load32(kPlayer1) == 1 && Load32(kPlayer1 + 8) == 0 && Load32(kPlayer1 + 12) == 0x2D2D2D);
+    CHECK(21, Load32(kPlayer1 + 0x4188) == 1);  // device type: full key
+    CHECK(22, Load64(kFullKey + 8) == kLifoEntries && Load64(kFullKey + 0x18) == 2 && Load64(kFullKey + 0x10) == 2);
+    CHECK(23, Load64(Npad(1)) == 1 && Load64(Npad(1) + 8) == 1 && Load64(Npad(1) + 16) == 0);
+    CHECK(24, Load64(Npad(2)) == 2 && Load64(Npad(2) + 8) == 2 && Load64(Npad(2) + 16) == kButtonX);
+    CHECK(25, Load32(Npad(2) + 40) == kConnectedWired);
+
+    // What an application sends: activations, the styles and IDs it supports.
+    CHECK(30, CallCmif(hid, &with_pid, 11, &aruid, 8, 0).result == kSuccess);
+    CHECK(31, CallCmif(hid, &with_pid, 31, &aruid, 8, 0).result == kSuccess);
+    const struct {
+        uint32_t styles;
+        uint32_t pad;
+        uint64_t aruid;
+    } styles = {3, 0, aruid};
+    CHECK(32, CallCmif(hid, &with_pid, 100, &styles, sizeof styles, 0).result == kSuccess);
+    static const uint32_t ids[2] = {0, 0x20};
+    Req with_ids = {.type = kCmifRequest, .send_pid = 1, .nx = 1};
+    with_ids.x[0] = (Buf){(uint64_t)ids, sizeof ids};
+    CHECK(33, CallCmif(hid, &with_ids, 102, &aruid, 8, 0).result == kSuccess);
+    CHECK(34, CallCmif(hid, &with_pid, 103, &aruid, 8, 0).result == kSuccess);
+
+    // A sample with buttons and both sticks, read back from the newest entry.
+    CHECK(40, Push(test, kButtonA | kButtonB, 1000, -2000, 0x7FFF, -0x7FFF) == kSuccess);
+    const uint64_t tail = Load64(kFullKey + 0x10);
+    CHECK(41, tail == 3 && Load64(kFullKey + 0x18) == 3);
+    const uint64_t newest = Npad(tail);
+    CHECK(42, Load64(newest) == 3 && Load64(newest + 8) == 3 && Load64(newest + 16) == (kButtonA | kButtonB));
+    CHECK(43, LoadS32(newest + 24) == 1000 && LoadS32(newest + 28) == -2000);
+    CHECK(44, LoadS32(newest + 32) == 0x7FFF && LoadS32(newest + 36) == -0x7FFF);
+    CHECK(45, Load32(newest + 40) == kConnectedWired);
+
+    // Twenty more: the ring buffer wraps and holds the 17 newest, numbered in turn.
+    for (uint64_t i = 0; i < 20; ++i) {
+        CHECK(50, Push(test, i, 0, 0, 0, 0) == kSuccess);
+    }
+    const uint64_t last = Load64(kFullKey + 0x10);
+    CHECK(51, last == (3 + 20) % kLifoEntries && Load64(kFullKey + 0x18) == kLifoEntries);
+    CHECK(52, Load64(Npad(last)) == 23 && Load64(Npad(last) + 16) == 19);
+    for (uint64_t back = 0; back < kLifoEntries; ++back) {
+        const uint64_t entry = Npad((last + kLifoEntries - back) % kLifoEntries);
+        CHECK(53, Load64(entry) == 23 - back && Load64(entry + 8) == 23 - back);
+    }
+
+    // The keyboard's and touch screen's ring buffers: one sample each.
+    CHECK(60, Load64(kKeyboard + 8) == kLifoEntries && Load64(kKeyboard + 0x18) == 1);
+    CHECK(61, Load64(kKeyboard + 0x20 + (Load64(kKeyboard + 0x10) * kKeyboardEntry)) == 1);
+    CHECK(62, Load64(kTouch + 8) == kLifoEntries && Load64(kTouch + 0x18) == 1);
+    CHECK(63, Load64(kTouch + 0x20 + (Load64(kTouch + 0x10) * kTouchEntry)) == 1);
+    CHECK(64, CloseHandle(memory) == kSuccess && CloseHandle(resource) == kSuccess && CloseHandle(hid) == kSuccess);
+    return 0;
+}

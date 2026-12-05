@@ -32,7 +32,21 @@ std::shared_ptr<ServiceObject> MakeTimeService();                    // "time:u"
 std::shared_ptr<ServiceObject> MakeFileSystemProxy();                // "fsp-srv"
 std::shared_ptr<ServiceObject> MakeSettingsServer();                 // "set"
 std::shared_ptr<ServiceObject> MakeAccountService();                 // "acc:u0"
+std::shared_ptr<ServiceObject> MakeHidServer();                      // "hid"
 std::shared_ptr<ServiceObject> MakeTestService();                    // "biwatest", for tests/guest/ipc_main.c
+
+// What a controller gives in a sample, as hid's NpadCommonState has it: HidNpadButton bits and
+// the sticks' positions (-0x7FFF to 0x7FFF).
+struct NpadInput {
+    std::uint64_t buttons = 0;
+    std::int32_t stick_l_x = 0;
+    std::int32_t stick_l_y = 0;
+    std::int32_t stick_r_x = 0;
+    std::int32_t stick_r_y = 0;
+};
+// Pushes a sample of player 1's controller into hid's shared memory (made first, if no client has
+// asked for it yet).
+void PushNpadInput(Kernel& kernel, const NpadInput& input);
 
 // A log packet of lm (nn::diag's): "info: <text> (<file>:<line> <function>)".
 std::string FormatLogPacket(std::span<const std::byte> packet);

@@ -27,6 +27,7 @@ enum {
     kSharedTwice = 12,  // time:u's shared memory mapped at a second address while mapped at a first
     kTransferred = 13,  // a read of heap pages lent as transfer memory the process keeps no access to
     kInObject = 14,     // a domain request with an in-object the domain does not have
+    kSharedWrite = 15,  // a write to hid's shared memory, read-only for the process, after hid wrote it
 };
 enum { kHeapRegion = 4, kStackRegion = 14, kStackRegionSize = 15, kProgramId = 18, kResourceLimit = 9 };
 
@@ -233,6 +234,20 @@ __attribute__((noinline)) static void Stop(int which) {
             request.objects[0] = 99;
             Cmif(MessageBuffer(), &request, 15, 0, 0, 1, kDomainSend);
             sink = SendSyncRequest(test);
+            break;
+        }
+        case kSharedWrite: {
+            const uint32_t sm = ConnectToNamedPort("sm:").value;
+            const Req plain = {.type = kCmifRequest};
+            const Req with_pid = {.type = kCmifRequest, .send_pid = 1};
+            const uint64_t aruid = 0x81;
+            const Reply resource = CallCmif(GetService(sm, "hid"), &with_pid, 0, &aruid, 8, 0);
+            const Reply memory = CallCmif(resource.moves[0], &plain, 0, 0, 0, 0);
+            if (MapShared(memory.copies[0], 0x1100000000ULL, 0x40000, 1) == 0) {
+                const uint64_t sample[3] = {0, 0, 0};  // no buttons, the sticks at rest
+                CallCmif(GetService(sm, "biwatest"), &plain, 16, sample, sizeof sample, 0);
+                Write(0x1100000000ULL + 0x9A00, 1);
+            }
             break;
         }
         case kThread:

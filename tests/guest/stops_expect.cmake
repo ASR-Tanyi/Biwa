@@ -57,3 +57,6 @@ set(stop_transferred
 set(stop_in_object
     "biwa: thread 1: in-object 99 of a request to a biwatest domain, which has no such object at main\\+0x"
     "SVC 0x21 SendSyncRequest\\(0x[0-9a-f]+, [^)]*\\) did not return at main\\+0x")
+set(stop_shared_write
+    "biwa: thread 1: guest data abort: write to 0x1100009a00 \\(Shared r--, block 0x1100000000-0x1100040000\\)"
+    "SVC 0x21 SendSyncRequest\\(0x[0-9a-f]+, [^)]*\\) -> 0x0 at main\\+0x")

@@ -50,6 +50,9 @@ struct SystemState {
     // The save data file systems open: their folders; one file system at a time may have each.
     std::mutex save_mutex;
     std::set<std::filesystem::path> open_saves;
+    // hid's shared memory (the input), made when a client first asks for it.
+    std::mutex hid_mutex;
+    std::shared_ptr<SharedMemory> hid_memory;
 
     [[nodiscard]] std::uint32_t PerformanceMode() const {
         return docked ? kPerformanceModeBoost : kPerformanceModeNormal;

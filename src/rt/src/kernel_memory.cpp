@@ -394,6 +394,24 @@ void Kernel::UnmapPhysicalMemory(BiwaCpu& c) {
     c.x[0] = kResultSuccess;
 }
 
+void Kernel::UpdateSharedMemory(SharedMemory& memory, const std::function<void(std::span<std::byte>)>& update) {
+    const std::scoped_lock lock(mutex_);
+    const std::uint64_t at = memory.mapped_at;
+    if (at == 0) {
+        update(memory.bytes);
+        return;
+    }
+    const std::uint64_t size = memory.bytes.size();
+    const bool read_only = (memory.permission & kPermissionWrite) == 0;
+    if (read_only && !ProtectGuest(at, size, platform::Protection::kReadWrite)) {
+        return;  // mapped pages can be reprotected; nothing gets here
+    }
+    update({static_cast<std::byte*>(sem_host(at)), size});
+    if (read_only && !ProtectGuest(at, size, HostProtection(memory.permission))) {
+        return;
+    }
+}
+
 void Kernel::CreateTransferMemory(BiwaCpu& c) {
     const std::uint64_t address = c.x[1];
     const std::uint64_t size = c.x[2];

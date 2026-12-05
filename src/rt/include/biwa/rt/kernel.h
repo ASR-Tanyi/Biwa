@@ -7,10 +7,12 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -392,6 +394,9 @@ class Kernel {
     // svcUnmapSharedMemory (0x14): w0, x1, x2 as above, for where that memory is mapped
     // (InvalidMemoryRegion for other Shared pages). The pages become Free; their bytes go back to it.
     void UnmapSharedMemory(BiwaCpu& c);
+    // Lets a service change its shared memory where its bytes are: the guest's pages while it is
+    // mapped (writable to the host for the moment), else the memory's own copy. Under the lock.
+    void UpdateSharedMemory(SharedMemory& memory, const std::function<void(std::span<std::byte>)>& update);
     // svcCreateTransferMemory (0x15): x1, x2 = pages that may be transferred (Normal, CodeData,
     // AliasCodeData), read-write with no attribute; w3 = what the process keeps of them (None, R or
     // RW). Out: w1 = a TransferMemory's handle; the pages are Locked with that permission until it

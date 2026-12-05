@@ -226,6 +226,7 @@ biwa_guest_game(memory MAIN memory_main.c)
 biwa_guest_game(ipc MAIN ipc_main.c EXPECT ipc_expect.cmake)
 biwa_guest_game(services MAIN services_main.c)
 biwa_guest_game(fs MAIN fs_main.c ROMFS 1572864)
+biwa_guest_game(hid MAIN hid_main.c)
 biwa_guest_game(stops MAIN stops_main.c
     STOPS lent no_access read_only break svc info thread panic port service command shared_twice transferred
-          in_object)
+          in_object shared_write)

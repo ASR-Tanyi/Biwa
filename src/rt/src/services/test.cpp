@@ -5,7 +5,8 @@
 // kind of thing a request can carry: parameters, every buffer kind, handles copied and moved both
 // ways, the client's process ID, and objects (sessions or a domain's); and, for the services test
 // (tests/guest/services_main.c), the host's time to check time:u's clocks against and an object
-// that keeps a transfer memory; out pointers sized by the client's table, and in-objects.
+// that keeps a transfer memory; out pointers sized by the client's table, and in-objects; and, for
+// the input test (tests/guest/hid_main.c), samples of hid's player 1.
 
 #include <algorithm>
 #include <chrono>
@@ -175,6 +176,13 @@ class TestService final : public ServiceObject {
                 ctx.Out(2, second);
                 return;
             }
+            case 16:  // (u64 buttons, s32 left stick x, y, right stick x, y) a sample of hid's player 1
+                PushNpadInput(ctx.kernel(), {.buttons = ctx.In<std::uint64_t>(0),
+                                             .stick_l_x = ctx.In<std::int32_t>(8),
+                                             .stick_l_y = ctx.In<std::int32_t>(12),
+                                             .stick_r_x = ctx.In<std::int32_t>(16),
+                                             .stick_r_y = ctx.In<std::int32_t>(20)});
+                return;
             case 15: {  // (in-objects: counters of the domain) -> u32 the sum of their counts
                 std::uint32_t total = 0;
                 for (std::size_t i = 0; ctx.InObject(i) != nullptr; ++i) {
