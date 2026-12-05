@@ -5,12 +5,13 @@
 // kind of thing a request can carry: parameters, every buffer kind, handles copied and moved both
 // ways, the client's process ID, and objects (sessions or a domain's); and, for the services test
 // (tests/guest/services_main.c), the host's time to check time:u's clocks against and an object
-// that keeps a transfer memory.
+// that keeps a transfer memory; out pointers sized by the client's table, and in-objects.
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -36,6 +37,8 @@ class Counter final : public ServiceObject {
                 ctx.NotImplemented(Name());
         }
     }
+
+    [[nodiscard]] std::uint32_t count() const { return count_; }
 
    private:
     std::uint32_t count_ = 0;
@@ -158,6 +161,30 @@ class TestService final : public ServiceObject {
             case 13:  // OpenHolder: an object keeping the copied handle's object until it closes
                 ctx.OutObject(std::make_shared<Holder>(ctx.CopyHandle(0)));
                 return;
+            case 14: {  // (u8 add) the pointer buffer into out pointers 0 and 1, the second with `add`
+                        // added to each byte, each cut to the size the client gives -> u16, u16 those
+                std::vector<std::byte> bytes = ctx.Read(ctx.Pointer(0));
+                const std::uint16_t first = ctx.OutPointerSize(0, 1);
+                const std::uint16_t second = ctx.OutPointerSize(1, 1);
+                ctx.WritePointer(0, std::span(bytes).first(std::min<std::size_t>(first, bytes.size())));
+                for (std::byte& b : bytes) {
+                    b = static_cast<std::byte>(static_cast<std::uint8_t>(b) + ctx.In<std::uint8_t>(0));
+                }
+                ctx.WritePointer(1, std::span(bytes).first(std::min<std::size_t>(second, bytes.size())));
+                ctx.Out(0, first);
+                ctx.Out(2, second);
+                return;
+            }
+            case 15: {  // (in-objects: counters of the domain) -> u32 the sum of their counts
+                std::uint32_t total = 0;
+                for (std::size_t i = 0; ctx.InObject(i) != nullptr; ++i) {
+                    if (const auto* counter = dynamic_cast<const Counter*>(ctx.InObject(i).get())) {
+                        total += counter->count();
+                    }
+                }
+                ctx.Out(0, total);
+                return;
+            }
             default:
                 ctx.NotImplemented(Name());
         }

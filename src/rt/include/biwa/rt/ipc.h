@@ -84,17 +84,22 @@ struct GuestBuffer {
 class IpcContext {
    public:
     // `copied` and `moved`: the objects of the request's handles, which the kernel has translated
-    // (a moved handle has left the client's table).
+    // (a moved handle has left the client's table). `in_objects`: a domain request's objects of
+    // the domain. `after_headers`: CMIF's raw data from where the out pointer sizes are counted.
     IpcContext(Kernel& kernel, const hipc::Message& request, std::span<const std::byte> parameters,
                std::uint32_t command, std::uint64_t pid, std::vector<std::shared_ptr<KernelObject>> copied,
-               std::vector<std::shared_ptr<KernelObject>> moved)
+               std::vector<std::shared_ptr<KernelObject>> moved,
+               std::vector<std::shared_ptr<ServiceObject>> in_objects = {},
+               std::span<const std::byte> after_headers = {})
         : kernel_(kernel),
           request_(request),
           parameters_(parameters),
           command_(command),
           pid_(pid),
           copied_(std::move(copied)),
-          moved_(std::move(moved)) {}
+          moved_(std::move(moved)),
+          in_objects_(std::move(in_objects)),
+          after_headers_(after_headers) {}
 
     [[nodiscard]] Kernel& kernel() const { return kernel_; }
     [[nodiscard]] std::uint32_t command() const { return command_; }
@@ -134,13 +139,21 @@ class IpcContext {
     // Guest memory of a buffer: as much as it holds.
     [[nodiscard]] std::vector<std::byte> Read(const GuestBuffer& buffer) const;
     static void Write(const GuestBuffer& buffer, std::span<const std::byte> data);
-    // Pointer data for the client's receive list entry `i` (an out pointer buffer): written into
-    // it, and named by the reply's pointer descriptor, as the kernel does with a server's.
+    // The size the client gives its out pointer buffer `i` of those without a fixed size (out
+    // auto-select buffers count among them): from the u16 table CMIF puts after the command's
+    // `in_size` bytes of parameters, as the server learns it; 0 past the request's end.
+    [[nodiscard]] std::uint16_t OutPointerSize(std::size_t i, std::size_t in_size) const;
+    // Pointer data for the client, as the server's pointer descriptor `i` (its receive index):
+    // after the command the kernel puts it in the client's receive list (hipc::PlaceReplyPointers)
+    // and names it in the reply; when it does not fit there, the client's svcSendSyncRequest
+    // fails with OutOfResource. At most 0xFFFF bytes, what a descriptor holds.
     void WritePointer(std::size_t i, std::span<const std::byte> data);
 
     // The request's handles: a copied one stays the client's too; a moved one is the service's now.
     [[nodiscard]] std::shared_ptr<KernelObject> CopyHandle(std::size_t i) const;
     [[nodiscard]] std::shared_ptr<KernelObject> MoveHandle(std::size_t i) const;
+    // A domain request's in-object `i`: an object of the same domain; null past their count.
+    [[nodiscard]] std::shared_ptr<ServiceObject> InObject(std::size_t i) const;
     // Handles of the reply, which the client's table gets.
     void OutCopyHandle(std::shared_ptr<KernelObject> object);
     void OutMoveHandle(std::shared_ptr<KernelObject> object);
@@ -151,13 +164,17 @@ class IpcContext {
     [[noreturn]] void NotImplemented(std::string_view service) const;
 
     // For the protocol: what the service gave back.
+    struct PointerData {
+        std::uint8_t index = 0;
+        std::vector<std::byte> bytes;
+    };
     struct Reply {
         std::uint32_t result = 0;
         std::vector<std::byte> out;
         std::vector<std::shared_ptr<KernelObject>> copies;
         std::vector<std::shared_ptr<KernelObject>> moves;
         std::vector<std::shared_ptr<ServiceObject>> objects;
-        std::vector<hipc::Pointer> pointers;
+        std::vector<PointerData> pointers;
     };
     [[nodiscard]] Reply TakeReply() {
         return {.result = result_,
@@ -177,20 +194,25 @@ class IpcContext {
     std::uint64_t pid_;
     std::vector<std::shared_ptr<KernelObject>> copied_;
     std::vector<std::shared_ptr<KernelObject>> moved_;
+    std::vector<std::shared_ptr<ServiceObject>> in_objects_;
+    std::span<const std::byte> after_headers_;
     std::uint32_t result_ = 0;
     std::vector<std::byte> out_;
     std::vector<std::shared_ptr<KernelObject>> copies_;
     std::vector<std::shared_ptr<KernelObject>> moves_;
     std::vector<std::shared_ptr<ServiceObject>> objects_;
-    std::vector<hipc::Pointer> pointers_;
+    std::vector<PointerData> pointers_;
 };
 
-// Serves the request in `message` (the client's message buffer, copied out of guest memory) on
-// `session`, for the process `pid`, and writes the reply over it. Returns svcSendSyncRequest's
-// result: success once a reply is there (the command's own result is inside it); SessionClosed
-// for a closed session or a close request; InvalidCurrentMemory when a buffer is not memory the
-// client may use that way. A message Biwa cannot serve stops the code (GuestStop::Kind::kIpc).
-std::uint32_t Serve(Kernel& kernel, Session& session, std::span<std::byte> message, std::uint64_t pid);
+// Serves the request in `message` (the client's message buffer at `address`, copied out of guest
+// memory) on `session`, for the process `pid`, and writes the reply over it. Returns
+// svcSendSyncRequest's result: success once a reply is there (the command's own result is inside
+// it); SessionClosed for a closed session or a close request; InvalidCurrentMemory when a buffer
+// is not memory the client may use that way; OutOfResource when the reply's pointer data does not
+// fit the client's receive list (no reply then). A message Biwa cannot serve stops the code
+// (GuestStop::Kind::kIpc).
+std::uint32_t Serve(Kernel& kernel, Session& session, std::span<std::byte> message, std::uint64_t address,
+                    std::uint64_t pid);
 
 // Stops the code at the request being served (GuestStop::Kind::kIpc), for what Biwa does not serve
 // yet; `subject` says what, for the report.

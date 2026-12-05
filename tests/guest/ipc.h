@@ -34,6 +34,11 @@ typedef struct Req {
     uint32_t nw;
     Buf c[2];  // receive list
     uint32_t nc;
+    int to_message_buffer;  // pointer data of the reply into the message buffer (receive list type 1)
+    uint16_t out_sizes[2];  // the out pointer sizes CMIF lists after the parameters
+    uint32_t nsizes;
+    uint32_t objects[2];  // a domain request's in-objects
+    uint32_t nobjects;
 } Req;
 
 typedef struct Reply {
@@ -43,9 +48,9 @@ typedef struct Reply {
     uint32_t ncopies;
     uint32_t moves[2];
     uint32_t nmoves;
-    uint32_t nx;  // pointer descriptors, the first's address and size
-    uint64_t x_address;
-    uint32_t x_size;
+    uint32_t nx;  // pointer descriptors, the first two's addresses and sizes
+    uint64_t x_address[2];
+    uint32_t x_size[2];
     const uint8_t* out;  // the outputs
     uint32_t objects;    // in a domain: how many objects, and the first's ID
     uint32_t object;
@@ -73,7 +78,7 @@ static inline uint32_t Get32(const uint8_t* at) {
 static inline uint32_t Hipc(uint32_t* m, const Req* r, uint32_t raw_words) {
     uint32_t i = 0;
     const int special = r->send_pid || r->ncopies != 0 || r->nmoves != 0;
-    const uint32_t list = r->nc == 0 ? 0 : r->nc == 1 ? 2 : r->nc + 2;
+    const uint32_t list = r->to_message_buffer ? 1 : r->nc == 0 ? 0 : r->nc == 1 ? 2 : r->nc + 2;
     m[i++] = r->type | (r->nx << 16) | (r->na << 20) | (r->nb << 24) | (r->nw << 28);
     m[i++] = raw_words | (list << 10) | (special ? 1u << 31 : 0);
     if (special) {
@@ -114,21 +119,25 @@ static inline void ReceiveList(uint32_t* m, uint32_t at, const Req* r) {
 }
 
 // A CMIF request (or control request, by r->type) of `command` with `size` bytes of parameters;
-// with a domain object, a domain request of `domain_type` to it.
+// with a domain object, a domain request of `domain_type` to it, with r's in-objects after the
+// payload. r's out pointer sizes follow, where libnx's cmifMakeRequest puts them: counted from
+// the raw data's start with 16 bytes kept for alignment, then halfword-aligned.
 static inline void Cmif(uint32_t* m, const Req* r, uint32_t command, const void* in, uint32_t size, uint32_t object,
                         uint8_t domain_type) {
-    const uint32_t payload = 16 + size + (object != 0 ? 16 : 0);
-    const uint32_t raw_words = (16 + payload + 3) / 4;
+    const uint32_t domain = object != 0 ? 16 + (4 * r->nobjects) : 0;
+    const uint32_t sizes_at = (16 + domain + 16 + size + 1) & ~1u;
+    const uint32_t raw_words = (sizes_at + (2 * r->nsizes) + 3) / 4;
     const uint32_t raw = Hipc(m, r, raw_words);
     uint8_t* base = (uint8_t*)m;
     __builtin_memset(base + raw * 4, 0, raw_words * 4);
     uint32_t at = (raw * 4 + 15) & ~15u;
     if (object != 0) {
         base[at] = domain_type;
-        base[at + 1] = 0;
+        base[at + 1] = (uint8_t)r->nobjects;
         const uint16_t data = (uint16_t)(16 + size);
         __builtin_memcpy(base + at + 2, &data, 2);
         Put32(base + at + 4, object);
+        for (uint32_t k = 0; k < r->nobjects; ++k) Put32(base + at + 16 + data + (4 * k), r->objects[k]);
         at += 16;
     }
     Put32(base + at, 0x49434653);  // SFCI
@@ -136,6 +145,7 @@ static inline void Cmif(uint32_t* m, const Req* r, uint32_t command, const void*
     Put32(base + at + 8, command);
     Put32(base + at + 12, 0);
     if (size != 0) __builtin_memcpy(base + at + 16, in, size);
+    for (uint32_t k = 0; k < r->nsizes; ++k) __builtin_memcpy(base + raw * 4 + sizes_at + (2 * k), &r->out_sizes[k], 2);
     ReceiveList(m, raw + raw_words, r);
 }
 
@@ -167,10 +177,10 @@ static inline Reply ParseReply(const uint32_t* m, int cmif, int domain, uint32_t
     }
     reply.nx = (m[0] >> 16) & 0xF;
     for (uint32_t k = 0; k < reply.nx; ++k, i += 2) {
-        if (k == 0) {
-            reply.x_address =
+        if (k < 2) {
+            reply.x_address[k] =
                 m[i + 1] | ((uint64_t)((m[i] >> 12) & 0xF) << 32) | ((uint64_t)((m[i] >> 6) & 0x3F) << 36);
-            reply.x_size = m[i] >> 16;
+            reply.x_size[k] = m[i] >> 16;
         }
     }
     i += 3 * (((m[0] >> 20) & 0xF) + ((m[0] >> 24) & 0xF) + ((m[0] >> 28) & 0xF));

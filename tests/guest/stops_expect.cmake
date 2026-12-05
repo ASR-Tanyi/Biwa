@@ -54,3 +54,6 @@ set(stop_shared_twice
 set(stop_transferred
     "biwa: thread 1: guest data abort: read of 0x[0-9a-f]+ \\(Normal ---, locked \\(lent with svcMapMemory or svcCreateTransferMemory\\), block "
     "SVC 0x15 CreateTransferMemory\\(0x[0-9a-f]+, 0x[0-9a-f]+, 0x1000, 0x0, [^)]*\\) -> 0x0 at main\\+0x")
+set(stop_in_object
+    "biwa: thread 1: in-object 99 of a request to a biwatest domain, which has no such object at main\\+0x"
+    "SVC 0x21 SendSyncRequest\\(0x[0-9a-f]+, [^)]*\\) did not return at main\\+0x")

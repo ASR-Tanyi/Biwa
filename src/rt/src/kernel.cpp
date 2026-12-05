@@ -43,8 +43,7 @@ constexpr std::uint64_t kMemoryInfoSize = 0x28;                 // svc::MemoryIn
 constexpr std::uint64_t kGuardSize = 4 * platform::kPageSize;   // around what the kernel maps, as in Horizon
 constexpr std::uint64_t kThreadReturn = 0xFFFF'FFFF'FFFF'F000;  // where a thread's entry returns to
 constexpr std::int32_t kLowestPriority = 63;
-constexpr std::int32_t kCores = 4;                      // Horizon's virtual cores
-constexpr std::uint32_t kResultOutOfResource = 0xCE01;  // 103
+constexpr std::int32_t kCores = 4;  // Horizon's virtual cores
 constexpr std::int32_t kMaxWaitHandles = 64;
 constexpr std::uint32_t kHandleWaitMask = 0x4000'0000;               // a mutex word's "others wait"
 constexpr std::uint64_t kKernelAddressBase = 0xFFFF'FF80'0000'0000;  // Horizon's kernel addresses
@@ -1110,7 +1109,7 @@ void Kernel::SendSyncRequest(BiwaCpu& c) {
     }
     std::array<std::byte, hipc::kTlsMessageSize> message{};
     std::memcpy(message.data(), sem_host(c.tpidrro_el0), message.size());
-    c.x[0] = Serve(*this, *session, message, process_.process_id);
+    c.x[0] = Serve(*this, *session, message, c.tpidrro_el0, process_.process_id);
     std::memcpy(sem_host(c.tpidrro_el0), message.data(), message.size());
 }
 
@@ -1136,7 +1135,7 @@ void Kernel::SendSyncRequestWithUserBuffer(BiwaCpu& c) {
     }
     std::vector<std::byte> message(size);
     std::memcpy(message.data(), sem_host(address), message.size());
-    c.x[0] = Serve(*this, *session, message, process_.process_id);
+    c.x[0] = Serve(*this, *session, message, address, process_.process_id);
     std::memcpy(sem_host(address), message.data(), message.size());
 }
 

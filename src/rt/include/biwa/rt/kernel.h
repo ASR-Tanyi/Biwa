@@ -31,6 +31,7 @@ namespace biwa::rt {
 inline constexpr std::uint32_t kResultSuccess = 0;
 inline constexpr std::uint32_t kResultInvalidSize = 0xCA01;                 // 101
 inline constexpr std::uint32_t kResultInvalidAddress = 0xCC01;              // 102
+inline constexpr std::uint32_t kResultOutOfResource = 0xCE01;               // 103
 inline constexpr std::uint32_t kResultOutOfMemory = 0xD001;                 // 104
 inline constexpr std::uint32_t kResultOutOfHandles = 0xD201;                // 105
 inline constexpr std::uint32_t kResultInvalidCurrentMemory = 0xD401;        // 106

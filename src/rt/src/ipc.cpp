@@ -40,6 +40,11 @@ constexpr std::uint32_t kCloneCurrentObject = 2;
 constexpr std::uint32_t kQueryPointerBufferSize = 3;
 constexpr std::uint32_t kCloneCurrentObjectEx = 4;
 
+// Where the out pointer sizes are counted from in a CMIF request's raw data, before its domain
+// part: the 16 bytes the client keeps for alignment and the SFCI header (libnx's
+// cmifMakeRequest, Atmosphère's GetUnfixedOutPointerSizeOffset).
+constexpr std::size_t kSizesBase = 32;
+
 std::size_t Align16(std::size_t offset) { return (offset + 15) & ~std::size_t{15}; }
 
 template <class T>
@@ -105,7 +110,6 @@ hipc::Message ReplyHeader(Kernel& kernel, std::uint16_t tag, IpcContext::Reply& 
     for (std::shared_ptr<KernelObject>& object : reply.moves) {
         header.move_handles.push_back(AddHandle(kernel, std::move(object)));
     }
-    header.pointers = std::move(reply.pointers);
     return header;
 }
 
@@ -115,14 +119,70 @@ void WriteReply(const hipc::Message& header, std::span<const std::byte> raw, std
     }
 }
 
+// The client's message buffer the reply goes into, and the request it answers.
+struct ReplyTo {
+    std::span<std::byte> message;
+    std::uint64_t address;  // the message buffer's, in guest memory
+    const hipc::Message& request;
+};
+
+// Where the reply's raw data starts: after its headers and descriptors, which are counted before
+// its handles are made.
+std::size_t ReplyRawOffset(const IpcContext::Reply& reply, bool domain) {
+    hipc::Message shape;
+    shape.copy_handles.resize(reply.copies.size());
+    shape.move_handles.resize(reply.moves.size() + (domain ? 0 : reply.objects.size()));
+    shape.pointers.resize(reply.pointers.size());
+    return hipc::RawOffset(shape);
+}
+
+// Copies the reply's pointer data where the kernel would (hipc::PlaceReplyPointers), the reply's
+// raw data being `raw_size` bytes from `raw_offset`: its descriptors, or nothing when it does not
+// fit.
+std::optional<std::vector<hipc::Pointer>> SendPointers(const IpcContext::Reply& reply, const ReplyTo& to,
+                                                       std::size_t raw_offset, std::size_t raw_size) {
+    std::vector<hipc::Pointer> pieces;
+    pieces.reserve(reply.pointers.size());
+    for (const IpcContext::PointerData& piece : reply.pointers) {
+        pieces.push_back({.size = static_cast<std::uint16_t>(piece.bytes.size()), .index = piece.index});
+    }
+    const std::uint64_t end = to.address + raw_offset + ((raw_size + 3) & ~std::size_t{3});
+    std::optional<std::vector<hipc::Pointer>> placed =
+        hipc::PlaceReplyPointers(to.request, pieces, end, to.address + to.message.size());
+    if (!placed) {
+        return std::nullopt;
+    }
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+        const std::vector<std::byte>& bytes = reply.pointers[i].bytes;
+        const std::uint64_t at = (*placed)[i].address;
+        if (bytes.empty()) {
+            continue;
+        }
+        if (to.request.receive_list_type == hipc::kReceiveListMessageBuffer) {
+            std::memcpy(to.message.data() + (at - to.address), bytes.data(), bytes.size());
+        } else {
+            std::memcpy(sem_host(at), bytes.data(), bytes.size());
+        }
+    }
+    return placed;
+}
+
 // A CMIF reply: padding to the first 16-byte boundary, the domain's header, "SFCO" with the
-// result, the outputs, the domain's new object IDs.
-void WriteCmifReply(Kernel& kernel, Session& session, IpcContext::Reply reply, bool domain,
-                    std::span<std::byte> message) {
+// result, the outputs, the domain's new object IDs. Returns svcSendSyncRequest's result.
+std::uint32_t WriteCmifReply(Kernel& kernel, Session& session, IpcContext::Reply reply, bool domain,
+                             const ReplyTo& to) {
+    const std::size_t raw_offset = ReplyRawOffset(reply, domain);
+    const std::size_t padding = Align16(raw_offset) - raw_offset;
+    const std::size_t raw_size = padding + (domain ? kDomainHeader : 0) + kCmifHeader + reply.out.size() +
+                                 (domain ? 4 * reply.objects.size() : 0);
+    std::optional<std::vector<hipc::Pointer>> pointers = SendPointers(reply, to, raw_offset, raw_size);
+    if (!pointers) {
+        return kResultOutOfResource;
+    }
     std::vector<std::uint32_t> object_ids;
-    const hipc::Message header = ReplyHeader(kernel, 0, reply, domain, object_ids, session);
-    const std::size_t raw_offset = hipc::RawOffset(header);
-    std::vector<std::byte> raw(Align16(raw_offset) - raw_offset);
+    hipc::Message header = ReplyHeader(kernel, 0, reply, domain, object_ids, session);
+    header.pointers = std::move(*pointers);
+    std::vector<std::byte> raw(padding);
     if (domain) {
         Append(raw, static_cast<std::uint32_t>(object_ids.size()));
         raw.resize(raw.size() + kDomainHeader - 4);
@@ -135,7 +195,8 @@ void WriteCmifReply(Kernel& kernel, Session& session, IpcContext::Reply reply, b
     for (const std::uint32_t id : object_ids) {
         Append(raw, id);
     }
-    WriteReply(header, raw, message);
+    WriteReply(header, raw, to.message);
+    return kResultSuccess;
 }
 
 struct Translated {
@@ -170,25 +231,27 @@ std::optional<Translated> TranslateHandles(Kernel& kernel, const hipc::Message& 
     return handles;
 }
 
-void ServeCmif(Kernel& kernel, Session& session, const hipc::Message& request, std::span<std::byte> message,
-               std::uint64_t pid, Translated handles) {
-    const std::span<const std::byte> bytes = message;
+std::uint32_t ServeCmif(Kernel& kernel, Session& session, const ReplyTo& to, std::uint64_t pid, Translated handles) {
+    const hipc::Message& request = to.request;
+    const std::span<const std::byte> bytes = to.message;
     const std::size_t raw_end = request.raw_offset + request.raw_size;
     std::size_t at = Align16(request.raw_offset);
     std::shared_ptr<ServiceObject> target = session.object;
+    std::vector<std::shared_ptr<ServiceObject>> in_objects;
+    std::size_t sizes_base = kSizesBase;
     std::size_t end = raw_end;
     if (session.domain) {
         if (at + kDomainHeader > raw_end) {
             StopRequest("a domain request without its domain header");
         }
         const auto type = Load<std::uint8_t>(bytes, at);
+        const auto in_count = Load<std::uint8_t>(bytes, at + 1);
         const auto data_size = Load<std::uint16_t>(bytes, at + 2);
         const auto id = Load<std::uint32_t>(bytes, at + 4);
         at += kDomainHeader;
         if (type == kDomainClose) {
             session.objects.erase(id);
-            WriteCmifReply(kernel, session, {}, true, message);
-            return;
+            return WriteCmifReply(kernel, session, {}, true, to);
         }
         if (type != kDomainSend) {
             StopRequest(std::format("domain request type {}", type));
@@ -200,20 +263,37 @@ void ServeCmif(Kernel& kernel, Session& session, const hipc::Message& request, s
         }
         target = found->second;
         end = std::min(raw_end, at + data_size);
+        // Its in-objects' IDs follow the payload: objects of the same domain.
+        if (end + (std::size_t{4} * in_count) > raw_end) {
+            StopRequest(std::format("a request to a {} domain whose {} in-objects go past its raw data",
+                                    session.object->Name(), in_count));
+        }
+        for (std::size_t i = 0; i < in_count; ++i) {
+            const auto in_id = Load<std::uint32_t>(bytes, end + (4 * i));
+            const auto in_object = session.objects.find(in_id);
+            if (in_object == session.objects.end()) {
+                StopRequest(std::format("in-object {} of a request to a {} domain, which has no such object", in_id,
+                                        session.object->Name()));
+            }
+            in_objects.push_back(in_object->second);
+        }
+        sizes_base += kDomainHeader + (std::size_t{4} * in_count);
     }
     if (at + kCmifHeader > end || Load<std::uint32_t>(bytes, at) != kCmifIn) {
         StopRequest(std::format("a CMIF request to {} without its SFCI header", target->Name()));
     }
     const auto command = Load<std::uint32_t>(bytes, at + 8);
     at += kCmifHeader;
+    const std::size_t sizes_at = std::min(request.raw_offset + sizes_base, raw_end);
     IpcContext ctx(kernel, request, bytes.subspan(at, end - at), command, pid, std::move(handles.copied),
-                   std::move(handles.moved));
+                   std::move(handles.moved), std::move(in_objects), bytes.subspan(sizes_at, raw_end - sizes_at));
     target->Invoke(ctx);
-    WriteCmifReply(kernel, session, ctx.TakeReply(), session.domain, message);
+    return WriteCmifReply(kernel, session, ctx.TakeReply(), session.domain, to);
 }
 
-void ServeControl(Kernel& kernel, Session& session, const hipc::Message& request, std::span<std::byte> message) {
-    const std::span<const std::byte> bytes = message;
+std::uint32_t ServeControl(Kernel& kernel, Session& session, const ReplyTo& to) {
+    const hipc::Message& request = to.request;
+    const std::span<const std::byte> bytes = to.message;
     const std::size_t at = Align16(request.raw_offset);
     if (at + kCmifHeader > request.raw_offset + request.raw_size || Load<std::uint32_t>(bytes, at) != kCmifIn) {
         StopRequest("a control request without its SFCI header");
@@ -254,27 +334,34 @@ void ServeControl(Kernel& kernel, Session& session, const hipc::Message& request
         default:
             StopRequest(std::format("CMIF control command {} (to {})", command, session.object->Name()));
     }
-    WriteCmifReply(kernel, session, std::move(reply), false, message);
+    return WriteCmifReply(kernel, session, std::move(reply), false, to);
 }
 
-void ServeTipc(Kernel& kernel, Session& session, const hipc::Message& request, std::span<std::byte> message,
-               std::uint64_t pid, Translated handles) {
+std::uint32_t ServeTipc(Kernel& kernel, Session& session, const ReplyTo& to, std::uint64_t pid, Translated handles) {
+    const hipc::Message& request = to.request;
     if (!session.object->SpeaksTipc()) {
         StopRequest(std::format("a TIPC request (message type {}) to {}, which speaks CMIF", request.tag,
                                 session.object->Name()));
     }
-    const std::span<const std::byte> bytes = message;
+    const std::span<const std::byte> bytes = to.message;
     IpcContext ctx(kernel, request, bytes.subspan(request.raw_offset, request.raw_size), request.tag - kTipcFirst, pid,
                    std::move(handles.copied), std::move(handles.moved));
     ctx.protocol = "TIPC";
     session.object->Invoke(ctx);
     IpcContext::Reply reply = ctx.TakeReply();
+    std::optional<std::vector<hipc::Pointer>> pointers =
+        SendPointers(reply, to, ReplyRawOffset(reply, false), sizeof reply.result + reply.out.size());
+    if (!pointers) {
+        return kResultOutOfResource;
+    }
     std::vector<std::uint32_t> unused;
-    const hipc::Message header = ReplyHeader(kernel, request.tag, reply, false, unused, session);
+    hipc::Message header = ReplyHeader(kernel, request.tag, reply, false, unused, session);
+    header.pointers = std::move(*pointers);
     std::vector<std::byte> raw;
     Append(raw, reply.result);
     raw.insert(raw.end(), reply.out.begin(), reply.out.end());
-    WriteReply(header, raw, message);
+    WriteReply(header, raw, to.message);
+    return kResultSuccess;
 }
 
 }  // namespace
@@ -334,16 +421,18 @@ void IpcContext::Write(const GuestBuffer& buffer, std::span<const std::byte> dat
     }
 }
 
+std::uint16_t IpcContext::OutPointerSize(std::size_t i, std::size_t in_size) const {
+    return Load<std::uint16_t>(after_headers_, ((in_size + 1) & ~std::size_t{1}) + (2 * i));
+}
+
 void IpcContext::WritePointer(std::size_t i, std::span<const std::byte> data) {
-    if (request_.receive_list_type == hipc::kReceiveListMessageBuffer) {
-        StopRequest(std::format("{} command {}: pointer data into the message buffer itself (receive list type 1)",
-                                protocol, command_));
+    if (data.size() > 0xFFFF || i > 0x3F) {
+        StopRequest(
+            std::format("{} command {}: pointer data of {} bytes for receive index {}, more than a "
+                        "pointer descriptor says",
+                        protocol, command_, data.size(), i));
     }
-    const GuestBuffer entry = ReceiveList(i);
-    const std::size_t size = std::min<std::size_t>(data.size(), entry.size);
-    Write(entry, data.first(size));
-    pointers_.push_back(
-        {.address = entry.address, .size = static_cast<std::uint16_t>(size), .index = static_cast<std::uint8_t>(i)});
+    pointers_.push_back({.index = static_cast<std::uint8_t>(i), .bytes = {data.begin(), data.end()}});
 }
 
 std::shared_ptr<KernelObject> IpcContext::CopyHandle(std::size_t i) const {
@@ -352,6 +441,10 @@ std::shared_ptr<KernelObject> IpcContext::CopyHandle(std::size_t i) const {
 
 std::shared_ptr<KernelObject> IpcContext::MoveHandle(std::size_t i) const {
     return i < moved_.size() ? moved_[i] : nullptr;
+}
+
+std::shared_ptr<ServiceObject> IpcContext::InObject(std::size_t i) const {
+    return i < in_objects_.size() ? in_objects_[i] : nullptr;
 }
 
 void IpcContext::OutCopyHandle(std::shared_ptr<KernelObject> object) { copies_.push_back(std::move(object)); }
@@ -364,7 +457,8 @@ void IpcContext::NotImplemented(std::string_view service) const {
     StopRequest(std::format("{} command {} of {} is not implemented", protocol, command_, service));
 }
 
-std::uint32_t Serve(Kernel& kernel, Session& session, std::span<std::byte> message, std::uint64_t pid) {
+std::uint32_t Serve(Kernel& kernel, Session& session, std::span<std::byte> message, std::uint64_t address,
+                    std::uint64_t pid) {
     const std::scoped_lock lock(session.mutex);
     if (session.closed) {
         return kResultSessionClosed;
@@ -385,16 +479,17 @@ std::uint32_t Serve(Kernel& kernel, Session& session, std::span<std::byte> messa
     if (!handles) {
         return kResultInvalidHandle;
     }
+    const ReplyTo to{.message = message, .address = address, .request = *request};
     if (tag == kCmifRequest || tag == kCmifRequestWithContext) {
-        ServeCmif(kernel, session, *request, message, pid, std::move(*handles));
-    } else if (tag == kCmifControl || tag == kCmifControlWithContext) {
-        ServeControl(kernel, session, *request, message);
-    } else if (tag >= kTipcFirst) {
-        ServeTipc(kernel, session, *request, message, pid, std::move(*handles));
-    } else {
+        return ServeCmif(kernel, session, to, pid, std::move(*handles));
+    }
+    if (tag == kCmifControl || tag == kCmifControlWithContext) {
+        return ServeControl(kernel, session, to);
+    }
+    if (tag < kTipcFirst) {
         StopRequest(std::format("message type {} to {}", tag, session.object->Name()));
     }
-    return kResultSuccess;
+    return ServeTipc(kernel, session, to, pid, std::move(*handles));
 }
 
 }  // namespace biwa::rt

@@ -26,6 +26,7 @@ enum {
     kCommand = 11,      // a CMIF command the test service does not know
     kSharedTwice = 12,  // time:u's shared memory mapped at a second address while mapped at a first
     kTransferred = 13,  // a read of heap pages lent as transfer memory the process keeps no access to
+    kInObject = 14,     // a domain request with an in-object the domain does not have
 };
 enum { kHeapRegion = 4, kStackRegion = 14, kStackRegionSize = 15, kProgramId = 18, kResourceLimit = 9 };
 
@@ -222,6 +223,16 @@ __attribute__((noinline)) static void Stop(int which) {
             if (CreateTransferMemory(heap, kPage, 0) == 0) {
                 sink = Read(heap);
             }
+            break;
+        }
+        case kInObject: {
+            const uint32_t test = GetService(ConnectToNamedPort("sm:").value, "biwatest");
+            const Req control = {.type = kCmifControl};
+            CallCmif(test, &control, 0, 0, 0, 0);  // a domain: its object is 1
+            Req request = {.type = kCmifRequest, .nobjects = 1};
+            request.objects[0] = 99;
+            Cmif(MessageBuffer(), &request, 15, 0, 0, 1, kDomainSend);
+            sink = SendSyncRequest(test);
             break;
         }
         case kThread:

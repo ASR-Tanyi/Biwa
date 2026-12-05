@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -160,6 +161,53 @@ TEST(HipcTest, RoundTripsAReplyWithHandlesAndAPointer) {
     const std::array<std::byte, 8> padded = {std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4},
                                              std::byte{5}, std::byte{0}, std::byte{0}, std::byte{0}};
     EXPECT_TRUE(std::ranges::equal(std::span(buffer).subspan(parsed->raw_offset, 8), padded));
+}
+
+// A reply's pointer data where the kernel puts it, by the request's receive list.
+TEST(HipcTest, PlacesReplyPointerDataAsTheKernelDoes) {
+    using Pointers = std::vector<hipc::Pointer>;
+    const std::array<hipc::Pointer, 3> data = {
+        {{.size = 5, .index = 0}, {.size = 0, .index = 1}, {.size = 0x10, .index = 2}}};
+    hipc::Message request;
+
+    // The client's message buffer: after the reply's raw data, each piece 16-byte aligned after the
+    // one before; an empty piece has no address.
+    request.receive_list_type = hipc::kReceiveListMessageBuffer;
+    std::optional<Pointers> placed = hipc::PlaceReplyPointers(request, data, 0x1008, 0x1100);
+    EXPECT_EQ(placed.value_or(Pointers{}), (Pointers{{.address = 0x1010, .size = 5, .index = 0},
+                                                     {.address = 0, .size = 0, .index = 1},
+                                                     {.address = 0x1020, .size = 0x10, .index = 2}}));
+    EXPECT_FALSE(hipc::PlaceReplyPointers(request, data, 0x1008, 0x102F));  // a byte short
+
+    // One entry: packed the same way, from the entry's start.
+    request.receive_list_type = hipc::kReceiveListOne;
+    request.receive_list = {{.address = 0x2004, .size = 0x2C}};
+    placed = hipc::PlaceReplyPointers(request, data, 0, 0);
+    EXPECT_EQ(placed.value_or(Pointers{}), (Pointers{{.address = 0x2010, .size = 5, .index = 0},
+                                                     {.address = 0, .size = 0, .index = 1},
+                                                     {.address = 0x2020, .size = 0x10, .index = 2}}));
+    request.receive_list[0].size = 0x2B;
+    EXPECT_FALSE(hipc::PlaceReplyPointers(request, data, 0, 0));
+
+    // Entries: each piece into the one its index names, which must hold it.
+    request.receive_list_type = 5;
+    request.receive_list = {{.address = 0x3000, .size = 8}, {}, {.address = 0x4000, .size = 0x10}};
+    placed = hipc::PlaceReplyPointers(request, data, 0, 0);
+    EXPECT_EQ(placed.value_or(Pointers{}), (Pointers{{.address = 0x3000, .size = 5, .index = 0},
+                                                     {.address = 0, .size = 0, .index = 1},
+                                                     {.address = 0x4000, .size = 0x10, .index = 2}}));
+    request.receive_list[2].size = 0xF;
+    EXPECT_FALSE(hipc::PlaceReplyPointers(request, data, 0, 0));
+    const std::array<hipc::Pointer, 1> past = {{{.size = 1, .index = 3}}};
+    EXPECT_FALSE(hipc::PlaceReplyPointers(request, past, 0, 0));
+
+    // No receive list: only empty pieces.
+    request.receive_list_type = hipc::kReceiveListNone;
+    request.receive_list.clear();
+    EXPECT_FALSE(hipc::PlaceReplyPointers(request, data, 0x1008, 0x1100));
+    const std::array<hipc::Pointer, 1> empty = {{{.size = 0, .index = 0}}};
+    placed = hipc::PlaceReplyPointers(request, empty, 0x1008, 0x1100);
+    EXPECT_EQ(placed.value_or(Pointers{}), (Pointers{{.address = 0, .size = 0, .index = 0}}));
 }
 
 TEST(HipcTest, RejectsAMessageThatDoesNotFit) {

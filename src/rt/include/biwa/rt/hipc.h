@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -74,6 +75,16 @@ Result<Message> Parse(std::span<const std::byte> buffer);
 
 // Where the raw data of `message` starts: right after its headers and descriptors, in bytes.
 [[nodiscard]] std::size_t RawOffset(const Message& message);
+
+// Where the kernel copies a reply's pointer data in the client's memory (Horizon's
+// ReceiveList::GetBuffer), by the request's receive list: into the client's message buffer after
+// the reply's raw data (`message_end`, up to `message_space_end`), or into its one entry, each
+// piece 16-byte aligned after the one before; or into the entry a piece's index names, which must
+// hold it. `data`: the server's pointer descriptors (their sizes and indices); the result: the
+// reply's, with the addresses (0 for an empty piece). Nothing when a piece does not fit: the
+// kernel fails the reply with OutOfResource.
+std::optional<std::vector<Pointer>> PlaceReplyPointers(const Message& request, std::span<const Pointer> data,
+                                                       std::uint64_t message_end, std::uint64_t message_space_end);
 
 // Writes `message` into `buffer`: its headers, descriptors and `raw` (padded to whole words) at
 // RawOffset, and its receive list (receive_list_type entries) right after the raw data.

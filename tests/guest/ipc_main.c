@@ -4,8 +4,10 @@
 // IPC as Horizon's: sm: over TIPC and CMIF, then Biwa's test service over CMIF with parameters,
 // the client's process ID, every buffer kind (A, B, W, X with a receive list C, auto-select),
 // handles copied and moved both ways (pseudo-handles and 0 among them), objects as sessions
-// (cloned, closed) and in a domain (made, given out with handles, copied out, closed), a message in
-// the guest's own buffer, the SVC errors, and a log line through lm. Returns 0 when all is as
+// (cloned, closed) and in a domain (made, given out with handles, copied out, closed, sent as
+// in-objects), a message in the guest's own buffer, the SVC errors, a log line through lm, and the
+// reply's pointer data where the kernel puts it by the receive list (the message buffer, one
+// entry, an entry each) with the out pointer sizes the request lists. Returns 0 when all is as
 // Horizon does it, else the number of the check that failed.
 
 #include "ipc.h"
@@ -16,6 +18,7 @@ enum {
     kInvalidAddress = 0xCC01,
     kInvalidCurrentMemory = 0xD401,
     kInvalidHandle = 0xE401,
+    kOutOfResource = 0xCE01,
     kOutOfRange = 0xEE01,
     kSessionClosed = 0xF601,
     kSmInvalidClient = 0x415,
@@ -46,18 +49,28 @@ static uint64_t U64(const Reply* reply) {
 
 static uint8_t user_buffer[0x1000] __attribute__((aligned(0x1000)));
 static uint8_t data[0x100];
-static uint8_t out[0x100];
+static uint8_t out[0x100] __attribute__((aligned(16)));
 
-// A domain request of `command` to `object` of the domain `session`.
-static Reply CallDomain(uint32_t session, uint32_t object, uint32_t command, const void* in, uint32_t size,
-                        uint32_t out_size) {
+// A domain request of `command` to `object` of the domain `session`, with r's in-objects.
+static Reply CallDomainWith(uint32_t session, const Req* r, uint32_t object, uint32_t command, const void* in,
+                            uint32_t size, uint32_t out_size) {
     uint32_t* m = MessageBuffer();
-    const Req r = {.type = kCmifRequest};
-    Cmif(m, &r, command, in, size, object, kDomainSend);
+    Cmif(m, r, command, in, size, object, kDomainSend);
     Reply reply = {0};
     reply.svc = SendSyncRequest(session);
     if (reply.svc == 0) reply = ParseReply(m, 1, 1, out_size);
     return reply;
+}
+
+static Reply CallDomain(uint32_t session, uint32_t object, uint32_t command, const void* in, uint32_t size,
+                        uint32_t out_size) {
+    const Req r = {.type = kCmifRequest};
+    return CallDomainWith(session, &r, object, command, in, size, out_size);
+}
+
+// The bytes at `address`, `size` of them, are `expected`.
+static int Same(uint64_t address, const char* expected, uint32_t size) {
+    return __builtin_memcmp((const void*)address, expected, size) == 0;
 }
 
 static Reply Control(uint32_t session, uint32_t command, const void* in, uint32_t size) {
@@ -125,7 +138,7 @@ int main(void) {
     xc.c[0] = (Buf){(uint64_t)out, sizeof out};
     reply = CallCmif(test, &xc, 2, 0, 0, 8);
     CHECK(21, reply.result == kSuccess && U64(&reply) == 3 && __builtin_memcmp(out, "abc", 3) == 0);
-    CHECK(22, reply.nx == 1 && reply.x_address == (uint64_t)out && reply.x_size == 3);
+    CHECK(22, reply.nx == 1 && reply.x_address[0] == (uint64_t)out && reply.x_size[0] == 3);
     __builtin_memcpy(data, "auto", 4);
     __builtin_memset(out, 0, sizeof out);
     Req by_send = {.type = kCmifRequest, .na = 1, .nb = 1, .nx = 1, .nc = 1};
@@ -244,6 +257,28 @@ int main(void) {
                             with_event != object;
     reply = CallDomain(test2, with_event, 0, 0, 0, 4);
     CHECK(59, domain_copy && reply.result == kSuccess && U32(&reply) == 1);
+    // In-objects: the domain's own objects, by their IDs after the payload.
+    reply = CallDomain(test2, 1, 5, 0, 0, 0);
+    const uint32_t second = reply.object;
+    CallDomain(test2, second, 0, 0, 0, 4);
+    reply = CallDomain(test2, second, 0, 0, 0, 4);
+    CHECK(65, reply.result == kSuccess && U32(&reply) == 2);
+    Req counters = {.type = kCmifRequest, .nobjects = 2};
+    counters.objects[0] = with_event;
+    counters.objects[1] = second;
+    reply = CallDomainWith(test2, &counters, 1, 15, 0, 0, 4);
+    CHECK(66, reply.svc == kSuccess && reply.result == kSuccess && U32(&reply) == 3);
+    // The out pointer sizes come after the in-objects too.
+    const uint8_t none = 0;
+    __builtin_memcpy(data, "wxyz", 4);
+    Req sized = {.type = kCmifRequest, .nx = 1, .nc = 1, .nsizes = 2, .nobjects = 1};
+    sized.objects[0] = second;
+    sized.x[0] = (Buf){(uint64_t)data, 4};
+    sized.c[0] = (Buf){(uint64_t)out, 0x40};
+    sized.out_sizes[0] = 2;
+    sized.out_sizes[1] = 4;
+    reply = CallDomainWith(test2, &sized, 1, 14, &none, 1, 4);
+    CHECK(67, reply.svc == kSuccess && Get32(reply.out) == (2u | (4u << 16)) && Same((uint64_t)out + 16, "wxyz", 4));
 
     // The guest's own buffer: whole pages.
     Cmif((uint32_t*)user_buffer, &plain, 0, numbers, 8, 0, 0);
@@ -290,5 +325,50 @@ int main(void) {
     Hipc(m, &(Req){.type = kTipcClose}, 0);
     CHECK(90, SendSyncRequest(sm.value) == kSessionClosed && CloseHandle(sm.value) == kSuccess);
     CHECK(91, CallCmif(sm2.value, &with_pid, 4, &zero, 8, 0).result == kSuccess);
+
+    // The reply's pointer data, two pieces (the second each byte plus one), with the sizes the
+    // request lists after its one byte of parameters: packed 16-byte aligned into the one entry.
+    const uint8_t one = 1;
+    __builtin_memcpy(data, "abcde", 5);
+    __builtin_memset(out, 0, sizeof out);
+    Req split = {.type = kCmifRequest, .nx = 1, .nc = 1, .nsizes = 2};
+    split.x[0] = (Buf){(uint64_t)data, 5};
+    split.c[0] = (Buf){(uint64_t)out, 0x40};
+    split.out_sizes[0] = 3;
+    split.out_sizes[1] = 5;
+    reply = CallCmif(test, &split, 14, &one, 1, 4);
+    CHECK(100, reply.svc == kSuccess && Get32(reply.out) == (3u | (5u << 16)) && reply.nx == 2);
+    CHECK(101, reply.x_address[0] == (uint64_t)out && reply.x_size[0] == 3 && Same((uint64_t)out, "abc", 3));
+    CHECK(102,
+          reply.x_address[1] == (uint64_t)out + 16 && reply.x_size[1] == 5 && Same((uint64_t)out + 16, "bcdef", 5));
+    // An entry each: each piece into its own.
+    __builtin_memset(out, 0, sizeof out);
+    split.nc = 2;
+    split.c[0] = (Buf){(uint64_t)out + 0x40, 3};
+    split.c[1] = (Buf){(uint64_t)out, 5};
+    reply = CallCmif(test, &split, 14, &one, 1, 4);
+    CHECK(103,
+          reply.svc == kSuccess && reply.x_address[0] == (uint64_t)out + 0x40 && Same((uint64_t)out + 0x40, "abc", 3));
+    CHECK(104, reply.x_address[1] == (uint64_t)out && reply.x_size[1] == 5 && Same((uint64_t)out, "bcdef", 5));
+    // The message buffer itself: after the reply's raw data, 16-byte aligned.
+    split.nc = 0;
+    split.to_message_buffer = 1;
+    reply = CallCmif(test, &split, 14, &one, 1, 4);
+    const uint64_t tls = (uint64_t)MessageBuffer();
+    CHECK(105, reply.svc == kSuccess && reply.nx == 2 && reply.x_address[0] > (uint64_t)(reply.out + 4) &&
+                   reply.x_address[0] % 16 == 0 && reply.x_address[1] == reply.x_address[0] + 16 &&
+                   reply.x_address[1] + 5 <= tls + 0x100);
+    CHECK(106, Same(reply.x_address[0], "abc", 3) && Same(reply.x_address[1], "bcdef", 5));
+    // Pieces that do not fit fail the request: OutOfResource, and no reply.
+    split.to_message_buffer = 0;
+    split.nc = 1;
+    split.c[0] = (Buf){(uint64_t)out, 20};
+    CHECK(107, CallCmif(test, &split, 14, &one, 1, 4).svc == kOutOfResource);
+    split.nc = 2;
+    split.c[0] = (Buf){(uint64_t)out, 3};
+    split.c[1] = (Buf){(uint64_t)out + 0x40, 4};
+    CHECK(108, CallCmif(test, &split, 14, &one, 1, 4).svc == kOutOfResource);
+    split.nc = 0;
+    CHECK(109, CallCmif(test, &split, 14, &one, 1, 4).svc == kOutOfResource);  // no receive list
     return 0;
 }

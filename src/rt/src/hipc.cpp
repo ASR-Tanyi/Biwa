@@ -45,6 +45,8 @@ std::size_t DescriptorWords(const Message& message) {
            (3 * (message.sends.size() + message.receives.size() + message.exchanges.size()));
 }
 
+constexpr std::uint64_t kPointerAlignment = 0x10;  // the kernel's PointerTransferBufferAlignment
+
 std::size_t ReceiveEntries(std::uint8_t type) {
     return type <= kReceiveListMessageBuffer ? 0 : type == kReceiveListOne ? 1 : type - 2U;
 }
@@ -130,6 +132,41 @@ Result<Message> Parse(std::span<const std::byte> buffer) {
 }
 
 std::size_t RawOffset(const Message& message) { return DescriptorWords(message) * kWord; }
+
+std::optional<std::vector<Pointer>> PlaceReplyPointers(const Message& request, std::span<const Pointer> data,
+                                                       std::uint64_t message_end, std::uint64_t message_space_end) {
+    std::uint64_t key = 0;  // how far the pieces packed into one buffer go
+    // The next piece of `size` in [base, end), after those before it; 0 when it does not fit.
+    const auto pack = [&key](std::uint64_t base, std::uint64_t end, std::uint64_t size) -> std::uint64_t {
+        const std::uint64_t start = base + key;
+        const std::uint64_t at = (start + kPointerAlignment - 1) & ~(kPointerAlignment - 1);
+        if (at < start || at + size <= at || at + size > end) {
+            return 0;
+        }
+        key = at + size - base;
+        return at;
+    };
+    std::vector<Pointer> placed;
+    for (const Pointer& piece : data) {
+        std::uint64_t at = 0;
+        if (piece.size != 0) {
+            if (request.receive_list_type == kReceiveListMessageBuffer) {
+                at = pack(message_end, message_space_end, piece.size);
+            } else if (request.receive_list_type == kReceiveListOne) {
+                const ReceiveEntry& entry = request.receive_list.front();
+                at = pack(entry.address, entry.address + entry.size, piece.size);
+            } else if (request.receive_list_type > kReceiveListOne && piece.index < request.receive_list.size() &&
+                       request.receive_list[piece.index].size >= piece.size) {
+                at = request.receive_list[piece.index].address;
+            }
+            if (at == 0) {
+                return std::nullopt;
+            }
+        }
+        placed.push_back({.address = at, .size = piece.size, .index = piece.index});
+    }
+    return placed;
+}
 
 Status Write(const Message& message, std::span<const std::byte> raw, std::span<std::byte> buffer) {
     const std::size_t raw_words = (raw.size() + kWord - 1) / kWord;
