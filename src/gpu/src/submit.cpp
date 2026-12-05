@@ -1,0 +1,536 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+// Submissions: the lists translated into a Vulkan command buffer, with dynamic rendering for the
+// render targets and synchronization2 barriers for every change of an image's layout; the pools
+// they name copied into their buffers before, and what the GPU wrote copied back once they are done.
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <format>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <span>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "biwa/gpu/device.h"
+#include "vulkan.h"
+
+namespace biwa::gpu {
+namespace {
+
+constexpr VkFormat kRgba8 = VK_FORMAT_R8G8B8A8_UNORM;
+constexpr std::uint64_t kBytesPerTexel = 4;
+constexpr std::uint64_t kLargestUpdate = 65536;  // vkCmdUpdateBuffer's limit
+constexpr int kDeepestCall = 64;
+constexpr VkImageSubresourceRange kColor{.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1};
+
+// How an image in a layout is used: what a barrier waits for before leaving it and makes the image
+// available to after entering it.
+struct Use {
+    VkPipelineStageFlags2 stage = VK_PIPELINE_STAGE_2_NONE;
+    VkAccessFlags2 access = VK_ACCESS_2_NONE;
+};
+Use UseOf(VkImageLayout layout) {
+    switch (layout) {
+        case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+            return {VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT};
+        case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+            return {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT};
+        case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+            return {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT};
+        default:  // UNDEFINED: nothing to wait for
+            return {};
+    }
+}
+
+// The texture's image, made the first time a submission uses it.
+Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& texture) {
+    if (texture.backing) {
+        auto* backing = dynamic_cast<TextureBacking*>(texture.backing.get());
+        if (backing == nullptr || backing->core != core) {
+            return Fail(Errc::kInternal, "a texture with an image of another device");
+        }
+        return backing;
+    }
+    const TextureDesc& desc = texture.desc();
+    if (desc.width == 0 || desc.height == 0) {
+        return Fail(Errc::kInvalidArgument, std::format("a texture of {} x {}", desc.width, desc.height));
+    }
+    const VolkDeviceTable& vk = core->vk;
+    auto backing = std::make_unique<TextureBacking>();
+    backing->core = core;
+    const VkImageCreateInfo image_info{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                                       .imageType = VK_IMAGE_TYPE_2D,
+                                       .format = kRgba8,
+                                       .extent = {desc.width, desc.height, 1},
+                                       .mipLevels = 1,
+                                       .arrayLayers = 1,
+                                       .samples = VK_SAMPLE_COUNT_1_BIT,
+                                       .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                       .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                       .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                                       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    if (const VkResult result = vk.vkCreateImage(core->device, &image_info, nullptr, &backing->image);
+        result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkCreateImage", result));
+    }
+    VkMemoryRequirements requirements{};
+    vk.vkGetImageMemoryRequirements(core->device, backing->image, &requirements);
+    Result<VkDeviceMemory> memory = core->Allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+    if (!memory) {
+        return std::unexpected(std::move(memory).error());
+    }
+    backing->memory = *memory;
+    if (const VkResult result = vk.vkBindImageMemory(core->device, backing->image, backing->memory, 0);
+        result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkBindImageMemory", result));
+    }
+    const VkImageViewCreateInfo view_info{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                                          .image = backing->image,
+                                          .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                                          .format = kRgba8,
+                                          .subresourceRange = kColor};
+    if (const VkResult result = vk.vkCreateImageView(core->device, &view_info, nullptr, &backing->view);
+        result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkCreateImageView", result));
+    }
+    TextureBacking* const made = backing.get();
+    texture.backing = std::move(backing);
+    return made;
+}
+
+// The pool's buffer, made the first time a submission names the pool.
+Result<PoolBacking*> BufferOf(const std::shared_ptr<Core>& core, Pool& pool) {
+    if (pool.backing) {
+        auto* backing = dynamic_cast<PoolBacking*>(pool.backing.get());
+        if (backing == nullptr || backing->core != core) {
+            return Fail(Errc::kInternal, "a pool with a buffer of another device");
+        }
+        return backing;
+    }
+    const VolkDeviceTable& vk = core->vk;
+    auto backing = std::make_unique<PoolBacking>();
+    backing->core = core;
+    const VkBufferCreateInfo buffer_info{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                         .size = pool.storage().size(),
+                                         .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                                  VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                                  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                                                  VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                                         .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    if (const VkResult result = vk.vkCreateBuffer(core->device, &buffer_info, nullptr, &backing->buffer);
+        result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkCreateBuffer", result));
+    }
+    VkMemoryRequirements requirements{};
+    vk.vkGetBufferMemoryRequirements(core->device, backing->buffer, &requirements);
+    Result<VkDeviceMemory> memory =
+        core->Allocate(requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                       VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (!memory) {
+        return std::unexpected(std::move(memory).error());
+    }
+    backing->memory = *memory;
+    if (const VkResult result = vk.vkBindBufferMemory(core->device, backing->buffer, backing->memory, 0);
+        result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkBindBufferMemory", result));
+    }
+    void* mapped = nullptr;
+    if (const VkResult result = vk.vkMapMemory(core->device, backing->memory, 0, VK_WHOLE_SIZE, 0, &mapped);
+        result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkMapMemory", result));
+    }
+    backing->mapped = static_cast<std::byte*>(mapped);
+    PoolBacking* const made = backing.get();
+    pool.backing = std::move(backing);
+    return made;
+}
+
+// Every pool the lists name, each once.
+void CollectPools(const CommandList& list, std::set<const CommandList*>& seen, std::set<Pool*>& pools) {
+    if (!seen.insert(&list).second) {
+        return;
+    }
+    for (const Command& command : list.commands) {
+        if (const auto* update = std::get_if<UpdateBuffer>(&command)) {
+            pools.insert(update->pool.get());
+        } else if (const auto* copy = std::get_if<CopyTextureToBuffer>(&command)) {
+            pools.insert(copy->pool.get());
+        } else if (const auto* call = std::get_if<Call>(&command)) {
+            CollectPools(*call->list, seen, pools);
+        }
+    }
+}
+
+// Records lists into one command buffer.
+class Translator {
+   public:
+    Translator(Device::Impl& impl, VkCommandBuffer commands, Pending& pending)
+        : impl_(impl), vk_(impl.core->vk), commands_(commands), pending_(pending) {}
+
+    Status Run(const CommandList& list, int depth) {
+        if (depth > kDeepestCall) {
+            return Fail(Errc::kUnsupported, std::format("command lists calling each other {} deep", depth));
+        }
+        for (const Command& command : list.commands) {
+            if (Status done = std::visit([&](const auto& each) { return Do(each, depth); }, command); !done) {
+                return done;
+            }
+        }
+        return {};
+    }
+
+    // Ends the command buffer's work so that the host may read what it wrote.
+    void Finish() {
+        EndRendering();
+        MemoryBarrier({VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT},
+                      {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT});
+    }
+
+   private:
+    Status Do(const SetRenderTargets& set, int /*depth*/) {
+        EndRendering();
+        impl_.targets = set.colors;
+        return {};
+    }
+
+    Status Do(const ClearColor& clear, int /*depth*/) {
+        if (impl_.targets.empty()) {
+            return NoTargets();
+        }
+        if (clear.index >= impl_.targets.size()) {
+            return Fail(Errc::kInvalidArgument,
+                        std::format("a clear of colour target {} with {} targets", clear.index, impl_.targets.size()));
+        }
+        if (clear.mask != 0xF) {
+            return Fail(Errc::kUnsupported, std::format("a clear of some channels only (mask {:#x})", clear.mask));
+        }
+        if (Status begun = BeginRendering(); !begun) {
+            return begun;
+        }
+        VkClearAttachment attachment{.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .colorAttachment = clear.index};
+        std::ranges::copy(clear.color, std::begin(attachment.clearValue.color.float32));
+        const VkClearRect rect{.rect = {.offset = {0, 0}, .extent = extent_}, .baseArrayLayer = 0, .layerCount = 1};
+        vk_.vkCmdClearAttachments(commands_, 1, &attachment, 1, &rect);
+        return {};
+    }
+
+    Status Do(const UpdateBuffer& update, int /*depth*/) {
+        const std::uint64_t size = update.data.size();
+        if (update.offset % 4 != 0 || size % 4 != 0 || size > kLargestUpdate) {
+            return Fail(Errc::kUnsupported,
+                        std::format("an update of {:#x} bytes at {:#x} of a pool (Biwa updates whole 4-byte words, "
+                                    "up to 64 KiB)",
+                                    size, update.offset));
+        }
+        if (update.offset > update.pool->storage().size() || size > update.pool->storage().size() - update.offset) {
+            return Fail(Errc::kInvalidArgument, std::format("an update of {:#x} bytes at {:#x} of a pool of {:#x}",
+                                                            size, update.offset, update.pool->storage().size()));
+        }
+        if (size == 0) {
+            return {};
+        }
+        Result<PoolBacking*> buffer = BufferOf(impl_.core, *update.pool);
+        if (!buffer) {
+            return std::unexpected(std::move(buffer).error());
+        }
+        EndRendering();
+        MemoryBarrier(
+            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT},
+            {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT});
+        vk_.vkCmdUpdateBuffer(commands_, (*buffer)->buffer, update.offset, size, update.data.data());
+        MemoryBarrier(
+            {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT},
+            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT});
+        pending_.write_backs.push_back({.pool = update.pool, .offset = update.offset, .size = size});
+        return {};
+    }
+
+    Status Do(const CopyTextureToBuffer& copy, int /*depth*/) {
+        const TextureDesc& desc = copy.texture->desc();
+        if (copy.width == 0 || copy.height == 0 || copy.x > desc.width || copy.width > desc.width - copy.x ||
+            copy.y > desc.height || copy.height > desc.height - copy.y) {
+            return Fail(Errc::kInvalidArgument,
+                        std::format("a copy of {} x {} texels at ({}, {}) of a texture of {} x {}", copy.width,
+                                    copy.height, copy.x, copy.y, desc.width, desc.height));
+        }
+        const std::uint64_t size = std::uint64_t{copy.width} * copy.height * kBytesPerTexel;
+        const std::uint64_t pool_size = copy.pool->storage().size();
+        if (copy.offset % kBytesPerTexel != 0 || copy.offset > pool_size || size > pool_size - copy.offset) {
+            return Fail(Errc::kInvalidArgument,
+                        std::format("a copy of {:#x} bytes to {:#x} of a pool of {:#x}", size, copy.offset, pool_size));
+        }
+        Result<TextureBacking*> image = ImageOf(impl_.core, *copy.texture);
+        if (!image) {
+            return std::unexpected(std::move(image).error());
+        }
+        Result<PoolBacking*> buffer = BufferOf(impl_.core, *copy.pool);
+        if (!buffer) {
+            return std::unexpected(std::move(buffer).error());
+        }
+        EndRendering();
+        Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        MemoryBarrier(
+            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT},
+            {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT});
+        const VkBufferImageCopy region{
+            .bufferOffset = copy.offset,
+            .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
+            .imageOffset = {static_cast<std::int32_t>(copy.x), static_cast<std::int32_t>(copy.y), 0},
+            .imageExtent = {copy.width, copy.height, 1}};
+        vk_.vkCmdCopyImageToBuffer(commands_, (*image)->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (*buffer)->buffer,
+                                   1, &region);
+        MemoryBarrier(
+            {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT},
+            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT});
+        pending_.write_backs.push_back({.pool = copy.pool, .offset = copy.offset, .size = size});
+        return {};
+    }
+
+    Status Do(const Barrier& /*barrier*/, int /*depth*/) {
+        EndRendering();
+        MemoryBarrier(
+            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT},
+            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT});
+        return {};
+    }
+
+    Status Do(const Call& call, int depth) { return Run(*call.list, depth + 1); }
+
+    static Status NoTargets() { return Fail(Errc::kInvalidArgument, "a clear or draw with no render targets"); }
+
+    // Rendering to the targets, begun at the first clear or draw after they were set.
+    Status BeginRendering() {
+        if (rendering_) {
+            return {};
+        }
+        if (impl_.targets.empty()) {
+            return NoTargets();
+        }
+        std::vector<VkRenderingAttachmentInfo> attachments;
+        extent_ = {std::numeric_limits<std::uint32_t>::max(), std::numeric_limits<std::uint32_t>::max()};
+        for (const std::shared_ptr<Texture>& target : impl_.targets) {
+            Result<TextureBacking*> image = ImageOf(impl_.core, *target);
+            if (!image) {
+                return std::unexpected(std::move(image).error());
+            }
+            Transition(**image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            attachments.push_back({.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+                                   .imageView = (*image)->view,
+                                   .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                   .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+                                   .storeOp = VK_ATTACHMENT_STORE_OP_STORE});
+            extent_.width = std::min(extent_.width, target->desc().width);
+            extent_.height = std::min(extent_.height, target->desc().height);
+        }
+        const VkRenderingInfo info{.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+                                   .renderArea = {.offset = {0, 0}, .extent = extent_},
+                                   .layerCount = 1,
+                                   .colorAttachmentCount = static_cast<std::uint32_t>(attachments.size()),
+                                   .pColorAttachments = attachments.data()};
+        vk_.vkCmdBeginRendering(commands_, &info);
+        rendering_ = true;
+        return {};
+    }
+
+    void EndRendering() {
+        if (rendering_) {
+            vk_.vkCmdEndRendering(commands_);
+            rendering_ = false;
+        }
+    }
+
+    void Transition(TextureBacking& image, VkImageLayout layout) {
+        if (image.layout == layout) {
+            return;
+        }
+        const Use before = UseOf(image.layout);
+        const Use after = UseOf(layout);
+        const VkImageMemoryBarrier2 barrier{.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                            .srcStageMask = before.stage,
+                                            .srcAccessMask = before.access,
+                                            .dstStageMask = after.stage,
+                                            .dstAccessMask = after.access,
+                                            .oldLayout = image.layout,
+                                            .newLayout = layout,
+                                            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                            .image = image.image,
+                                            .subresourceRange = kColor};
+        const VkDependencyInfo dependency{
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier};
+        vk_.vkCmdPipelineBarrier2(commands_, &dependency);
+        image.layout = layout;
+    }
+
+    void MemoryBarrier(Use before, Use after) {
+        const VkMemoryBarrier2 barrier{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                                       .srcStageMask = before.stage,
+                                       .srcAccessMask = before.access,
+                                       .dstStageMask = after.stage,
+                                       .dstAccessMask = after.access};
+        const VkDependencyInfo dependency{
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &barrier};
+        vk_.vkCmdPipelineBarrier2(commands_, &dependency);
+    }
+
+    Device::Impl& impl_;
+    const VolkDeviceTable& vk_;
+    VkCommandBuffer commands_;
+    Pending& pending_;
+    bool rendering_ = false;
+    VkExtent2D extent_{};
+};
+
+}  // namespace
+
+TextureBacking::~TextureBacking() {
+    core->vk.vkDestroyImageView(core->device, view, nullptr);
+    core->vk.vkDestroyImage(core->device, image, nullptr);
+    core->vk.vkFreeMemory(core->device, memory, nullptr);
+}
+
+PoolBacking::~PoolBacking() {
+    core->vk.vkDestroyBuffer(core->device, buffer, nullptr);
+    core->vk.vkFreeMemory(core->device, memory, nullptr);  // unmaps it
+}
+
+void Device::Impl::Retire(std::uint64_t completed) {
+    while (!pending.empty() && pending.front().number <= completed) {
+        Pending& done = pending.front();
+        for (const WriteBack& write : done.write_backs) {
+            const auto& buffer = static_cast<const PoolBacking&>(*write.pool->backing);
+            std::memcpy(write.pool->storage().data() + write.offset, buffer.mapped + write.offset, write.size);
+        }
+        core->vk.vkFreeCommandBuffers(core->device, command_pool, 1, &done.commands);
+        retired = done.number;
+        pending.pop_front();
+    }
+}
+
+Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const CommandList>> lists) {
+    Impl& impl = *impl_;
+    const std::scoped_lock lock(impl.mutex);
+    const VolkDeviceTable& vk = impl.core->vk;
+    VkDevice device = impl.core->device;
+
+    // One submission at a time for now: the last one is done, and its writes copied back, before
+    // the pools are copied for this one.
+    if (!impl.pending.empty()) {
+        const std::uint64_t last = impl.pending.back().number;
+        const VkSemaphoreWaitInfo wait{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+                                       .semaphoreCount = 1,
+                                       .pSemaphores = &impl.timeline,
+                                       .pValues = &last};
+        if (const VkResult result = vk.vkWaitSemaphores(device, &wait, std::numeric_limits<std::uint64_t>::max());
+            result != VK_SUCCESS) {
+            return std::unexpected(VulkanError("vkWaitSemaphores", result));
+        }
+        impl.Retire(last);
+    }
+
+    std::set<const CommandList*> seen;
+    std::set<Pool*> pools;
+    for (const std::shared_ptr<const CommandList>& list : lists) {
+        CollectPools(*list, seen, pools);
+    }
+    for (Pool* const pool : pools) {
+        Result<PoolBacking*> buffer = BufferOf(impl.core, *pool);
+        if (!buffer) {
+            return std::unexpected(std::move(buffer).error());
+        }
+        std::memcpy((*buffer)->mapped, pool->storage().data(), pool->storage().size());
+    }
+
+    const VkCommandBufferAllocateInfo allocate{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                                               .commandPool = impl.command_pool,
+                                               .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+                                               .commandBufferCount = 1};
+    Pending submission{.number = impl.submitted + 1, .lists = {lists.begin(), lists.end()}};
+    if (const VkResult result = vk.vkAllocateCommandBuffers(device, &allocate, &submission.commands);
+        result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkAllocateCommandBuffers", result));
+    }
+    const auto drop = [&](Error error) -> Result<std::uint64_t> {
+        vk.vkFreeCommandBuffers(device, impl.command_pool, 1, &submission.commands);
+        return std::unexpected(std::move(error));
+    };
+    const VkCommandBufferBeginInfo begin{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    if (const VkResult result = vk.vkBeginCommandBuffer(submission.commands, &begin); result != VK_SUCCESS) {
+        return drop(VulkanError("vkBeginCommandBuffer", result));
+    }
+    Translator translator(impl, submission.commands, submission);
+    for (const std::shared_ptr<const CommandList>& list : lists) {
+        if (Status done = translator.Run(*list, 0); !done) {
+            return drop(std::move(done).error());
+        }
+    }
+    translator.Finish();
+    if (const VkResult result = vk.vkEndCommandBuffer(submission.commands); result != VK_SUCCESS) {
+        return drop(VulkanError("vkEndCommandBuffer", result));
+    }
+
+    const VkCommandBufferSubmitInfo commands{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+                                             .commandBuffer = submission.commands};
+    const VkSemaphoreSubmitInfo signal{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                                       .semaphore = impl.timeline,
+                                       .value = submission.number,
+                                       .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+    const VkSubmitInfo2 submit{.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+                               .commandBufferInfoCount = 1,
+                               .pCommandBufferInfos = &commands,
+                               .signalSemaphoreInfoCount = 1,
+                               .pSignalSemaphoreInfos = &signal};
+    if (const VkResult result = vk.vkQueueSubmit2(impl.core->queue, 1, &submit, VK_NULL_HANDLE); result != VK_SUCCESS) {
+        return drop(VulkanError("vkQueueSubmit2", result));
+    }
+    impl.submitted = submission.number;
+    impl.pending.push_back(std::move(submission));
+    return impl.submitted;
+}
+
+std::uint64_t Device::submitted() const {
+    const std::scoped_lock lock(impl_->mutex);
+    return impl_->submitted;
+}
+
+Result<Device::Wait> Device::WaitFor(std::uint64_t number, std::uint64_t timeout_ns) {
+    Impl& impl = *impl_;
+    {
+        const std::scoped_lock lock(impl.mutex);
+        if (number > impl.submitted) {
+            return Fail(Errc::kInvalidArgument,
+                        std::format("a wait for submission {}, past the last ({})", number, impl.submitted));
+        }
+        if (number <= impl.retired) {
+            return Wait::kAlreadyDone;
+        }
+    }
+    // Waiting without the lock: other threads submit and wait meanwhile.
+    const VkSemaphoreWaitInfo wait{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+                                   .semaphoreCount = 1,
+                                   .pSemaphores = &impl.timeline,
+                                   .pValues = &number};
+    const VkResult result = impl.core->vk.vkWaitSemaphores(impl.core->device, &wait, timeout_ns);
+    if (result == VK_TIMEOUT) {
+        return Wait::kTimedOut;
+    }
+    if (result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkWaitSemaphores", result));
+    }
+    const std::scoped_lock lock(impl.mutex);
+    impl.Retire(number);
+    return Wait::kDone;
+}
+
+}  // namespace biwa::gpu

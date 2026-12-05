@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+// NVN on the GPU as a game drives it, with the guest's FPCR rounding toward zero with flush-to-zero
+// throughout: render targets cleared and read back exactly with nvnCommandBufferCopyTextureToBuffer
+// into a memory pool; two command handles in one submission, one calling a list through a handle
+// array the program then overwrites, with a uniform update whose data the program also overwrites
+// after recording, and one rendering to a texture finalised after recording and before submitting;
+// nvnQueueFenceSync and nvnSyncWait, then nvnQueueFinish, before reading what the GPU wrote; pool
+// memory the GPU did not write left as the program wrote it. The program's FPCR is its own again
+// after every call. Returns 0 when all is as NVN does it, else the number of the check that failed.
+// Without a Vulkan device the game stops ("no Vulkan 1.3 device"), and the test is skipped.
+
+#include "nvn.h"
+
+#define CHECK(number, condition) \
+    do {                         \
+        if (!(condition)) {      \
+            return number;       \
+        }                        \
+    } while (0)
+
+enum { kPoolSize = 0x10000, kA = 0x0, kB = 0x400, kC = 0x800, kUniforms = 0x2000 };
+enum { kReadA = 0x4000, kReadC = 0x5000, kReadB = 0x6000, kCommands = 0xC000 };
+// RGBA8 texels as little-endian words: red in the low byte.
+static const uint32_t kRed = 0xFF0000FFu;
+static const uint32_t kBlue = 0xFFFF0000u;
+static const uint32_t kYellow = 0xFF00FFFFu;
+static const uint64_t kGuestFpcr = (3u << 22) | (1u << 24);  // round toward zero, flush to zero
+
+static uint8_t pool_memory[kPoolSize] __attribute__((aligned(0x1000)));
+static uint8_t control_memory[0x400] __attribute__((aligned(8)));
+
+static NVNdevice device;
+static NVNqueue queue;
+static NVNsync sync;
+static NVNmemoryPool pool;
+static NVNtexture a;  // 16 x 16
+static NVNtexture b;  // 8 x 8
+static NVNtexture c;  // 4 x 4, finalised before its list is submitted
+static NVNcommandBuffer commands;
+
+static void SetFpcr(uint64_t value) { __asm__ volatile("msr fpcr, %0" : : "r"(value) : "memory"); }
+static uint64_t Fpcr(void) {
+    uint64_t value;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(value) : : "memory");
+    return value;
+}
+
+static uint32_t Texel(uint32_t offset) { return *(volatile const uint32_t*)(pool_memory + offset); }
+static void SetTexel(uint32_t offset, uint32_t value) { *(volatile uint32_t*)(pool_memory + offset) = value; }
+static uint64_t Gpu(uint32_t offset) { return nvnMemoryPoolGetBufferAddress(&pool) + offset; }
+
+static int InitTexture(NVNtexture* texture, int width, int height, int offset) {
+    NVNtextureBuilder builder;
+    nvnTextureBuilderSetDevice(&builder, &device);
+    nvnTextureBuilderSetDefaults(&builder);
+    nvnTextureBuilderSetTarget(&builder, NVN_TEXTURE_TARGET_2D);
+    nvnTextureBuilderSetFormat(&builder, NVN_FORMAT_RGBA8);
+    nvnTextureBuilderSetSize2D(&builder, width, height);
+    nvnTextureBuilderSetStorage(&builder, &pool, offset);
+    return nvnTextureInitialize(texture, &builder);
+}
+
+static int Setup(void) {
+    const PFNNVNDEVICEGETPROCADDRESSPROC get =
+        (PFNNVNDEVICEGETPROCADDRESSPROC)(void*)nvnBootstrapLoader("nvnDeviceGetProcAddress");
+    CHECK(1, get != 0 && NvnLoad(get, 0));
+    NVNdeviceBuilder device_builder;
+    nvnDeviceBuilderSetDefaults(&device_builder);
+    CHECK(2, nvnDeviceInitialize(&device, &device_builder) == 1);
+    NVNqueueBuilder queue_builder;
+    nvnQueueBuilderSetDevice(&queue_builder, &device);
+    nvnQueueBuilderSetDefaults(&queue_builder);
+    CHECK(3, nvnQueueInitialize(&queue, &queue_builder) == 1);
+    NVNmemoryPoolBuilder pool_builder;
+    nvnMemoryPoolBuilderSetDevice(&pool_builder, &device);
+    nvnMemoryPoolBuilderSetDefaults(&pool_builder);
+    nvnMemoryPoolBuilderSetStorage(&pool_builder, pool_memory, kPoolSize);
+    CHECK(4, nvnMemoryPoolInitialize(&pool, &pool_builder) == 1);
+    CHECK(5, InitTexture(&a, 16, 16, kA) == 1 && InitTexture(&b, 8, 8, kB) == 1 && InitTexture(&c, 4, 4, kC) == 1);
+    CHECK(6, nvnSyncInitialize(&sync, &device) == 1);
+    CHECK(7, nvnCommandBufferInitialize(&commands, &device) == 1);
+    nvnCommandBufferAddCommandMemory(&commands, &pool, kCommands, 0x1000);
+    nvnCommandBufferAddControlMemory(&commands, control_memory, sizeof control_memory);
+    return 0;
+}
+
+static int FirstSubmission(void) {
+    const float red[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+    const float yellow[4] = {1.0f, 1.0f, 0.0f, 1.0f};
+
+    // A list that clears A, which the main list calls.
+    NVNtexture* const to_a[1] = {&a};
+    nvnCommandBufferBeginRecording(&commands);
+    nvnCommandBufferSetRenderTargets(&commands, 1, to_a, 0, 0, 0);
+    nvnCommandBufferClearColor(&commands, 0, red, 0xF);
+    const uint64_t clear_a = nvnCommandBufferEndRecording(&commands);
+
+    // The main list: the call, a uniform update, and A read back. The handle array and the uniform
+    // data change after recording: the list keeps what they were.
+    uint64_t called[1] = {clear_a};
+    uint32_t uniforms[4] = {1, 2, 3, 4};
+    const NVNcopyRegion all_of_a = {0, 0, 0, 16, 16, 1};
+    nvnCommandBufferBeginRecording(&commands);
+    nvnCommandBufferCallCommands(&commands, 1, called);
+    nvnCommandBufferUpdateUniformBuffer(&commands, Gpu(kUniforms), 0x100, 0, sizeof uniforms, uniforms);
+    nvnCommandBufferBarrier(&commands, 0);
+    nvnCommandBufferCopyTextureToBuffer(&commands, &a, 0, &all_of_a, Gpu(kReadA), 0);
+    const uint64_t main_list = nvnCommandBufferEndRecording(&commands);
+    *(volatile uint64_t*)&called[0] = 0xDEAD;
+    *(volatile uint32_t*)&uniforms[0] = 9;
+
+    // C, cleared and read back, then finalised before the list is submitted.
+    NVNtexture* const to_c[1] = {&c};
+    const NVNcopyRegion all_of_c = {0, 0, 0, 4, 4, 1};
+    nvnCommandBufferBeginRecording(&commands);
+    nvnCommandBufferSetRenderTargets(&commands, 1, to_c, 0, 0, 0);
+    nvnCommandBufferClearColor(&commands, 0, yellow, 0xF);
+    nvnCommandBufferBarrier(&commands, 0);
+    nvnCommandBufferCopyTextureToBuffer(&commands, &c, 0, &all_of_c, Gpu(kReadC), 0);
+    const uint64_t transient = nvnCommandBufferEndRecording(&commands);
+    nvnTextureFinalize(&c);
+
+    const uint64_t submitted[2] = {main_list, transient};
+    nvnQueueSubmitCommands(&queue, 2, submitted);
+    nvnQueueFenceSync(&queue, &sync, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
+    nvnQueueFlush(&queue);
+    const int waited = nvnSyncWait(&sync, NVN_WAIT_TIMEOUT_MAXIMUM);
+    CHECK(10, waited == NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED || waited == NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED);
+    for (uint32_t i = 0; i < 16 * 16; ++i) {
+        CHECK(11, Texel(kReadA + (4 * i)) == kRed);
+    }
+    for (uint32_t i = 0; i < 4 * 4; ++i) {
+        CHECK(12, Texel(kReadC + (4 * i)) == kYellow);
+    }
+    CHECK(13, Texel(kUniforms) == 1 && Texel(kUniforms + 4) == 2 && Texel(kUniforms + 12) == 4);
+    CHECK(14, nvnSyncWait(&sync, 0) == NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED);
+    return 0;
+}
+
+static int SecondSubmission(void) {
+    const float blue[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    NVNtexture* const to_b[1] = {&b};
+    const NVNcopyRegion part_of_b = {2, 3, 0, 4, 2, 1};
+    nvnCommandBufferBeginRecording(&commands);
+    nvnCommandBufferSetRenderTargets(&commands, 1, to_b, 0, 0, 0);
+    nvnCommandBufferClearColor(&commands, 0, blue, 0xF);
+    nvnCommandBufferCopyTextureToBuffer(&commands, &b, 0, &part_of_b, Gpu(kReadB), 0);
+    const uint64_t list = nvnCommandBufferEndRecording(&commands);
+
+    SetTexel(kReadA, 0);  // the program's own write: no submission writes there now
+    nvnQueueSubmitCommands(&queue, 1, &list);
+    nvnQueueFinish(&queue);
+    for (uint32_t i = 0; i < 4 * 2; ++i) {
+        CHECK(20, Texel(kReadB + (4 * i)) == kBlue);
+    }
+    CHECK(21, Texel(kReadB + 32) == 0);
+    CHECK(22, Texel(kReadA) == 0 && Texel(kReadA + 4) == kRed && Texel(kReadC) == kYellow);
+    return 0;
+}
+
+// The program's FP environment, as it set it.
+static int FpEnvironment(void) {
+    CHECK(30, Fpcr() == kGuestFpcr);
+    volatile float one = 1.0f;
+    volatile float three = 3.0f;
+    union {
+        float value;
+        uint32_t bits;
+    } third = {.value = one / three};
+    CHECK(31, third.bits == 0x3EAAAAAAu);  // toward zero (to nearest: 0x3EAAAAAB)
+    return 0;
+}
+
+int main(void) {
+    SetFpcr(kGuestFpcr);
+    int failed = Setup();
+    if (failed == 0) {
+        failed = FirstSubmission();
+    }
+    if (failed == 0) {
+        failed = SecondSubmission();
+    }
+    if (failed == 0) {
+        failed = FpEnvironment();
+    }
+    if (failed == 0) {
+        nvnCommandBufferFinalize(&commands);
+        nvnTextureFinalize(&b);
+        nvnTextureFinalize(&a);
+        nvnMemoryPoolFinalize(&pool);
+        nvnSyncFinalize(&sync);
+        nvnQueueFinalize(&queue);
+        nvnDeviceFinalize(&device);
+    }
+    return failed;
+}

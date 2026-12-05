@@ -151,13 +151,60 @@ Error VulkanError(std::string_view what, VkResult result) {
     return {Errc::kIo, std::format("{}: {} ({})", what, ResultName(result), static_cast<int>(result))};
 }
 
-Device::Impl::~Impl() {
+Core::~Core() {
     if (device != VK_NULL_HANDLE) {
-        vk.vkDeviceWaitIdle(device);
         vk.vkDestroyDevice(device, nullptr);
     }
     if (instance != VK_NULL_HANDLE) {
         vkDestroyInstance(instance, nullptr);
+    }
+}
+
+Result<VkDeviceMemory> Core::Allocate(const VkMemoryRequirements& requirements, VkMemoryPropertyFlags required,
+                                      VkMemoryPropertyFlags preferred) const {
+    std::optional<std::uint32_t> chosen;
+    for (std::uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
+        const VkMemoryPropertyFlags flags = memory.memoryTypes[i].propertyFlags;
+        if ((requirements.memoryTypeBits & (1U << i)) == 0 || (flags & required) != required) {
+            continue;
+        }
+        if ((flags & preferred) == preferred) {
+            chosen = i;
+            break;
+        }
+        if (!chosen) {
+            chosen = i;
+        }
+    }
+    if (!chosen) {
+        return Fail(Errc::kIo,
+                    std::format("no memory type for {:#x} bytes with properties {:#x}", requirements.size, required));
+    }
+    const VkMemoryAllocateInfo info{.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                    .allocationSize = requirements.size,
+                                    .memoryTypeIndex = *chosen};
+    VkDeviceMemory allocated = VK_NULL_HANDLE;
+    if (const VkResult result = vk.vkAllocateMemory(device, &info, nullptr, &allocated); result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkAllocateMemory", result));
+    }
+    return allocated;
+}
+
+Device::Impl::~Impl() {
+    if (!core) {
+        return;
+    }
+    const VolkDeviceTable& vk = core->vk;
+    vk.vkDeviceWaitIdle(core->device);  // the game's memory may be gone: nothing is copied back
+    for (const Pending& submission : pending) {
+        vk.vkFreeCommandBuffers(core->device, command_pool, 1, &submission.commands);
+    }
+    pending.clear();
+    if (command_pool != VK_NULL_HANDLE) {
+        vk.vkDestroyCommandPool(core->device, command_pool, nullptr);
+    }
+    if (timeline != VK_NULL_HANDLE) {
+        vk.vkDestroySemaphore(core->device, timeline, nullptr);
     }
 }
 
@@ -170,25 +217,25 @@ Result<std::unique_ptr<Device>> Device::Create() {
         return Fail(Errc::kUnsupported, std::format("{}the Vulkan loader is {}", kNoDevice, VersionText(loader)));
     }
 
-    auto impl = std::make_unique<Impl>();
+    auto core = std::make_shared<Core>();
     const VkApplicationInfo application{.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
                                         .pApplicationName = "Biwa",
                                         .pEngineName = "Biwa",
                                         .apiVersion = VK_API_VERSION_1_3};
     const VkInstanceCreateInfo instance_info{.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
                                              .pApplicationInfo = &application};
-    if (const VkResult result = vkCreateInstance(&instance_info, nullptr, &impl->instance); result != VK_SUCCESS) {
+    if (const VkResult result = vkCreateInstance(&instance_info, nullptr, &core->instance); result != VK_SUCCESS) {
         if (result == VK_ERROR_INCOMPATIBLE_DRIVER) {
             return Fail(Errc::kUnsupported, std::format("{}the Vulkan loader found no driver", kNoDevice));
         }
         return std::unexpected(VulkanError("vkCreateInstance", result));
     }
-    volkLoadInstanceOnly(impl->instance);
+    volkLoadInstanceOnly(core->instance);
 
     std::uint32_t count = 0;
-    vkEnumeratePhysicalDevices(impl->instance, &count, nullptr);
+    vkEnumeratePhysicalDevices(core->instance, &count, nullptr);
     std::vector<VkPhysicalDevice> devices(count);
-    vkEnumeratePhysicalDevices(impl->instance, &count, devices.data());
+    vkEnumeratePhysicalDevices(core->instance, &count, devices.data());
     std::optional<Candidate> best;
     std::string rejected;
     for (VkPhysicalDevice device : devices) {
@@ -223,16 +270,34 @@ Result<std::unique_ptr<Device>> Device::Create() {
                                          .pQueueCreateInfos = &queue_info,
                                          .enabledExtensionCount = static_cast<std::uint32_t>(kExtensions.size()),
                                          .ppEnabledExtensionNames = kExtensions.data()};
-    if (const VkResult result = vkCreateDevice(best->device, &device_info, nullptr, &impl->device);
+    if (const VkResult result = vkCreateDevice(best->device, &device_info, nullptr, &core->device);
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkCreateDevice", result));
     }
-    volkLoadDeviceTable(&impl->vk, impl->device);
-    impl->physical = best->device;
-    impl->queue_family = best->queue_family;
-    impl->vk.vkGetDeviceQueue(impl->device, impl->queue_family, 0, &impl->queue);
+    volkLoadDeviceTable(&core->vk, core->device);
+    core->physical = best->device;
+    core->queue_family = best->queue_family;
+    core->vk.vkGetDeviceQueue(core->device, core->queue_family, 0, &core->queue);
+    vkGetPhysicalDeviceMemoryProperties(core->physical, &core->memory);
+
+    auto impl = std::make_unique<Impl>();
+    impl->core = core;
     impl->description = std::format("{}, Vulkan {}", static_cast<const char*>(best->properties.deviceName),
                                     VersionText(best->properties.apiVersion));
+    const VkCommandPoolCreateInfo pool_info{.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+                                            .queueFamilyIndex = core->queue_family};
+    if (const VkResult result = core->vk.vkCreateCommandPool(core->device, &pool_info, nullptr, &impl->command_pool);
+        result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkCreateCommandPool", result));
+    }
+    const VkSemaphoreTypeCreateInfo timeline_type{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+                                                  .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};
+    const VkSemaphoreCreateInfo timeline_info{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+                                              .pNext = &timeline_type};
+    if (const VkResult result = core->vk.vkCreateSemaphore(core->device, &timeline_info, nullptr, &impl->timeline);
+        result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkCreateSemaphore", result));
+    }
     return std::unique_ptr<Device>(new Device(std::move(impl)));
 }
 

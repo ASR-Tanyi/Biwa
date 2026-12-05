@@ -100,3 +100,8 @@ Pending confirmation, each checked against the first game that relies on it:
   the major version is its own and the minor version at least its own, so a newer game may need a
   higher minor version or major 55.
 - The other `nvnDeviceGetInteger` values (alignments, binding counts, command memory sizes).
+- `NVNsyncCondition`: `ALL_GPU_COMMANDS_COMPLETE` = 0, `GRAPHICS_WORLD_SPACE_COMPLETE` = 1 (Biwa waits
+  for the whole submission for both). `NVNsyncWaitResult`: `ALREADY_SIGNALED` = 0,
+  `CONDITION_SATISFIED` = 1, `TIMEOUT_EXPIRED` = 2, `FAILED` = 3.
+- `NVNcopyRegion`: x, y, z offsets, then width, height, depth, as `int`s; a copy to a buffer packs
+  rows (width × 4 bytes for RGBA8) when the game set no row stride.

@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+// Submissions on the machine's Vulkan device (lavapipe in CI): clears read back exactly through
+// copies into pools, uniform updates copied back, lists calling lists, the state that lasts from
+// one submission to the next, and the objects a list keeps. Skipped without a device.
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include "biwa/core/error.h"
+#include "biwa/gpu/commands.h"
+#include "biwa/gpu/device.h"
+
+namespace {
+
+using biwa::Errc;
+using biwa::gpu::Call;
+using biwa::gpu::ClearColor;
+using biwa::gpu::CommandList;
+using biwa::gpu::CopyTextureToBuffer;
+using biwa::gpu::Device;
+using biwa::gpu::Pool;
+using biwa::gpu::SetRenderTargets;
+using biwa::gpu::Texture;
+using biwa::gpu::UpdateBuffer;
+
+constexpr std::uint64_t kForever = ~std::uint64_t{0};
+constexpr std::array<float, 4> kRed = {1.0F, 0.0F, 0.0F, 1.0F};
+constexpr std::array<float, 4> kBlue = {0.0F, 0.0F, 1.0F, 1.0F};
+constexpr std::uint32_t kRedTexel = 0xFF00'00FF;  // R, G, B, A in memory order
+constexpr std::uint32_t kBlueTexel = 0xFFFF'0000;
+constexpr std::uint64_t kReadback = 0x100;
+
+class SubmitTest : public ::testing::Test {
+   protected:
+    void SetUp() override {
+        biwa::Result<std::unique_ptr<Device>> made = Device::Create();
+        if (!made) {
+            ASSERT_EQ(made.error().code(), Errc::kUnsupported) << made.error();
+            GTEST_SKIP() << made.error();
+        }
+        device_ = std::move(*made);
+    }
+
+    static std::shared_ptr<const CommandList> List(std::vector<biwa::gpu::Command> commands) {
+        return std::make_shared<const CommandList>(CommandList{.commands = std::move(commands)});
+    }
+    std::uint64_t Submit(std::vector<std::shared_ptr<const CommandList>> lists) {
+        biwa::Result<std::uint64_t> number = device_->Submit(lists);
+        EXPECT_TRUE(number) << number.error();
+        return number.value_or(0);
+    }
+    void Finish(std::uint64_t number) {
+        const biwa::Result<Device::Wait> waited = device_->WaitFor(number, kForever);
+        ASSERT_TRUE(waited) << waited.error();
+        EXPECT_NE(*waited, Device::Wait::kTimedOut);
+    }
+    std::uint32_t Texel(std::uint64_t offset) const {
+        std::uint32_t texel = 0;
+        std::memcpy(&texel, storage_.data() + offset, sizeof texel);
+        return texel;
+    }
+    // A copy of all of `texture` to kReadback.
+    CopyTextureToBuffer ReadBack(const std::shared_ptr<Texture>& texture) const {
+        return {.texture = texture,
+                .width = texture->desc().width,
+                .height = texture->desc().height,
+                .pool = pool_,
+                .offset = kReadback};
+    }
+
+    std::unique_ptr<Device> device_;
+    std::vector<std::byte> storage_ = std::vector<std::byte>(0x1000);
+    std::shared_ptr<Pool> pool_ = std::make_shared<Pool>(std::span(storage_));
+    std::shared_ptr<Texture> texture_ = std::make_shared<Texture>(biwa::gpu::TextureDesc{.width = 4, .height = 4});
+};
+
+TEST_F(SubmitTest, ClearsAndReadsBackExactly) {
+    const std::uint64_t number =
+        Submit({List({SetRenderTargets{.colors = {texture_}}, ClearColor{.index = 0, .color = kRed, .mask = 0xF},
+                      ReadBack(texture_)})});
+    EXPECT_EQ(number, 1U);
+    EXPECT_EQ(device_->submitted(), 1U);
+    Finish(number);
+    for (std::uint64_t i = 0; i < 16; ++i) {
+        EXPECT_EQ(Texel(kReadback + (4 * i)), kRedTexel) << i;
+    }
+    EXPECT_EQ(Texel(kReadback + 64), 0U);  // past the copy
+    EXPECT_EQ(device_->WaitFor(number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kAlreadyDone);
+    EXPECT_EQ(device_->WaitFor(2, kForever).error().code(), Errc::kInvalidArgument);
+
+    // A rectangle of it after a blue clear, rows packed.
+    Finish(Submit(
+        {List({ClearColor{.color = kBlue, .mask = 0xF},
+               CopyTextureToBuffer{
+                   .texture = texture_, .x = 1, .y = 2, .width = 3, .height = 2, .pool = pool_, .offset = 0x200}})}));
+    for (std::uint64_t i = 0; i < 6; ++i) {
+        EXPECT_EQ(Texel(0x200 + (4 * i)), kBlueTexel) << i;
+    }
+    EXPECT_EQ(Texel(0x200 + 24), 0U);
+}
+
+TEST_F(SubmitTest, CopiesBackOnlyWhatTheGpuWrote) {
+    const std::vector<std::byte> data = {std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4},
+                                         std::byte{5}, std::byte{6}, std::byte{7}, std::byte{8}};
+    storage_[0x48] = std::byte{0x11};
+    const std::uint64_t number = Submit({List({UpdateBuffer{.pool = pool_, .offset = 0x40, .data = data}})});
+    storage_[0x48] = std::byte{0x22};  // the game writes beside it while the GPU runs
+    Finish(number);
+    EXPECT_EQ(std::memcmp(storage_.data() + 0x40, data.data(), data.size()), 0);
+    EXPECT_EQ(storage_[0x48], std::byte{0x22});
+}
+
+// Lists that call lists, several lists in one submission, render targets set in one submission and
+// used in the next, and a texture only the lists still hold.
+TEST_F(SubmitTest, RunsListsAsTheGameRecordedThem) {
+    const std::shared_ptr<const CommandList> clear_red = List({ClearColor{.color = kRed, .mask = 0xF}});
+    const std::shared_ptr<const CommandList> calls =
+        List({SetRenderTargets{.colors = {texture_}}, Call{.list = clear_red}});
+    const std::shared_ptr<const CommandList> read_back = List({ReadBack(texture_)});
+    texture_.reset();  // the game finalised it after recording
+    Finish(Submit({calls, read_back}));
+    EXPECT_EQ(Texel(kReadback), kRedTexel);
+    EXPECT_EQ(Texel(kReadback + 60), kRedTexel);
+
+    // The targets last until the next SetRenderTargets, across submissions; a submission waits for
+    // the one before, whose writes are then copied back.
+    auto other = std::make_shared<Texture>(biwa::gpu::TextureDesc{.width = 2, .height = 2});
+    const std::uint64_t set = Submit({List({SetRenderTargets{.colors = {other}}})});
+    const std::uint64_t cleared = Submit({List({ClearColor{.color = kBlue, .mask = 0xF}, ReadBack(other)})});
+    EXPECT_EQ(cleared, set + 1);
+    EXPECT_EQ(device_->WaitFor(set, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kAlreadyDone);
+    Finish(cleared);
+    EXPECT_EQ(Texel(kReadback), kBlueTexel);
+    EXPECT_EQ(Texel(kReadback + 12), kBlueTexel);
+    EXPECT_EQ(Texel(kReadback + 16), kRedTexel);  // the 4 x 4 texture's second row, from before
+}
+
+TEST_F(SubmitTest, RefusesWhatItCannotRunYet) {
+    const auto refused = [&](std::vector<biwa::gpu::Command> commands) {
+        const std::vector<std::shared_ptr<const CommandList>> lists = {List(std::move(commands))};
+        const biwa::Result<std::uint64_t> number = device_->Submit(lists);
+        return number ? biwa::Error(Errc::kInternal, "submitted") : number.error();
+    };
+    EXPECT_EQ(refused({ClearColor{.color = kRed, .mask = 0xF}}).message(), "a clear or draw with no render targets");
+    EXPECT_EQ(refused({SetRenderTargets{.colors = {texture_}}, ClearColor{.color = kRed, .mask = 0x1}}),
+              biwa::Error(Errc::kUnsupported, "a clear of some channels only (mask 0x1)"));
+    EXPECT_EQ(refused({ClearColor{.index = 1, .color = kRed, .mask = 0xF}}).code(), Errc::kInvalidArgument);
+    EXPECT_EQ(refused({UpdateBuffer{.pool = pool_, .offset = 2, .data = std::vector<std::byte>(4)}}).code(),
+              Errc::kUnsupported);
+    EXPECT_EQ(refused({CopyTextureToBuffer{.texture = texture_, .x = 2, .width = 3, .height = 1, .pool = pool_}}),
+              biwa::Error(Errc::kInvalidArgument, "a copy of 3 x 1 texels at (2, 0) of a texture of 4 x 4"));
+    EXPECT_EQ(
+        refused({CopyTextureToBuffer{.texture = texture_, .width = 4, .height = 4, .pool = pool_, .offset = 0xFC4}})
+            .code(),
+        Errc::kInvalidArgument);
+    EXPECT_EQ(device_->submitted(), 0U);
+
+    // Nothing of them ran; the device goes on.
+    Finish(Submit(
+        {List({SetRenderTargets{.colors = {texture_}}, ClearColor{.color = kBlue, .mask = 0xF}, ReadBack(texture_)})}));
+    EXPECT_EQ(Texel(kReadback), kBlueTexel);
+}
+
+}  // namespace

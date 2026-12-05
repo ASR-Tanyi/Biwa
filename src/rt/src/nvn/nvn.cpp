@@ -11,6 +11,7 @@
 #include <span>
 #include <vector>
 
+#include "biwa/platform/fault.h"
 #include "biwa/rt/dispatch.h"
 #include "biwa/rt/host_fp.h"
 #include "biwa/rt/kernel.h"
@@ -143,6 +144,22 @@ State::PoolOffset State::PoolAt(std::uint64_t address, std::uint64_t size, std::
         }
     }
     Stop(std::format("{}: {:#x} bytes at GPU address {:#x}, which no memory pool holds", function, size, address));
+}
+
+gpu::Device& State::Gpu(std::string_view function) {
+    if (!gpu && gpu_error.empty()) {
+        Result<std::unique_ptr<gpu::Device>> made = gpu::Device::Create();
+        if (made) {
+            gpu = std::move(*made);
+            platform::WriteError(std::format("biwa: gpu: {}\n", gpu->description()));
+        } else {
+            gpu_error = made.error().message();
+        }
+    }
+    if (!gpu) {
+        Stop(std::format("{}: {}", function, gpu_error));
+    }
+    return *gpu;
 }
 
 Nvn& Current() {

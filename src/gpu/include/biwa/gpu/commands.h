@@ -84,12 +84,25 @@ struct UpdateBuffer {
     std::uint64_t offset = 0;
     std::vector<std::byte> data{};
 };
+// Copies a rectangle of a texture into a pool, rows packed one after another (4 bytes a texel for
+// RGBA8); the GPU's bytes reach the game's memory once the submission is done.
+struct CopyTextureToBuffer {
+    std::shared_ptr<Texture> texture{};
+    std::uint32_t x = 0;
+    std::uint32_t y = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::shared_ptr<Pool> pool{};
+    std::uint64_t offset = 0;
+};
+// Orders everything before it before everything after it.
+struct Barrier {};
 // Runs another list here.
 struct Call {
     std::shared_ptr<const CommandList> list{};
 };
 
-using Command = std::variant<SetRenderTargets, ClearColor, UpdateBuffer, Call>;
+using Command = std::variant<SetRenderTargets, ClearColor, UpdateBuffer, CopyTextureToBuffer, Barrier, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

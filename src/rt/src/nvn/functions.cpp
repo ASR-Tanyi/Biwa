@@ -42,6 +42,7 @@ constexpr std::uint64_t kPoolAlignment = 0x1000;
 constexpr std::uint64_t kTextureAlignment = 0x200;
 constexpr int kTextureIdBits = 20;
 constexpr std::int32_t kColorTargets = 8;
+constexpr std::uint64_t kWaitForever = ~std::uint64_t{0};
 
 void Zero(Address object, std::size_t size) { std::memset(sem_host(object), 0, size); }
 
@@ -139,6 +140,103 @@ std::int32_t QueueInitialize(Nvn& nvn, Address queue, Address builder) {
 void QueueFinalize(Nvn& nvn, Address queue) {
     const Lock lock(StateOf(nvn).mutex);
     StateOf(nvn).Remove(Kind::kQueue, queue, "nvnQueueFinalize");
+}
+
+// Submitting runs the lists on the device at once (nvnQueueFlush has nothing left to do); waiting
+// happens without the state's lock, so other threads go on calling NVN meanwhile.
+void QueueSubmitCommands(Nvn& nvn, Address queue, std::int32_t count, Address handles) {
+    constexpr std::string_view kFunction = "nvnQueueSubmitCommands";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    Queue& submitting = state.Get<Queue>(Kind::kQueue, queue, kFunction);
+    std::vector<std::shared_ptr<const gpu::CommandList>> lists;
+    for (std::int32_t i = 0; i < count; ++i) {
+        const auto handle = Load<std::uint64_t>(handles + (8 * static_cast<std::uint64_t>(i)));
+        const auto found = state.lists.find(handle);
+        if (found == state.lists.end()) {
+            Stop(std::format("{}: {:#x} is not a recorded command list", kFunction, handle));
+        }
+        lists.push_back(found->second);
+    }
+    Result<std::uint64_t> number = state.Gpu(kFunction).Submit(lists);
+    if (!number) {
+        Stop(std::format("{}: {}", kFunction, number.error().message()));
+    }
+    submitting.submitted = *number;
+}
+void QueueFlush(Nvn& nvn, Address queue) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Get<Queue>(Kind::kQueue, queue, "nvnQueueFlush");
+}
+
+// Waits for submission `number` of `device` (none: nothing to wait for).
+gpu::Device::Wait WaitForGpu(gpu::Device* device, std::uint64_t number, std::uint64_t timeout_ns,
+                             std::string_view function) {
+    if (device == nullptr || number == 0) {
+        return gpu::Device::Wait::kAlreadyDone;
+    }
+    Result<gpu::Device::Wait> waited = device->WaitFor(number, timeout_ns);
+    if (!waited) {
+        Stop(std::format("{}: {}", function, waited.error().message()));
+    }
+    return *waited;
+}
+
+void QueueFinish(Nvn& nvn, Address queue) {
+    constexpr std::string_view kFunction = "nvnQueueFinish";
+    std::uint64_t number = 0;
+    gpu::Device* device = nullptr;
+    {
+        const Lock lock(StateOf(nvn).mutex);
+        number = StateOf(nvn).Get<Queue>(Kind::kQueue, queue, kFunction).submitted;
+        device = StateOf(nvn).gpu.get();
+    }
+    WaitForGpu(device, number, kWaitForever, kFunction);
+}
+
+// NVNsyncCondition: ALL_GPU_COMMANDS_COMPLETE, GRAPHICS_WORLD_SPACE_COMPLETE (pending confirmation);
+// both wait for the whole submission.
+constexpr std::int32_t kLastSyncCondition = 1;
+
+void QueueFenceSync(Nvn& nvn, Address queue, Address sync, std::int32_t condition, std::int32_t /*flags*/) {
+    constexpr std::string_view kFunction = "nvnQueueFenceSync";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    const Queue& fencing = state.Get<Queue>(Kind::kQueue, queue, kFunction);
+    Sync& fenced = state.Get<Sync>(Kind::kSync, sync, kFunction);
+    if (condition < 0 || condition > kLastSyncCondition) {
+        Stop(std::format("{}: sync condition {} is not known yet", kFunction, condition));
+    }
+    fenced = {.fenced = true, .submission = fencing.submitted};
+}
+
+// NVNsyncWaitResult (pending confirmation).
+constexpr std::int32_t kAlreadySignaled = 0;
+constexpr std::int32_t kConditionSatisfied = 1;
+constexpr std::int32_t kTimeoutExpired = 2;
+
+std::int32_t SyncWait(Nvn& nvn, Address sync, std::uint64_t timeout_ns) {
+    constexpr std::string_view kFunction = "nvnSyncWait";
+    std::uint64_t number = 0;
+    gpu::Device* device = nullptr;
+    {
+        const Lock lock(StateOf(nvn).mutex);
+        const Sync& waited = StateOf(nvn).Get<Sync>(Kind::kSync, sync, kFunction);
+        if (!waited.fenced) {
+            Stop(std::format("{}: the sync was never fenced, so nothing would signal it", kFunction));
+        }
+        number = waited.submission;
+        device = StateOf(nvn).gpu.get();
+    }
+    switch (WaitForGpu(device, number, timeout_ns, kFunction)) {
+        case gpu::Device::Wait::kAlreadyDone:
+            return kAlreadySignaled;
+        case gpu::Device::Wait::kDone:
+            return kConditionSatisfied;
+        case gpu::Device::Wait::kTimedOut:
+            return kTimeoutExpired;
+    }
+    return kTimeoutExpired;
 }
 
 std::int32_t SyncInitialize(Nvn& nvn, Address sync, Address device) {
@@ -562,6 +660,49 @@ void CommandBufferUpdateUniformBuffer(Nvn& nvn, Address buffer, Address uniforms
     std::memcpy(update.data.data(), sem_host(data), data_size);
     list.commands.emplace_back(std::move(update));
 }
+// NVNcopyRegion: x, y, z, width, height, depth.
+struct CopyRegion {
+    std::int32_t x = 0;
+    std::int32_t y = 0;
+    std::int32_t z = 0;
+    std::int32_t width = 0;
+    std::int32_t height = 0;
+    std::int32_t depth = 0;
+};
+
+void CommandBufferCopyTextureToBuffer(Nvn& nvn, Address buffer, Address texture, Address view, Address region,
+                                      Address destination, std::int32_t flags) {
+    constexpr std::string_view kFunction = "nvnCommandBufferCopyTextureToBuffer";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    gpu::CommandList& list = Recording(state, buffer, kFunction);
+    if (view != 0 || flags != 0) {
+        Stop(std::format("{}: texture views and copy flags ({:#x}) are not handled yet", kFunction, flags));
+    }
+    const Texture& source = state.Get<Texture>(Kind::kTexture, texture, kFunction);
+    const auto copy = Load<CopyRegion>(region);
+    const auto width = static_cast<std::int64_t>(source.settings.width);
+    const auto height = static_cast<std::int64_t>(source.settings.height);
+    if (copy.x < 0 || copy.y < 0 || copy.z != 0 || copy.width <= 0 || copy.height <= 0 || copy.depth != 1 ||
+        copy.x + std::int64_t{copy.width} > width || copy.y + std::int64_t{copy.height} > height) {
+        Stop(std::format("{}: a region of {} x {} x {} at ({}, {}, {}) of a texture of {} x {}", kFunction, copy.width,
+                         copy.height, copy.depth, copy.x, copy.y, copy.z, width, height));
+    }
+    const std::uint64_t size = std::uint64_t{4} * static_cast<std::uint64_t>(copy.width) *
+                               static_cast<std::uint64_t>(copy.height);  // RGBA8, rows packed
+    State::PoolOffset target = state.PoolAt(destination, size, kFunction);
+    list.commands.emplace_back(gpu::CopyTextureToBuffer{.texture = source.gpu,
+                                                        .x = static_cast<std::uint32_t>(copy.x),
+                                                        .y = static_cast<std::uint32_t>(copy.y),
+                                                        .width = static_cast<std::uint32_t>(copy.width),
+                                                        .height = static_cast<std::uint32_t>(copy.height),
+                                                        .pool = std::move(target.pool),
+                                                        .offset = target.offset});
+}
+void CommandBufferBarrier(Nvn& nvn, Address buffer, std::int32_t /*barriers*/) {
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, "nvnCommandBufferBarrier").commands.emplace_back(gpu::Barrier{});
+}
 void CommandBufferCallCommands(Nvn& nvn, Address buffer, std::int32_t count, Address handles) {
     constexpr std::string_view kFunction = "nvnCommandBufferCallCommands";
     const Lock lock(StateOf(nvn).mutex);
@@ -671,8 +812,13 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnQueueBuilderSetDefaults", BuilderSetDefaults<kBuilderSize>),
     BIWA_NVN("nvnQueueInitialize", QueueInitialize),
     BIWA_NVN("nvnQueueFinalize", QueueFinalize),
+    BIWA_NVN("nvnQueueSubmitCommands", QueueSubmitCommands),
+    BIWA_NVN("nvnQueueFlush", QueueFlush),
+    BIWA_NVN("nvnQueueFinish", QueueFinish),
+    BIWA_NVN("nvnQueueFenceSync", QueueFenceSync),
     BIWA_NVN("nvnSyncInitialize", SyncInitialize),
     BIWA_NVN("nvnSyncFinalize", SyncFinalize),
+    BIWA_NVN("nvnSyncWait", SyncWait),
     BIWA_NVN("nvnMemoryPoolBuilderSetDevice", BuilderSetDevice),
     BIWA_NVN("nvnMemoryPoolBuilderSetDefaults", BuilderSetDefaults<kBuilderSize>),
     BIWA_NVN("nvnMemoryPoolBuilderSetStorage", MemoryPoolBuilderSetStorage),
@@ -735,6 +881,8 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnCommandBufferClearColor", CommandBufferClearColor),
     BIWA_NVN("nvnCommandBufferUpdateUniformBuffer", CommandBufferUpdateUniformBuffer),
     BIWA_NVN("nvnCommandBufferCallCommands", CommandBufferCallCommands),
+    BIWA_NVN("nvnCommandBufferCopyTextureToBuffer", CommandBufferCopyTextureToBuffer),
+    BIWA_NVN("nvnCommandBufferBarrier", CommandBufferBarrier),
     BIWA_NVN("nvnColorStateSetDefaults", ColorStateSetDefaults),
     BIWA_NVN("nvnColorStateSetBlendEnable", ColorStateSetBlendEnable),
     BIWA_NVN("nvnColorStateGetBlendEnable", ColorStateGetBlendEnable),

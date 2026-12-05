@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
-#include "biwa/gpu/commands.h"
-
 #include <type_traits>
+
+#include "biwa/gpu/commands.h"
 
 namespace biwa::gpu {
 

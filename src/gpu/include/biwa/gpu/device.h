@@ -5,9 +5,11 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 
 #include "biwa/core/error.h"
+#include "biwa/gpu/commands.h"
 
 // The Vulkan device Biwa renders with (docs/design/06-gpu-nvn-vulkan.md, "Vulkan requirements").
 // The Vulkan loader is opened when the first device is made, not when the executable starts, so a
@@ -30,6 +32,22 @@ class Device {
 
     // "llvmpipe (LLVM 20.1.2, 256 bits), Vulkan 1.4.318"
     [[nodiscard]] const std::string& description() const;
+
+    // Runs `lists`, in order, after everything submitted before, and gives the submission's number
+    // (from 1). Each pool the lists name is copied into the GPU's buffer for it first. Commands the
+    // device cannot run yet fail with Errc::kUnsupported; the submission is then dropped whole.
+    Result<std::uint64_t> Submit(std::span<const std::shared_ptr<const CommandList>> lists);
+    // The last submission's number (0 before the first).
+    [[nodiscard]] std::uint64_t submitted() const;
+
+    enum class Wait : std::uint8_t {
+        kAlreadyDone,  // it was done, and its writes copied back, before the call
+        kDone,         // it finished while the call waited
+        kTimedOut,
+    };
+    // Waits up to `timeout_ns` for submission `number`. When it is done, what it and the
+    // submissions before it wrote into pools has been copied back to the game's memory.
+    Result<Wait> WaitFor(std::uint64_t number, std::uint64_t timeout_ns);
 
     struct Impl;  // in src/gpu/src/vulkan.h
 

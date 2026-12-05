@@ -43,6 +43,7 @@ The ABI note, [`docs/notes/nvn-abi.md`](../notes/nvn-abi.md), fixes the ABI Biwa
   - Render targets and textures the GPU writes or samples heavily: device-local memory, which a discrete GPU reads far faster than host memory over PCIe. The guest's bytes are uploaded when the guest wrote them and read back only when the guest reads data the GPU wrote.
   - Pages the guest writes in mirrored or device-local pools are tracked ([05](05-runtime-os.md)) and uploaded before each submit; `nvnMemoryPoolFlushMappedRange` marks ranges explicitly.
 - A pool's GPU address is its guest address. GPU addresses are then unique and an interval map turns any GPU address into (pool, offset), which buffers, vertex streams, constant buffers and global memory accesses in shaders need.
+- What is done so far: every pool a submission names gets a host-visible buffer of its size (`biwa/gpu/device.h`), into which the pool's bytes are copied whole before the submission; the ranges the GPU writes (uniform updates, copies to buffers) are copied back to the game's memory once the submission is known to be done (`nvnSyncWait`, `nvnQueueFinish`, or the next submission), and nothing else, so what the game wrote meanwhile stays. Render targets are images in device-local memory, made at their first use; their contents never leave the GPU except through copies. Write tracking and imported memory come with games whose pools are large.
 
 ## Textures
 
@@ -61,12 +62,13 @@ The ABI note, [`docs/notes/nvn-abi.md`](../notes/nvn-abi.md), fixes the ABI Biwa
   - Render targets: dynamic rendering, so no render pass objects.
   - State: as much as possible as dynamic state (`VK_EXT_extended_dynamic_state` 1–3, `VK_EXT_vertex_input_dynamic_state`), so the pipeline key holds only shaders and what must be static.
   - Textures and samplers for each draw: the handles the shaders read from constant buffers are looked up in the texture and sampler pools, and written with push descriptors.
+- What is done so far (`src/gpu/src/submit.cpp`): render targets, colour clears of whole targets (the scissor does not apply yet, nor do clears of some channels), uniform buffer updates, copies of textures to buffers, barriers, and calls of other lists. Rendering begins at the first clear or draw after `SetRenderTargets` and ends before the next transfer or barrier; each image's layout is tracked from submission to submission and changed with synchronization2 barriers. The state commands set (the render targets so far) lasts from list to list and from submission to submission, as the GPU's does. One submission runs at a time: the next waits for it first.
 - NVN conventions: window origin lower-left (a flipped viewport), depth range −1..1 (`VK_EXT_depth_clip_control`).
 - Bound textures: NVN's driver places bound texture handles in a driver-owned constant buffer that compiled shaders read. Biwa keeps that buffer per stage with the same layout. Its exact slot and layout are confirmed from the first dumped shaders.
 
 ## Synchronisation and presentation
 
-- `nvnQueueFenceSync` signals a timeline semaphore value; `nvnSyncWait` waits on it on the CPU; `nvnQueueWaitSync` makes the next submit wait on it.
+- Each submission signals the device's timeline semaphore with its number. `nvnQueueFenceSync` gives the sync the queue's last submission number; `nvnSyncWait` waits for that value on the CPU (without the NVN lock, so other threads go on), as does `nvnQueueFinish` for the queue's last submission; `nvnQueueWaitSync` will make the next submission wait on it.
 - `nvnQueuePresentTexture` blits the game's texture into a swapchain image (FIFO, 60 Hz), letterboxed to 16:9. Borderless full screen on F11.
 - The discrete GPU is chosen explicitly, and the game executable exports `NvOptimusEnablement = 1` (and `AmdPowerXpressRequestHighPerformance`).
 

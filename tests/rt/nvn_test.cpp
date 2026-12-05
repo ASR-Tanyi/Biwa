@@ -553,6 +553,74 @@ TEST_F(NvnTest, StopsAtRecordingItDoesNotHandleYet) {
     EXPECT_EQ(Call("nvnMemoryPoolInitialize", {At(0x640), builder}), 1U);  // just below it
 }
 
+// Queues and syncs before anything is submitted, and what they refuse; none of it needs a device.
+TEST_F(NvnTest, FencesAndWaitsWithNothingSubmitted) {
+    const std::uint64_t device = Device();
+    const std::uint64_t builder = At(0x800);
+    Call("nvnQueueBuilderSetDevice", {builder, device});
+    Call("nvnQueueBuilderSetDefaults", {builder});
+    const std::uint64_t queue = At(0x40);
+    ASSERT_EQ(Call("nvnQueueInitialize", {queue, builder}), 1U);
+    const std::uint64_t sync = At(0x80);
+    ASSERT_EQ(Call("nvnSyncInitialize", {sync, device}), 1U);
+    EXPECT_EQ(Stops("nvnSyncWait", {sync, 0}),
+              "[nvn] nvnSyncWait: the sync was never fenced, so nothing would signal it");
+    EXPECT_EQ(Stops("nvnQueueFenceSync", {queue, sync, 2, 0}),
+              "[nvn] nvnQueueFenceSync: sync condition 2 is not known yet");
+    Call("nvnQueueFenceSync", {queue, sync, 0, 1});
+    EXPECT_EQ(Call("nvnSyncWait", {sync, ~std::uint64_t{0}}), 0U);  // already signalled
+    Call("nvnQueueFlush", {queue});
+    Call("nvnQueueFinish", {queue});
+    EXPECT_EQ(nvn_->state().gpu, nullptr);  // nothing needed a device
+
+    sem_write(At(0x200), 8, 0x77);
+    EXPECT_EQ(Stops("nvnQueueSubmitCommands", {queue, 1, At(0x200)}),
+              "[nvn] nvnQueueSubmitCommands: 0x77 is not a recorded command list");
+}
+
+TEST_F(NvnTest, StopsAtCopiesItDoesNotHandle) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t texture = Texture(device, pool, At(0xA00), 0);
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    const std::uint64_t region = At(0x300);
+    const auto set_region = [&](std::array<std::int32_t, 6> values) {
+        std::memcpy(sem_host(region), values.data(), sizeof values);
+    };
+    set_region({0, 0, 0, 16, 8, 1});
+    const std::uint64_t destination = kPoolStorage + 0x1000;
+    EXPECT_EQ(Stops("nvnCommandBufferCopyTextureToBuffer", {commands, texture, At(0x380), region, destination, 0}),
+              "[nvn] nvnCommandBufferCopyTextureToBuffer: texture views and copy flags (0x0) are not handled yet");
+    EXPECT_EQ(Stops("nvnCommandBufferCopyTextureToBuffer", {commands, texture, 0, region, destination, 1}),
+              "[nvn] nvnCommandBufferCopyTextureToBuffer: texture views and copy flags (0x1) are not handled yet");
+    set_region({1, 0, 0, 16, 8, 1});
+    EXPECT_EQ(Stops("nvnCommandBufferCopyTextureToBuffer", {commands, texture, 0, region, destination, 0}),
+              "[nvn] nvnCommandBufferCopyTextureToBuffer: a region of 16 x 8 x 1 at (1, 0, 0) of a texture of 16 x 8");
+    set_region({0, 0, 0, 16, 8, 2});
+    EXPECT_EQ(Stops("nvnCommandBufferCopyTextureToBuffer", {commands, texture, 0, region, destination, 0}),
+              "[nvn] nvnCommandBufferCopyTextureToBuffer: a region of 16 x 8 x 2 at (0, 0, 0) of a texture of 16 x 8");
+    set_region({0, 0, 0, 16, 8, 1});
+    EXPECT_EQ(
+        Stops("nvnCommandBufferCopyTextureToBuffer",
+              {commands, texture, 0, region, kPoolStorage + kPoolSize - 0x100, 0}),
+        std::format("[nvn] nvnCommandBufferCopyTextureToBuffer: 0x200 bytes at GPU address {:#x}, which no memory "
+                    "pool holds",
+                    kPoolStorage + kPoolSize - 0x100));
+    Call("nvnCommandBufferCopyTextureToBuffer", {commands, texture, 0, region, destination, 0});
+    Call("nvnCommandBufferBarrier", {commands, 0xFF});
+    const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
+    const std::vector<biwa::gpu::Command>& list = nvn_->state().lists.at(handle)->commands;
+    ASSERT_EQ(list.size(), 2U);
+    const auto& copy = std::get<biwa::gpu::CopyTextureToBuffer>(list[0]);
+    EXPECT_EQ(copy.texture, GpuTexture(texture));
+    EXPECT_EQ(copy.width, 16U);
+    EXPECT_EQ(copy.height, 8U);
+    EXPECT_EQ(copy.offset, 0x1000U);
+    EXPECT_TRUE(std::holds_alternative<biwa::gpu::Barrier>(list[1]));
+}
+
 TEST_F(NvnTest, LeavesDispatchWithItsSlotsWhenGone) {
     const std::uint64_t first = nvn_->ProcAddress(nvn::Functions().front().name);
     EXPECT_NE(biwa::rt::Lookup(first), nullptr);

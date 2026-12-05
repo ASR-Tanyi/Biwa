@@ -44,8 +44,23 @@ typedef struct NVNvertexAttribState {
     uint32_t bits;
 } NVNvertexAttribState;
 #undef NVN_OBJECT
+typedef struct NVNcopyRegion {
+    int xoffset;
+    int yoffset;
+    int zoffset;
+    int width;
+    int height;
+    int depth;
+} NVNcopyRegion;
 
 enum { NVN_FORMAT_RGBA8 = 37, NVN_TEXTURE_TARGET_2D = 1 };
+enum { NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE = 0 };
+enum {
+    NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED = 0,
+    NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED = 1,
+    NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED = 2,
+};
+#define NVN_WAIT_TIMEOUT_MAXIMUM 0xFFFFFFFFFFFFFFFFULL
 enum {
     NVN_DEVICE_INFO_API_MAJOR_VERSION = 0,
     NVN_DEVICE_INFO_API_MINOR_VERSION = 1,
@@ -69,8 +84,13 @@ typedef NVNgenericFuncPtr (*PFNNVNDEVICEGETPROCADDRESSPROC)(const NVNdevice* dev
     X(nvnQueueBuilderSetDefaults, void, (NVNqueueBuilder*))                                               \
     X(nvnQueueInitialize, int, (NVNqueue*, const NVNqueueBuilder*))                                       \
     X(nvnQueueFinalize, void, (NVNqueue*))                                                                \
+    X(nvnQueueSubmitCommands, void, (NVNqueue*, int, const uint64_t*))                                    \
+    X(nvnQueueFlush, void, (NVNqueue*))                                                                   \
+    X(nvnQueueFinish, void, (NVNqueue*))                                                                  \
+    X(nvnQueueFenceSync, void, (NVNqueue*, NVNsync*, int, int))                                           \
     X(nvnSyncInitialize, int, (NVNsync*, NVNdevice*))                                                     \
     X(nvnSyncFinalize, void, (NVNsync*))                                                                  \
+    X(nvnSyncWait, int, (const NVNsync*, uint64_t))                                                       \
     X(nvnMemoryPoolBuilderSetDevice, void, (NVNmemoryPoolBuilder*, NVNdevice*))                           \
     X(nvnMemoryPoolBuilderSetDefaults, void, (NVNmemoryPoolBuilder*))                                     \
     X(nvnMemoryPoolBuilderSetStorage, void, (NVNmemoryPoolBuilder*, void*, uint64_t))                     \
@@ -133,6 +153,9 @@ typedef NVNgenericFuncPtr (*PFNNVNDEVICEGETPROCADDRESSPROC)(const NVNdevice* dev
     X(nvnCommandBufferUpdateUniformBuffer, void,                                                          \
       (NVNcommandBuffer*, uint64_t, uint64_t, int64_t, uint64_t, const void*))                            \
     X(nvnCommandBufferCallCommands, void, (NVNcommandBuffer*, int, const uint64_t*))                      \
+    X(nvnCommandBufferCopyTextureToBuffer, void,                                                          \
+      (NVNcommandBuffer*, const NVNtexture*, const void*, const NVNcopyRegion*, uint64_t, int))           \
+    X(nvnCommandBufferBarrier, void, (NVNcommandBuffer*, int))                                            \
     X(nvnColorStateSetDefaults, void, (NVNcolorState*))                                                   \
     X(nvnColorStateSetBlendEnable, void, (NVNcolorState*, int, int))                                      \
     X(nvnColorStateGetBlendEnable, int, (const NVNcolorState*, int))                                      \

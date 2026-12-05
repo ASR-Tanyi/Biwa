@@ -19,6 +19,7 @@
 
 #include "biwa/a64/a64_sem.h"
 #include "biwa/gpu/commands.h"
+#include "biwa/gpu/device.h"
 
 // The NVN objects the game initialised, and their recorded commands (docs/notes/nvn-abi.md).
 
@@ -77,7 +78,7 @@ struct Device {
 };
 struct Queue {
     std::uint64_t device = 0;
-    std::uint64_t submitted = 0;  // command lists submitted
+    std::uint64_t submitted = 0;  // the device's number of the queue's last submission (0: none)
 };
 struct MemoryPool {
     std::uint64_t storage = 0;  // its guest memory, and its GPU address
@@ -114,7 +115,8 @@ struct CommandBuffer {
     std::uint64_t control_memory = 0;
 };
 struct Sync {
-    bool signaled = false;
+    bool fenced = false;           // nvnQueueFenceSync has given it a submission
+    std::uint64_t submission = 0;  // signalled once the device has done it (0: at once)
 };
 
 // One kind's table: entries by index (from 1), indices reused once freed.
@@ -181,6 +183,12 @@ class State {
         std::uint64_t offset = 0;
     };
     PoolOffset PoolAt(std::uint64_t address, std::uint64_t size, std::string_view function);
+
+    // The Vulkan device, made at the first call that needs one (Stop, saying why, when the machine
+    // has none; `function` for the report).
+    gpu::Device& Gpu(std::string_view function);
+    std::unique_ptr<gpu::Device> gpu;  // once made, kept until the run ends
+    std::string gpu_error;             // why none could be made
 
    private:
     template <class T>

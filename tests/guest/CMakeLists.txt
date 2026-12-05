@@ -128,7 +128,7 @@ biwa_guest_program(hidden SOURCES hidden.c INTERPRETED 1)
 biwa_guest_program(longjmp SOURCES longjmp.c setjmp.S ARGS --most-guards 1)
 biwa_guest_program(exceptions SOURCES exceptions.cpp cxa.c unwind.c unwind_install.S ARGS --most-guards 2)
 
-# biwa_guest_game(<name> MAIN <source> [EXPECT <file>] [ROMFS <bytes>] [STOPS <case>...]): a game
+# biwa_guest_game(<name> MAIN <source> [GPU] [EXPECT <file>] [ROMFS <bytes>] [STOPS <case>...]): a game
 # of two modules, built into a game executable by biwa build and Ninja and run as the runtime runs
 # a game: the runtime maps them from the work folder and starts the main thread at rtld
 # (boot_rtld.c), which finds main (<source>) with svcQueryMemory, relocates both, binds main's
@@ -138,11 +138,12 @@ biwa_guest_program(exceptions SOURCES exceptions.cpp cxa.c unwind.c unwind_insta
 # instead, once per case: case n (from 1) runs with a work folder whose program ID ends in byte n,
 # and guest.<name>.<case> (and .interpreted) check the exit code and the report against
 # <name>_expect.cmake. With ROMFS, the work folder has a romfs.bin of that size (guest_pack's
-# pattern, which fs_main.c checks).
+# pattern, which fs_main.c checks). With GPU, the game needs a Vulkan device: without one it stops
+# saying so, and the test is skipped.
 set(game_link_flags -shared -Bsymbolic --hash-style=sysv --eh-frame-hdr --build-id=sha1 -z max-page-size=0x1000
     -z norelro -T ${CMAKE_CURRENT_SOURCE_DIR}/link.ld)
 function(biwa_guest_game name)
-    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "MAIN;EXPECT;ROMFS" "STOPS")
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "GPU" "MAIN;EXPECT;ROMFS" "STOPS")
     set(dir ${CMAKE_CURRENT_BINARY_DIR}/${name})
     set(modules "")
     foreach(module rtld main)
@@ -194,6 +195,10 @@ function(biwa_guest_game name)
         add_test(NAME guest.${name}.interpreted COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${game} --interp ${dir}/work)
         # Both runs share the work folder, and what the game keeps there (save/).
         set_tests_properties(guest.${name} guest.${name}.interpreted PROPERTIES RESOURCE_LOCK guest_${name}_work)
+        if(ARG_GPU)
+            set_tests_properties(guest.${name} guest.${name}.interpreted PROPERTIES
+                SKIP_REGULAR_EXPRESSION "no Vulkan 1.3 device")
+        endif()
         return()
     endif()
     set(number 0)
@@ -228,6 +233,7 @@ biwa_guest_game(services MAIN services_main.c)
 biwa_guest_game(fs MAIN fs_main.c ROMFS 1572864)
 biwa_guest_game(hid MAIN hid_main.c)
 biwa_guest_game(nvn MAIN nvn_main.c)
+biwa_guest_game(gfx MAIN gfx_main.c GPU)
 biwa_guest_game(stops MAIN stops_main.c
     STOPS lent no_access read_only break svc info thread panic port service command shared_twice transferred
           in_object shared_write nvn_unimplemented nvn_uninitialized)
