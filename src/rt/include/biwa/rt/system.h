@@ -5,8 +5,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <mutex>
+#include <set>
 
 // What the console reports about itself (docs/design/05-runtime-os.md, "Reported system"), kept in
 // one place so that the services answering from it agree: apm's performance mode and am's
@@ -34,6 +36,9 @@ struct SystemState {
     // The time service's shared memory (the clocks), made when a client first asks for it.
     std::mutex time_mutex;
     std::shared_ptr<SharedMemory> time_memory;
+    // The save data file systems open: their folders; one file system at a time may have each.
+    std::mutex save_mutex;
+    std::set<std::filesystem::path> open_saves;
 
     [[nodiscard]] std::uint32_t PerformanceMode() const {
         return docked ? kPerformanceModeBoost : kPerformanceModeNormal;

@@ -128,19 +128,21 @@ biwa_guest_program(hidden SOURCES hidden.c INTERPRETED 1)
 biwa_guest_program(longjmp SOURCES longjmp.c setjmp.S ARGS --most-guards 1)
 biwa_guest_program(exceptions SOURCES exceptions.cpp cxa.c unwind.c unwind_install.S ARGS --most-guards 2)
 
-# biwa_guest_game(<name> MAIN <source> [EXPECT <file>] [STOPS <case>...]): a game of two modules,
-# built into a game executable by biwa build and Ninja and run as the runtime runs a game: the
-# runtime maps them from the work folder and starts the main thread at rtld (boot_rtld.c), which
-# finds main (<source>) with svcQueryMemory, relocates both, binds main's imports and calls it. The
-# modules are shared objects, as the SDK's are. guest.<name> runs it with the lifted code,
-# guest.<name>.interpreted on the interpreter alone. With EXPECT, it must also print what <file>
-# gives as stop_<name> (check_stop.cmake). With STOPS, the game must stop instead, once per case:
-# case n (from 1) runs with a work folder whose program ID ends in byte n, and guest.<name>.<case>
-# (and .interpreted) check the exit code and the report against <name>_expect.cmake.
+# biwa_guest_game(<name> MAIN <source> [EXPECT <file>] [ROMFS <bytes>] [STOPS <case>...]): a game
+# of two modules, built into a game executable by biwa build and Ninja and run as the runtime runs
+# a game: the runtime maps them from the work folder and starts the main thread at rtld
+# (boot_rtld.c), which finds main (<source>) with svcQueryMemory, relocates both, binds main's
+# imports and calls it. The modules are shared objects, as the SDK's are. guest.<name> runs it with
+# the lifted code, guest.<name>.interpreted on the interpreter alone. With EXPECT, it must also
+# print what <file> gives as stop_<name> (check_stop.cmake). With STOPS, the game must stop
+# instead, once per case: case n (from 1) runs with a work folder whose program ID ends in byte n,
+# and guest.<name>.<case> (and .interpreted) check the exit code and the report against
+# <name>_expect.cmake. With ROMFS, the work folder has a romfs.bin of that size (guest_pack's
+# pattern, which fs_main.c checks).
 set(game_link_flags -shared -Bsymbolic --hash-style=sysv --eh-frame-hdr --build-id=sha1 -z max-page-size=0x1000
     -z norelro -T ${CMAKE_CURRENT_SOURCE_DIR}/link.ld)
 function(biwa_guest_game name)
-    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "MAIN;EXPECT" "STOPS")
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "MAIN;EXPECT;ROMFS" "STOPS")
     set(dir ${CMAKE_CURRENT_BINARY_DIR}/${name})
     set(modules "")
     foreach(module rtld main)
@@ -166,9 +168,13 @@ function(biwa_guest_game name)
             VERBATIM)
         list(APPEND modules ${module}=${dir}/${module}.elf)
     endforeach()
+    set(romfs "")
+    if(ARG_ROMFS)
+        set(romfs --romfs=${ARG_ROMFS})
+    endif()
     add_custom_command(OUTPUT ${dir}/work/exefs/rtld ${dir}/work/exefs/main ${dir}/port/port.json
         COMMAND ${run_built} $<TARGET_FILE:guest_pack> ${dir}/work ${PROJECT_SOURCE_DIR}/ports/test ${dir}/port
-                ${modules}
+                ${modules} ${romfs}
         DEPENDS guest_pack ${dir}/rtld.elf ${dir}/main.elf ${PROJECT_SOURCE_DIR}/ports/test/port.json.in
         COMMENT "Packing guest game ${name}"
         VERBATIM)
@@ -186,6 +192,8 @@ function(biwa_guest_game name)
     if(NOT ARG_STOPS)
         add_test(NAME guest.${name} COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${game} ${dir}/work)
         add_test(NAME guest.${name}.interpreted COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${game} --interp ${dir}/work)
+        # Both runs share the work folder, and what the game keeps there (save/).
+        set_tests_properties(guest.${name} guest.${name}.interpreted PROPERTIES RESOURCE_LOCK guest_${name}_work)
         return()
     endif()
     set(number 0)
@@ -217,6 +225,7 @@ biwa_guest_game(arbiter MAIN arbiter_main.c)
 biwa_guest_game(memory MAIN memory_main.c)
 biwa_guest_game(ipc MAIN ipc_main.c EXPECT ipc_expect.cmake)
 biwa_guest_game(services MAIN services_main.c)
+biwa_guest_game(fs MAIN fs_main.c ROMFS 1572864)
 biwa_guest_game(stops MAIN stops_main.c
     STOPS lent no_access read_only break svc info thread panic port service command shared_twice transferred
           in_object)

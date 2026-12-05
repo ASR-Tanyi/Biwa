@@ -125,6 +125,7 @@ Result<ProcessInfo> ReadProcessInfo(const std::filesystem::path& work) {
     for (std::uint64_t& entropy : process.random_entropy) {
         entropy = (std::uint64_t{random()} << 32) | random();
     }
+    process.work = work;
     return process;
 }
 

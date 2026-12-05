@@ -204,7 +204,8 @@ void Pack(const std::vector<std::pair<std::string, fs::path>>& modules, const fs
                           "\"core\": 0, \"stack_size\": 65536}}, \"thread_priorities\": {{\"highest\": 24, "
                           "\"lowest\": 59}}, \"cores\": {{\"min\": 0, \"max\": 2}}, \"handle_table_size\": null, "
                           "\"program_type\": null, \"system_resource_size\": 1048576, \"services\": [\"aoc:u\", "
-                          "\"apm\", \"appletOE\", \"biwa*\", \"ectx:aw\", \"lm\", \"pctl\", \"time:u\"]}}\n",
+                          "\"apm\", \"appletOE\", \"biwa*\", \"ectx:aw\", \"fsp-srv\", \"lm\", \"pctl\", "
+                          "\"time:u\"]}}\n",
                           kTitleId));
 
     const std::vector<std::byte> template_bytes = ReadFile(templates / "port.json.in");
@@ -217,6 +218,16 @@ void Pack(const std::vector<std::pair<std::string, fs::path>>& modules, const fs
     fs::create_directories(port / "hooks");
 }
 
+// A romfs.bin of `size` bytes for the file system test: byte i is RomfsByte(i) (tests/guest/fs_main.c
+// has the same), which differs at every 256-byte step, so a read from the wrong offset shows.
+void WriteRomfs(const fs::path& work, std::uint64_t size) {
+    std::vector<std::byte> bytes(size);
+    for (std::uint64_t i = 0; i < size; ++i) {
+        bytes[i] = static_cast<std::byte>((i ^ (i >> 8) ^ (i >> 16)) & 0xFF);
+    }
+    WriteFile(work / "romfs.bin", bytes);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -227,8 +238,13 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::vector<std::pair<std::string, fs::path>> modules;
+        std::uint64_t romfs_size = 0;
         for (std::size_t i = 4; i < args.size(); ++i) {
             const std::string_view arg = args[i];
+            if (arg.starts_with("--romfs=")) {
+                romfs_size = std::stoull(std::string(arg.substr(8)));
+                continue;
+            }
             const std::size_t equals = arg.find('=');
             if (equals == std::string_view::npos) {
                 std::cerr << "guest_pack: '" << arg << "' is not <name>=<program.elf>\n";
@@ -237,6 +253,9 @@ int main(int argc, char** argv) {
             modules.emplace_back(std::string(arg.substr(0, equals)), fs::path(arg.substr(equals + 1)));
         }
         Pack(modules, args[1], args[2], args[3]);
+        if (romfs_size != 0) {
+            WriteRomfs(args[1], romfs_size);
+        }
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "guest_pack: " << error.what() << '\n';

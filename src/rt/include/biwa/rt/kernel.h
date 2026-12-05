@@ -6,6 +6,7 @@
 #include <array>
 #include <condition_variable>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -110,6 +111,8 @@ struct ProcessInfo {
     // Its process ID: Horizon numbers its own processes up to 0x50, and an application started at
     // boot after its system applets comes around here.
     std::uint64_t process_id = 0x81;
+    // Its work folder (docs/design/03-extract.md): its RomFS (romfs.bin) and save data (save/).
+    std::filesystem::path work{};
 };
 
 class Thread;

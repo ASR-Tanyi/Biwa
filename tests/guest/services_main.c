@@ -2,13 +2,13 @@
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
 // The runtime's services as the SDK uses them, each through sm: as a game gets it, as far as its
-// NPDM allows (guest_pack's: aoc:u, apm, appletOE, biwa*, ectx:aw, lm, pctl, time:u): apm (the
-// performance mode follows the docked state; configurations are kept for the system), appletOE as
-// far as the SDK's oe initialization goes (the application proxy and its interfaces, the first
+// NPDM allows (guest_pack's: aoc:u, apm, appletOE, biwa*, ectx:aw, fsp-srv, lm, pctl, time:u): apm
+// (the performance mode follows the docked state; configurations are kept for the system), appletOE
+// as far as the SDK's oe initialization goes (the application proxy and its interfaces, the first
 // message, the modes as apm's), what the SDK's initialization gets of aoc:u, ectx:aw and pctl,
 // time:u's shared memory with the clocks, through svcMapSharedMemory and svcUnmapSharedMemory, and
-// a transfer memory a service keeps.
-// Returns 0 when all is as the console does it, else the number of the check that failed.
+// a transfer memory a service keeps. Returns 0 when all is as the console does it, else the number
+// of the check that failed.
 
 #include "ipc.h"
 
