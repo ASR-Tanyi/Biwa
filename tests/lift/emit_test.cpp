@@ -215,6 +215,10 @@ TEST(EmitTest, WritesTheExecutablesTables) {
                   "    {0x3000ull, f_a},\n"
                   "};\n"
                   "const unsigned biwa_functions_count = 3;\n\n"
+                  "const BiwaLiftedFunction biwa_takeovers[] = {\n"
+                  "    {0, 0},\n"
+                  "};\n"
+                  "const unsigned biwa_takeovers_count = 0;\n\n"
                   "const BiwaHookEntry biwa_hooks[] = {\n"
                   "    {0x1004ull, port_hook},\n"
                   "};\n"
@@ -236,6 +240,16 @@ TEST(EmitTest, WritesTheExecutablesTables) {
                   "};\n"
                   "const unsigned biwa_symbols_count = 2;\n");
     EXPECT_TRUE(biwa::lift::EmitTables({}).contains("const BiwaHookEntry biwa_hooks[] = {\n    {0, 0},\n};\n"));
+    // Takeovers are among the functions, and in a table of their own, which runs under --interp.
+    tables.functions.emplace(0x4000, "biwa_takeover_port_open");
+    tables.takeovers = {"port_open"};
+    tables.prefix = "biwa_";
+    const std::string with_takeover = biwa::lift::EmitTables(tables);
+    EXPECT_TRUE(
+        with_takeover.contains("const BiwaLiftedFunction biwa_takeovers[] = {\n"
+                               "    {0x4000ull, biwa_takeover_port_open},\n"
+                               "};\n"
+                               "const unsigned biwa_takeovers_count = 1;\n"));
     EXPECT_TRUE(biwa::lift::EmitTables({}).contains("const BiwaPatch biwa_patches[] = {\n    {0, 0, 0},\n};\n"));
     EXPECT_TRUE(biwa::lift::EmitTables({}).contains("const BiwaSymbol biwa_symbols[] = {\n    {0, 0, 0},\n};\n"));
 }

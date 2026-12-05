@@ -437,6 +437,15 @@ std::string EmitTables(const ExecutableTables& tables) {
     }
     code += std::format("}};\nconst unsigned biwa_modules_count = {};\n\n", tables.modules.size());
     code += TableDefinition(tables.functions, "biwa_functions");
+    std::map<std::uint64_t, std::string> takeover_entries;
+    for (const auto& [address, name] : tables.functions) {
+        if (declared.contains(name) && std::ranges::any_of(tables.takeovers, [&](const std::string& takeover) {
+                return TakeoverEntry(tables.prefix, takeover) == name;
+            })) {
+            takeover_entries.emplace(address, name);
+        }
+    }
+    code += '\n' + TableDefinition(takeover_entries, "biwa_takeovers");
     code += "\nconst BiwaHookEntry biwa_hooks[] = {\n";
     for (const auto& [address, name] : tables.hooks) {
         code += std::format("    {{{}, {}}},\n", Hex(address), name);

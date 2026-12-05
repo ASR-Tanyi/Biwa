@@ -84,6 +84,9 @@ extern const BiwaModule biwa_modules[];
 extern const unsigned biwa_modules_count;
 extern const BiwaLiftedFunction biwa_functions[];
 extern const unsigned biwa_functions_count;
+/* Of those, the takeovers: they replace guest code, so they run under --interp too. */
+extern const BiwaLiftedFunction biwa_takeovers[];
+extern const unsigned biwa_takeovers_count;
 extern const BiwaHookEntry biwa_hooks[];
 extern const unsigned biwa_hooks_count;
 extern const BiwaResumeSite biwa_resume_sites[];
@@ -110,11 +113,13 @@ typedef struct BiwaGame {
     int strict_fp;
     const BiwaSymbol* symbols;
     unsigned symbols_count;
+    const BiwaLiftedFunction* takeovers;
+    unsigned takeovers_count;
 } BiwaGame;
 #define BIWA_GAME                                                                                             \
     {biwa_modules,     biwa_modules_count, biwa_functions,          biwa_functions_count, biwa_hooks,         \
      biwa_hooks_count, biwa_resume_sites,  biwa_resume_sites_count, biwa_patches,         biwa_patches_count, \
-     biwa_strict_fp,   biwa_symbols,       biwa_symbols_count}
+     biwa_strict_fp,   biwa_symbols,       biwa_symbols_count,      biwa_takeovers,       biwa_takeovers_count}
 
 /* The runtime's start of a game (biwa/rt/game.h, RunGame): a game executable's main returns it. */
 int biwa_run_game(int argc, char** argv, const BiwaGame* game);

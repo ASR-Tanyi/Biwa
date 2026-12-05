@@ -75,7 +75,7 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
     }
     Code code = tables.code;
     if (interpret) {
-        code.functions = {};
+        code.functions = tables.takeovers;
         code.resume_sites = {};
     }
     SetCode(code);
@@ -124,6 +124,7 @@ extern "C" int biwa_run_game(int argc, char** argv, const BiwaGame* game) {
                                                .strict_fp = game->strict_fp != 0,
                                                .resume_sites = std::span(game->resume_sites, game->resume_sites_count)},
                                       .patches = std::span(game->patches, game->patches_count),
-                                      .symbols = std::span(game->symbols, game->symbols_count)};
+                                      .symbols = std::span(game->symbols, game->symbols_count),
+                                      .takeovers = std::span(game->takeovers, game->takeovers_count)};
     return biwa::rt::RunGame(tables, args, std::cerr);
 }
