@@ -3,12 +3,14 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string_view>
 
 // What the console reports about itself (docs/design/05-runtime-os.md, "Reported system"), kept in
 // one place so that the services answering from it agree: apm's performance mode and am's
@@ -21,6 +23,15 @@ class SharedMemory;
 // apm's performance modes: Normal is handheld, Boost docked.
 inline constexpr std::uint32_t kPerformanceModeNormal = 0;
 inline constexpr std::uint32_t kPerformanceModeBoost = 1;
+
+// The one user (acc): an ID that is not all zeros, which Horizon takes for none (as AccountUid:
+// [0] the low half, [1] the high half), and a nickname.
+inline constexpr std::array<std::uint64_t, 2> kDefaultUser = {0x9D3A'51C6'7E20'84B1, 0x5B1E'0F47'C2A8'6D93};
+inline constexpr std::string_view kDefaultUserNickname = "Player";
+
+// The language and region (set): American English in the United States.
+inline constexpr std::string_view kLanguageCode = "en-US";
+inline constexpr std::int32_t kRegionCode = 1;  // RegionCode USA
 
 // The performance configuration the console reports until one is set (switchbrew: the default of
 // apm:sys GetCurrentPerformanceConfiguration): CPU 1020 MHz, GPU 307.2 MHz, memory 1331.2 MHz.

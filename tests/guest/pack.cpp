@@ -203,9 +203,9 @@ void Pack(const std::vector<std::pair<std::string, fs::path>>& modules, const fs
               std::format("{{\"name\": \"test\", \"program_id\": \"{}\", \"main_thread\": {{\"priority\": 44, "
                           "\"core\": 0, \"stack_size\": 65536}}, \"thread_priorities\": {{\"highest\": 24, "
                           "\"lowest\": 59}}, \"cores\": {{\"min\": 0, \"max\": 2}}, \"handle_table_size\": null, "
-                          "\"program_type\": null, \"system_resource_size\": 1048576, \"services\": [\"aoc:u\", "
-                          "\"apm\", \"appletOE\", \"biwa*\", \"ectx:aw\", \"fsp-srv\", \"lm\", \"pctl\", "
-                          "\"time:u\"]}}\n",
+                          "\"program_type\": null, \"system_resource_size\": 1048576, \"services\": [\"acc:u0\", "
+                          "\"aoc:u\", \"apm\", \"appletOE\", \"biwa*\", \"ectx:aw\", \"fsp-srv\", \"lm\", "
+                          "\"pctl\", \"set\", \"time:u\"]}}\n",
                           kTitleId));
 
     const std::vector<std::byte> template_bytes = ReadFile(templates / "port.json.in");

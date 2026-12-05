@@ -6,8 +6,9 @@
 // (the performance mode follows the docked state; configurations are kept for the system), appletOE
 // as far as the SDK's oe initialization goes (the application proxy and its interfaces, the first
 // message, the modes as apm's), what the SDK's initialization gets of aoc:u, ectx:aw and pctl,
-// time:u's shared memory with the clocks, through svcMapSharedMemory and svcUnmapSharedMemory, and
-// a transfer memory a service keeps. Returns 0 when all is as the console does it, else the number
+// time:u's shared memory with the clocks, through svcMapSharedMemory and svcUnmapSharedMemory, a
+// transfer memory a service keeps, set's language and region, and acc:u0's one user and its
+// profile. Returns 0 when all is as the console does it, else the number
 // of the check that failed.
 
 #include "ipc.h"
@@ -316,5 +317,72 @@ int main(void) {
     CHECK(124, Query((uint64_t)lent).permission == kRead && CloseHandle(holder) == kSuccess);
     CHECK(125, Query((uint64_t)lent).attribute == 0 && Query((uint64_t)lent).permission == kReadWrite);
     lent[1] = 0xA5;
+
+    // set: the language and region, and the languages as many as the client's buffer holds.
+    const uint64_t zero = 0;
+    const uint32_t settings = GetService(sm.value, "set");
+    reply = CallCmif(settings, &plain, 0, 0, 0, 8);
+    CHECK(130, reply.result == kSuccess && U64(&reply) == 0x53552D6E65ULL);  // "en-US"
+    static uint64_t codes[20];
+    Req languages = {.type = kCmifRequest, .nc = 1, .nsizes = 1};
+    languages.c[0] = (Buf){(uint64_t)codes, sizeof codes};
+    languages.out_sizes[0] = sizeof codes;
+    reply = CallCmif(settings, &languages, 1, 0, 0, 4);
+    CHECK(131, reply.result == kSuccess && Get32(reply.out) == 15 && codes[0] == 0x616A &&
+                   codes[1] == 0x53552D6E65ULL && codes[14] == 0x3931342D7365ULL);  // "ja", "en-US", "es-419"
+    languages.out_sizes[0] = 3 * 8;
+    reply = CallCmif(settings, &languages, 1, 0, 0, 4);
+    CHECK(132, reply.result == kSuccess && Get32(reply.out) == 3 && reply.x_size[0] == 3 * 8);
+    reply = CallCmif(settings, &plain, 3, 0, 0, 4);
+    CHECK(133, reply.result == kSuccess && Get32(reply.out) == 15);
+    reply = CallCmif(settings, &plain, 4, 0, 0, 4);
+    CHECK(134, reply.result == kSuccess && Get32(reply.out) == 1 && CloseHandle(settings) == kSuccess);  // USA
+
+    // acc:u0: one user, not all zeros, open, the last opened, with its profile.
+    const uint32_t acc = GetService(sm.value, "acc:u0");
+    CHECK(140, CallCmif(acc, &with_pid, 100, &zero, 8, 0).result == kSuccess &&
+                   CallCmif(acc, &with_pid, 140, &zero, 8, 0).result == kSuccess);
+    reply = CallCmif(acc, &plain, 0, 0, 0, 4);
+    CHECK(141, reply.result == kSuccess && Get32(reply.out) == 1);
+    reply = CallCmif(acc, &plain, 4, 0, 0, 16);
+    uint64_t user[2];
+    __builtin_memcpy(user, reply.out, 16);
+    CHECK(142, reply.result == kSuccess && (user[0] | user[1]) != 0);
+    static uint64_t users[16];
+    Req list = {.type = kCmifRequest, .nc = 1, .nsizes = 1};
+    list.c[0] = (Buf){(uint64_t)users, sizeof users};
+    list.out_sizes[0] = sizeof users;
+    for (uint32_t command = 2; command <= 3; ++command) {  // ListAllUsers, ListOpenUsers
+        __builtin_memset(users, 0xFF, sizeof users);
+        reply = CallCmif(acc, &list, command, 0, 0, 0);
+        int rest_zero = 1;
+        for (int i = 2; i < 16; ++i) rest_zero &= users[i] == 0;
+        CHECK(143, reply.result == kSuccess && users[0] == user[0] && users[1] == user[1] && rest_zero);
+    }
+    reply = CallCmif(acc, &plain, 1, user, 16, 1);
+    CHECK(144, reply.result == kSuccess && reply.out[0] == 1);
+    const uint64_t stranger[2] = {user[0] ^ 1, user[1]};
+    reply = CallCmif(acc, &plain, 1, stranger, 16, 1);
+    CHECK(145, reply.result == kSuccess && reply.out[0] == 0);
+    reply = CallCmif(acc, &plain, 5, user, 16, 0);
+    CHECK(146, reply.result == kSuccess && reply.nmoves == 1);
+    const uint32_t profile = reply.moves[0];
+    static uint8_t user_data[0x80];
+    Req with_data = {.type = kCmifRequest, .nc = 1};
+    with_data.c[0] = (Buf){(uint64_t)user_data, sizeof user_data};
+    reply = CallCmif(profile, &with_data, 0, 0, 0, 0x38);
+    CHECK(147, reply.result == kSuccess && __builtin_memcmp(reply.out, user, 16) == 0 && reply.nx == 1 &&
+                   reply.x_size[0] == 0x80 && __builtin_memcmp(reply.out + 0x18, "Player\0", 7) == 0);
+    reply = CallCmif(profile, &plain, 1, 0, 0, 0x38);
+    CHECK(148, reply.result == kSuccess && __builtin_memcmp(reply.out, user, 16) == 0);
+    reply = CallCmif(profile, &plain, 10, 0, 0, 4);
+    const uint32_t image_size = Get32(reply.out);
+    static uint8_t image[0x400];
+    Req load = {.type = kCmifRequest, .nb = 1};
+    load.b[0] = (Buf){(uint64_t)image, sizeof image};
+    reply = CallCmif(profile, &load, 11, 0, 0, 4);
+    CHECK(149, reply.result == kSuccess && image_size > 4 && Get32(reply.out) == image_size && image[0] == 0xFF &&
+                   image[1] == 0xD8 && image[image_size - 2] == 0xFF && image[image_size - 1] == 0xD9);  // a JPEG
+    CHECK(150, CloseHandle(profile) == kSuccess && CloseHandle(acc) == kSuccess);
     return 0;
 }

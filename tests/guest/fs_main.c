@@ -2,12 +2,12 @@
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
 // fsp-srv as an application uses it: SetCurrentProcess and the access log mode; its RomFS through
-// OpenDataStorageByCurrentProcess (the size, a read across the service's 1 MiB pieces straight
-// into the guest's buffer, the refusals); its save data through OpenSaveDataFileSystem (one
-// mount at a time), with paths checked, directories and files made, written, read, resized and
+// OpenDataStorageByCurrentProcess (the size, a read across the service's 1 MiB pieces straight into
+// the guest's buffer, the refusals); its save data through OpenSaveDataFileSystem (acc:u0's user's,
+// one mount at a time), with paths checked, directories and files made, written, read, resized and
 // listed in their open modes, Commit refused while a file is open for writing, and what a file
-// system closed without Commit loses. Returns 0 when all is as Horizon does it, else the number
-// of the check that failed.
+// system closed without Commit loses. Returns 0 when all is as Horizon does it, else the number of
+// the check that failed.
 
 #include "ipc.h"
 
@@ -111,12 +111,13 @@ static uint32_t Write(uint32_t file, int64_t offset, const char* text, int64_t s
     return FileIo(file, 1, offset, size, (uint64_t)text, (uint64_t)size).result;
 }
 
-// The account save data of user (1, 2) of this program.
+static uint64_t user[2];  // acc:u0's user
+
+// The account save data of the user of this program.
 static uint32_t OpenSave(uint32_t proxy, uint32_t* result) {
     uint8_t in[0x48] = {0};
-    in[0] = 1;   // SaveDataSpaceId User
-    in[16] = 1;  // the user's ID
-    in[24] = 2;
+    in[0] = 1;  // SaveDataSpaceId User
+    __builtin_memcpy(in + 16, user, 16);
     in[40] = 1;  // SaveDataType Account
     const Reply reply = CallCmif(proxy, &kPlain, 51, in, sizeof in, 0);
     *result = reply.result;
@@ -133,7 +134,10 @@ static uint8_t entries[2 * kEntrySize];
 int main(void) {
     const Pair sm = ConnectToNamedPort("sm:");
     const uint32_t proxy = GetService(sm.value, "fsp-srv");
-    CHECK(1, proxy != 0);
+    const uint32_t acc = GetService(sm.value, "acc:u0");
+    CHECK(1, proxy != 0 && acc != 0);
+    const Reply last = CallCmif(acc, &kPlain, 4, 0, 0, 16);  // GetLastOpenedUser
+    __builtin_memcpy(user, last.out, 16);
     const Req with_pid = {.type = kCmifRequest, .send_pid = 1};
     const uint64_t zero = 0;
     CHECK(2, CallCmif(proxy, &with_pid, 1, &zero, 8, 0).result == kSuccess);

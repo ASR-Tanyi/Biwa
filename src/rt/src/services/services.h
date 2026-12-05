@@ -30,6 +30,8 @@ std::shared_ptr<ServiceObject> MakeErrorContextWriter();             // "ectx:aw
 std::shared_ptr<ServiceObject> MakeParentalControlServiceFactory();  // "pctl"
 std::shared_ptr<ServiceObject> MakeTimeService();                    // "time:u"
 std::shared_ptr<ServiceObject> MakeFileSystemProxy();                // "fsp-srv"
+std::shared_ptr<ServiceObject> MakeSettingsServer();                 // "set"
+std::shared_ptr<ServiceObject> MakeAccountService();                 // "acc:u0"
 std::shared_ptr<ServiceObject> MakeTestService();                    // "biwatest", for tests/guest/ipc_main.c
 
 // A log packet of lm (nn::diag's): "info: <text> (<file>:<line> <function>)".
