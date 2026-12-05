@@ -12,6 +12,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <span>
 #include <utility>
@@ -165,6 +166,8 @@ void CollectPools(const CommandList& list, std::set<const CommandList*>& seen, s
             pools.insert(update->pool.get());
         } else if (const auto* copy = std::get_if<CopyTextureToBuffer>(&command)) {
             pools.insert(copy->pool.get());
+        } else if (const auto* uniforms = std::get_if<BindUniformBuffer>(&command)) {
+            pools.insert(uniforms->pool.get());
         } else if (const auto* call = std::get_if<Call>(&command)) {
             CollectPools(*call->list, seen, pools);
         }
@@ -189,6 +192,13 @@ class Translator {
         return {};
     }
 
+    // Gives the images the layouts they had before: the command buffer will not run.
+    void Undo() {
+        for (const auto& [image, layout] : layouts_) {
+            image->layout = layout;
+        }
+    }
+
     // Ends the command buffer's work so that the host may read what it wrote.
     void Finish() {
         EndRendering();
@@ -199,17 +209,17 @@ class Translator {
    private:
     Status Do(const SetRenderTargets& set, int /*depth*/) {
         EndRendering();
-        impl_.targets = set.colors;
+        impl_.state.targets = set.colors;
         return {};
     }
 
     Status Do(const ClearColor& clear, int /*depth*/) {
-        if (impl_.targets.empty()) {
+        if (impl_.state.targets.empty()) {
             return NoTargets();
         }
-        if (clear.index >= impl_.targets.size()) {
-            return Fail(Errc::kInvalidArgument,
-                        std::format("a clear of colour target {} with {} targets", clear.index, impl_.targets.size()));
+        if (clear.index >= impl_.state.targets.size()) {
+            return Fail(Errc::kInvalidArgument, std::format("a clear of colour target {} with {} targets", clear.index,
+                                                            impl_.state.targets.size()));
         }
         if (clear.mask != 0xF) {
             return Fail(Errc::kUnsupported, std::format("a clear of some channels only (mask {:#x})", clear.mask));
@@ -304,6 +314,108 @@ class Translator {
         return {};
     }
 
+    Status Do(const BindProgram& bind, int /*depth*/) {
+        impl_.state.program = bind.program;
+        return {};
+    }
+
+    Status Do(const BindUniformBuffer& bind, int /*depth*/) {
+        const auto stage = static_cast<std::uint32_t>(bind.stage);
+        const std::uint64_t pool_size = bind.pool->storage().size();
+        if (stage >= kStages || bind.index >= kUniformBuffersPerStage || bind.offset > pool_size ||
+            bind.size > pool_size - bind.offset) {
+            return Fail(Errc::kInvalidArgument, std::format("uniform buffer {} of stage {}: {:#x} bytes at {:#x} of a "
+                                                            "pool of {:#x}",
+                                                            bind.index, stage, bind.size, bind.offset, pool_size));
+        }
+        if (bind.offset % impl_.core->uniform_alignment != 0) {
+            return Fail(Errc::kUnsupported, std::format("a uniform buffer at {:#x} of a pool, which the device needs "
+                                                        "aligned to {:#x}",
+                                                        bind.offset, impl_.core->uniform_alignment));
+        }
+        impl_.state.uniforms.at(stage).at(bind.index) = bind;
+        return {};
+    }
+
+    Status Do(const SetViewport& viewport, int /*depth*/) {
+        if (viewport.width <= 0 || viewport.height <= 0) {
+            return Fail(Errc::kUnsupported, std::format("a viewport of {} x {}", viewport.width, viewport.height));
+        }
+        impl_.state.viewport = viewport;
+        return {};
+    }
+
+    Status Do(const SetScissor& scissor, int /*depth*/) {
+        if (scissor.x < 0 || scissor.y < 0 || scissor.width < 0 || scissor.height < 0) {
+            return Fail(Errc::kInvalidArgument, std::format("a scissor of {} x {} at ({}, {})", scissor.width,
+                                                            scissor.height, scissor.x, scissor.y));
+        }
+        impl_.state.scissor = scissor;
+        return {};
+    }
+
+    Status Do(const Draw& draw, int /*depth*/) {
+        if (!impl_.state.program) {
+            return Fail(Errc::kInvalidArgument, "a draw with no program bound");
+        }
+        if (!impl_.state.viewport || !impl_.state.scissor) {
+            return Fail(Errc::kInvalidArgument, "a draw before the viewport and the scissor were set");
+        }
+        if (draw.primitive != Primitive::kTriangles) {
+            return Fail(Errc::kUnsupported, "a draw of other primitives than triangles");
+        }
+        Result<ProgramBacking*> program = ProgramOf(impl_.core, *impl_.state.program);
+        if (!program) {
+            return std::unexpected(std::move(program).error());
+        }
+        std::vector<VkDescriptorBufferInfo> buffers;
+        std::vector<VkWriteDescriptorSet> writes;
+        buffers.reserve((*program)->uniforms.size());
+        for (const ProgramBacking::Uniform& uniform : (*program)->uniforms) {
+            const std::optional<BindUniformBuffer>& bound =
+                impl_.state.uniforms.at(static_cast<std::uint32_t>(uniform.stage)).at(uniform.index);
+            if (!bound) {
+                return Fail(Errc::kInvalidArgument, std::format("a draw with no uniform buffer at index {} of stage {}",
+                                                                uniform.index, static_cast<int>(uniform.stage)));
+            }
+            Result<PoolBacking*> buffer = BufferOf(impl_.core, *bound->pool);
+            if (!buffer) {
+                return std::unexpected(std::move(buffer).error());
+            }
+            buffers.push_back({.buffer = (*buffer)->buffer, .offset = bound->offset, .range = bound->size});
+            writes.push_back({.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                              .dstBinding = uniform.binding,
+                              .descriptorCount = 1,
+                              .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                              .pBufferInfo = &buffers.back()});
+        }
+        if (Status begun = BeginRendering(); !begun) {
+            return begun;
+        }
+        Result<VkPipeline> pipeline = PipelineFor(**program, static_cast<std::uint32_t>(impl_.state.targets.size()));
+        if (!pipeline) {
+            return std::unexpected(std::move(pipeline).error());
+        }
+        vk_.vkCmdBindPipeline(commands_, VK_PIPELINE_BIND_POINT_GRAPHICS, *pipeline);
+        const VkViewport viewport{.x = static_cast<float>(impl_.state.viewport->x),
+                                  .y = static_cast<float>(impl_.state.viewport->y),
+                                  .width = static_cast<float>(impl_.state.viewport->width),
+                                  .height = static_cast<float>(impl_.state.viewport->height),
+                                  .minDepth = 0.0F,
+                                  .maxDepth = 1.0F};
+        vk_.vkCmdSetViewport(commands_, 0, 1, &viewport);
+        const VkRect2D scissor{.offset = {impl_.state.scissor->x, impl_.state.scissor->y},
+                               .extent = {static_cast<std::uint32_t>(impl_.state.scissor->width),
+                                          static_cast<std::uint32_t>(impl_.state.scissor->height)}};
+        vk_.vkCmdSetScissor(commands_, 0, 1, &scissor);
+        if (!writes.empty()) {
+            vk_.vkCmdPushDescriptorSetKHR(commands_, VK_PIPELINE_BIND_POINT_GRAPHICS, (*program)->layout, 0,
+                                          static_cast<std::uint32_t>(writes.size()), writes.data());
+        }
+        vk_.vkCmdDraw(commands_, draw.count, 1, draw.first, 0);
+        return {};
+    }
+
     Status Do(const Call& call, int depth) { return Run(*call.list, depth + 1); }
 
     static Status NoTargets() { return Fail(Errc::kInvalidArgument, "a clear or draw with no render targets"); }
@@ -313,12 +425,12 @@ class Translator {
         if (rendering_) {
             return {};
         }
-        if (impl_.targets.empty()) {
+        if (impl_.state.targets.empty()) {
             return NoTargets();
         }
         std::vector<VkRenderingAttachmentInfo> attachments;
         extent_ = {std::numeric_limits<std::uint32_t>::max(), std::numeric_limits<std::uint32_t>::max()};
-        for (const std::shared_ptr<Texture>& target : impl_.targets) {
+        for (const std::shared_ptr<Texture>& target : impl_.state.targets) {
             Result<TextureBacking*> image = ImageOf(impl_.core, *target);
             if (!image) {
                 return std::unexpected(std::move(image).error());
@@ -352,6 +464,9 @@ class Translator {
     void Transition(TextureBacking& image, VkImageLayout layout) {
         if (image.layout == layout) {
             return;
+        }
+        if (std::ranges::none_of(layouts_, [&](const auto& before) { return before.first == &image; })) {
+            layouts_.emplace_back(&image, image.layout);
         }
         const Use before = UseOf(image.layout);
         const Use after = UseOf(layout);
@@ -389,6 +504,7 @@ class Translator {
     Pending& pending_;
     bool rendering_ = false;
     VkExtent2D extent_{};
+    std::vector<std::pair<TextureBacking*, VkImageLayout>> layouts_;  // each image's layout before
 };
 
 }  // namespace
@@ -460,8 +576,14 @@ Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const Comma
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkAllocateCommandBuffers", result));
     }
+    const Impl::State before = impl.state;
+    std::optional<Translator> translator;
     const auto drop = [&](Error error) -> Result<std::uint64_t> {
         vk.vkFreeCommandBuffers(device, impl.command_pool, 1, &submission.commands);
+        if (translator) {
+            translator->Undo();
+        }
+        impl.state = before;
         return std::unexpected(std::move(error));
     };
     const VkCommandBufferBeginInfo begin{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -469,13 +591,13 @@ Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const Comma
     if (const VkResult result = vk.vkBeginCommandBuffer(submission.commands, &begin); result != VK_SUCCESS) {
         return drop(VulkanError("vkBeginCommandBuffer", result));
     }
-    Translator translator(impl, submission.commands, submission);
+    translator.emplace(impl, submission.commands, submission);
     for (const std::shared_ptr<const CommandList>& list : lists) {
-        if (Status done = translator.Run(*list, 0); !done) {
+        if (Status done = translator->Run(*list, 0); !done) {
             return drop(std::move(done).error());
         }
     }
-    translator.Finish();
+    translator->Finish();
     if (const VkResult result = vk.vkEndCommandBuffer(submission.commands); result != VK_SUCCESS) {
         return drop(VulkanError("vkEndCommandBuffer", result));
     }

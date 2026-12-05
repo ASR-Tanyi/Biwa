@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+// Draws with Biwa's own shaders on the machine's Vulkan device (skipped without one), checked texel
+// by texel, and the shaders themselves: compiled from their sources as they are now, and valid
+// SPIR-V (where spirv-val is installed).
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <memory>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "biwa/core/error.h"
+#include "biwa/core/hex.h"
+#include "biwa/core/sha256.h"
+#include "biwa/gpu/commands.h"
+#include "biwa/gpu/device.h"
+#include "biwa/platform/process.h"
+#include "shaders.h"
+
+namespace {
+
+using biwa::Errc;
+using biwa::gpu::BindProgram;
+using biwa::gpu::BindUniformBuffer;
+using biwa::gpu::ClearColor;
+using biwa::gpu::CommandList;
+using biwa::gpu::CopyTextureToBuffer;
+using biwa::gpu::Device;
+using biwa::gpu::Draw;
+using biwa::gpu::Pool;
+using biwa::gpu::Program;
+using biwa::gpu::SetRenderTargets;
+using biwa::gpu::SetScissor;
+using biwa::gpu::SetViewport;
+using biwa::gpu::Shader;
+using biwa::gpu::Stage;
+using biwa::gpu::Texture;
+using biwa::gpu::UpdateBuffer;
+
+constexpr std::uint64_t kForever = ~std::uint64_t{0};
+constexpr std::uint32_t kSize = 16;
+constexpr std::uint32_t kRedTexel = 0xFF00'00FF;
+constexpr std::uint32_t kBlueTexel = 0xFFFF'0000;
+constexpr std::uint64_t kUniforms = 0x100;
+constexpr std::uint64_t kReadback = 0x400;
+
+std::vector<std::byte> Floats(std::array<float, 4> values) {
+    std::vector<std::byte> bytes(sizeof values);
+    std::memcpy(bytes.data(), values.data(), sizeof values);
+    return bytes;
+}
+
+class DrawTest : public ::testing::Test {
+   protected:
+    void SetUp() override {
+        biwa::Result<std::unique_ptr<Device>> made = Device::Create();
+        if (!made) {
+            ASSERT_EQ(made.error().code(), Errc::kUnsupported) << made.error();
+            GTEST_SKIP() << made.error();
+        }
+        device_ = std::move(*made);
+    }
+
+    // The triangle's list: a blue clear, red uniforms, the draw, and a copy back.
+    std::vector<biwa::gpu::Command> Triangle(SetScissor scissor) const {
+        return {
+            SetRenderTargets{.colors = {texture_}},
+            ClearColor{.color = {0.0F, 0.0F, 1.0F, 1.0F}, .mask = 0xF},
+            UpdateBuffer{.pool = pool_, .offset = kUniforms, .data = Floats({1.0F, 0.0F, 0.0F, 1.0F})},
+            BindProgram{.program = program_},
+            BindUniformBuffer{.stage = Stage::kFragment, .index = 0, .pool = pool_, .offset = kUniforms, .size = 16},
+            SetViewport{.width = kSize, .height = kSize},
+            scissor,
+            Draw{.first = 0, .count = 3},
+            CopyTextureToBuffer{
+                .texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback}};
+    }
+    biwa::Result<std::uint64_t> Submit(std::vector<biwa::gpu::Command> commands) {
+        const std::vector<std::shared_ptr<const CommandList>> lists = {
+            std::make_shared<const CommandList>(CommandList{.commands = std::move(commands)})};
+        return device_->Submit(lists);
+    }
+    std::uint32_t Texel(std::uint32_t x, std::uint32_t y) const {
+        std::uint32_t texel = 0;
+        std::memcpy(&texel, storage_.data() + kReadback + (std::uint64_t{4} * ((y * kSize) + x)), sizeof texel);
+        return texel;
+    }
+
+    std::unique_ptr<Device> device_;
+    std::vector<std::byte> storage_ = std::vector<std::byte>(0x1000);
+    std::shared_ptr<Pool> pool_ = std::make_shared<Pool>(std::span(storage_));
+    std::shared_ptr<Texture> texture_ =
+        std::make_shared<Texture>(biwa::gpu::TextureDesc{.width = kSize, .height = kSize});
+    std::shared_ptr<Program> program_ = std::make_shared<Program>(Shader::kCornerTriangle, Shader::kUniformColor);
+};
+
+// The triangle (0, 0), (16, 0), (0, 16) in texels covers the texels whose centres are inside it:
+// x + y < 15. Those with x + y == 15 have their centre on its edge, which the rasteriser's rules
+// decide; the rest stay as cleared.
+TEST_F(DrawTest, DrawsTheTriangleInItsUniformColour) {
+    const biwa::Result<std::uint64_t> number = Submit(Triangle(SetScissor{.width = kSize, .height = kSize}));
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            if (x + y < kSize - 1) {
+                EXPECT_EQ(Texel(x, y), kRedTexel) << x << ", " << y;
+            } else if (x + y > kSize - 1) {
+                EXPECT_EQ(Texel(x, y), kBlueTexel) << x << ", " << y;
+            } else {
+                EXPECT_TRUE(Texel(x, y) == kRedTexel || Texel(x, y) == kBlueTexel) << x << ", " << y;
+            }
+        }
+    }
+}
+
+TEST_F(DrawTest, DrawsOnlyInsideTheScissor) {
+    const biwa::Result<std::uint64_t> number = Submit(Triangle(SetScissor{.x = 4, .y = 2, .width = 3, .height = 20}));
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Texel(4, 2), kRedTexel);
+    EXPECT_EQ(Texel(6, 8), kRedTexel);
+    EXPECT_EQ(Texel(3, 2), kBlueTexel);   // left of it
+    EXPECT_EQ(Texel(7, 2), kBlueTexel);   // right of it
+    EXPECT_EQ(Texel(5, 1), kBlueTexel);   // above it
+    EXPECT_EQ(Texel(6, 12), kBlueTexel);  // inside it, outside the triangle
+}
+
+// A draw reads the pool as the game left it when submitting (here, uniforms the game wrote itself
+// in a pool nothing else names), and renders over what the target held from an earlier submission.
+TEST_F(DrawTest, ReadsThePoolAndKeepsTheTargetAsTheGameLeftThem) {
+    const biwa::Result<std::uint64_t> cleared =
+        Submit({SetRenderTargets{.colors = {texture_}}, ClearColor{.color = {1.0F, 0.0F, 0.0F, 1.0F}, .mask = 0xF}});
+    ASSERT_TRUE(cleared) << cleared.error();
+    std::vector<std::byte> uniforms = Floats({0.0F, 0.0F, 1.0F, 1.0F});
+    auto uniform_pool = std::make_shared<Pool>(std::span(uniforms));
+    const biwa::Result<std::uint64_t> drawn =
+        Submit({BindProgram{.program = program_},
+                BindUniformBuffer{.stage = Stage::kFragment, .index = 0, .pool = uniform_pool, .offset = 0, .size = 16},
+                SetViewport{.width = kSize, .height = kSize}, SetScissor{.width = kSize, .height = kSize},
+                Draw{.first = 0, .count = 3},
+                CopyTextureToBuffer{
+                    .texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback}});
+    ASSERT_TRUE(drawn) << drawn.error();
+    ASSERT_EQ(device_->WaitFor(*drawn, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Texel(0, 0), kBlueTexel);  // drawn
+    EXPECT_EQ(Texel(13, 0), kBlueTexel);
+    EXPECT_EQ(Texel(15, 15), kRedTexel);  // cleared before
+    EXPECT_EQ(Texel(8, 9), kRedTexel);
+}
+
+// A rectangle of what the draw made, from (10, 3): texels whose x + y is 13, 14, 15 and 16.
+TEST_F(DrawTest, CopiesARectangleOfWhatItDrew) {
+    std::vector<biwa::gpu::Command> commands = Triangle(SetScissor{.width = kSize, .height = kSize});
+    commands.back() = CopyTextureToBuffer{
+        .texture = texture_, .x = 10, .y = 3, .width = 4, .height = 1, .pool = pool_, .offset = kReadback};
+    const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Texel(0, 0), kRedTexel);
+    EXPECT_EQ(Texel(1, 0), kRedTexel);
+    EXPECT_EQ(Texel(3, 0), kBlueTexel);
+    EXPECT_EQ(Texel(4, 0), 0U);  // past the copy
+}
+
+TEST_F(DrawTest, RefusesDrawsItCannotMake) {
+    const auto refused = [&](std::vector<biwa::gpu::Command> commands) {
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        return number ? std::string("submitted") : number.error().message();
+    };
+    const SetRenderTargets targets{.colors = {texture_}};
+    EXPECT_EQ(refused({targets, Draw{.count = 3}}), "a draw with no program bound");
+    EXPECT_EQ(refused({targets, BindProgram{.program = program_}, Draw{.count = 3}}),
+              "a draw before the viewport and the scissor were set");
+    EXPECT_EQ(refused({targets, BindProgram{.program = program_}, SetViewport{.width = 1, .height = 1},
+                       SetScissor{.width = 1, .height = 1}, Draw{.count = 3}}),
+              "a draw with no uniform buffer at index 0 of stage 1");
+    EXPECT_EQ(refused({BindProgram{.program = std::make_shared<Program>(Shader::kUniformColor, Shader::kUniformColor)},
+                       SetViewport{.width = 1, .height = 1}, SetScissor{.width = 1, .height = 1},
+                       BindUniformBuffer{.stage = Stage::kFragment, .pool = pool_, .size = 16}, Draw{.count = 3}}),
+              "a program of shaders 2 and 2, not a vertex and a fragment one");
+    const std::uint64_t alignment = device_->uniform_alignment();
+    if (alignment > 1) {
+        EXPECT_EQ(
+            refused({BindUniformBuffer{.stage = Stage::kFragment, .pool = pool_, .offset = alignment / 2, .size = 16}}),
+            std::format("a uniform buffer at {:#x} of a pool, which the device needs aligned to {:#x}", alignment / 2,
+                        alignment));
+    }
+    EXPECT_EQ(device_->submitted(), 0U);
+
+    // A refused submission keeps nothing it set: here, the viewport and the scissor.
+    EXPECT_EQ(refused({targets, BindProgram{.program = program_}, SetViewport{.width = 1, .height = 1},
+                       SetScissor{.width = 1, .height = 1}, Draw{.count = 3}}),
+              "a draw with no uniform buffer at index 0 of stage 1");
+    EXPECT_EQ(refused({targets, BindProgram{.program = program_}, Draw{.count = 3}}),
+              "a draw before the viewport and the scissor were set");
+}
+
+TEST(ShaderTest, AreCompiledFromTheirSourcesAsTheyAreNow) {
+    for (const biwa::gpu::BuiltinShader& shader : biwa::gpu::BuiltinShaders()) {
+        std::ifstream file(std::filesystem::path(BIWA_SHADER_SOURCES) / shader.source, std::ios::binary);
+        ASSERT_TRUE(file) << shader.source;
+        std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        std::erase(text, '\r');  // as the build hashed it: LF line ends
+        const biwa::Sha256Digest digest = biwa::Sha256Of(std::as_bytes(std::span(text)));
+        EXPECT_EQ(biwa::ToHex(digest), shader.sha256)
+            << shader.source << " changed: cmake --build <build> --target biwa_shaders";
+        EXPECT_EQ(shader.spirv.front(), 0x0723'0203U);  // SPIR-V's magic
+    }
+}
+
+TEST(ShaderTest, AreValidSpirv) {
+    const std::filesystem::path directory = std::filesystem::temp_directory_path() / "biwa_shader_test";
+    std::filesystem::create_directories(directory);
+    for (const biwa::gpu::BuiltinShader& shader : biwa::gpu::BuiltinShaders()) {
+        const std::filesystem::path path = directory / (std::string(shader.source) + ".spv");
+        {
+            std::ofstream out(path, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(shader.spirv.data()),
+                      static_cast<std::streamsize>(shader.spirv.size_bytes()));
+        }
+        const std::array<std::string, 4> args = {"spirv-val", "--target-env", "vulkan1.3", path.string()};
+        const biwa::Result<int> result = biwa::platform::RunProgram(args);
+        if (!result) {
+            std::filesystem::remove_all(directory);
+            GTEST_SKIP() << "spirv-val: " << result.error();
+        }
+        EXPECT_EQ(*result, 0) << shader.source;
+    }
+    std::filesystem::remove_all(directory);
+}
+
+}  // namespace

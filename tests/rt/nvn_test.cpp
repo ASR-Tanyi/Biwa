@@ -621,6 +621,77 @@ TEST_F(NvnTest, StopsAtCopiesItDoesNotHandle) {
     EXPECT_TRUE(std::holds_alternative<biwa::gpu::Barrier>(list[1]));
 }
 
+// Programs name Biwa's own shaders by control data; anything else stops, as do draws Biwa cannot
+// make yet.
+TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t program = At(0x700);
+    ASSERT_EQ(Call("nvnProgramInitialize", {program, device}), 1U);
+    const std::uint64_t stages = At(0x400);  // two NVNshaderData
+    const std::uint64_t controls = At(0x440);
+    const auto set_control = [&](std::uint64_t at, std::string_view magic, std::uint32_t stage, std::uint32_t shader) {
+        std::memcpy(sem_host(at), magic.data(), 8);
+        sem_write(at + 8, 4, stage);
+        sem_write(at + 12, 4, shader);
+    };
+    sem_write(stages + 8, 8, controls);
+    sem_write(stages + 24, 8, controls + 16);
+    set_control(controls, "BIWASHDR", 0, 1);
+    set_control(controls + 16, "NOTBIWA!", 1, 2);
+    EXPECT_EQ(Stops("nvnProgramSetShaders", {program, 2, stages}),
+              "[nvn] nvnProgramSetShaders: the game's own shaders are not translated yet");
+    set_control(controls + 16, "BIWASHDR", 1, 1);
+    EXPECT_EQ(Stops("nvnProgramSetShaders", {program, 2, stages}),
+              "[nvn] nvnProgramSetShaders: Biwa has no shader 1 for stage 1");
+    EXPECT_EQ(Stops("nvnProgramSetShaders", {program, 1, stages}),
+              "[nvn] nvnProgramSetShaders: a program needs a vertex and a fragment shader");
+    set_control(controls + 16, "BIWASHDR", 1, 0x102);  // 2 in its low byte
+    EXPECT_EQ(Stops("nvnProgramSetShaders", {program, 2, stages}),
+              "[nvn] nvnProgramSetShaders: Biwa has no shader 258 for stage 1");
+
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    EXPECT_EQ(Stops("nvnCommandBufferBindProgram", {commands, program, 3}),
+              "[nvn] nvnCommandBufferBindProgram: the program has no shaders");
+    set_control(controls + 16, "BIWASHDR", 1, 2);
+    EXPECT_EQ(Call("nvnProgramSetShaders", {program, 2, stages}), 1U);
+    Call("nvnCommandBufferBindProgram", {commands, program, 3});
+    EXPECT_EQ(Stops("nvnCommandBufferBindUniformBuffer", {commands, 2, 0, kPoolStorage, 0x100}),
+              "[nvn] nvnCommandBufferBindUniformBuffer: shader stage 2 is not handled yet");
+    EXPECT_EQ(Stops("nvnCommandBufferBindUniformBuffer", {commands, 1, 14, kPoolStorage, 0x100}),
+              "[nvn] nvnCommandBufferBindUniformBuffer: uniform buffer 14 of 14");
+    Call("nvnCommandBufferBindUniformBuffer", {commands, 1, 3, kPoolStorage + 0x200, 0x100});
+    Call("nvnCommandBufferSetViewport", {commands, 1, 2, 3, 4});
+    Call("nvnCommandBufferSetScissor", {commands, 5, 6, 7, 8});
+    EXPECT_EQ(Stops("nvnCommandBufferDrawArrays", {commands, 5, 0, 3}),
+              "[nvn] nvnCommandBufferDrawArrays: draw primitive 5 is not handled yet");
+    Call("nvnCommandBufferDrawArrays", {commands, 4, 6, 9});
+    const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
+
+    nvn::State& state = nvn_->state();
+    const std::vector<biwa::gpu::Command>& list = state.lists.at(handle)->commands;
+    ASSERT_EQ(list.size(), 5U);
+    const auto& bound = std::get<biwa::gpu::BindProgram>(list[0]).program;
+    EXPECT_EQ(bound, state.Get<nvn::Program>(nvn::Kind::kProgram, program, "test").gpu);
+    EXPECT_EQ(bound->vertex(), biwa::gpu::Shader::kCornerTriangle);
+    EXPECT_EQ(bound->fragment(), biwa::gpu::Shader::kUniformColor);
+    const auto& uniforms = std::get<biwa::gpu::BindUniformBuffer>(list[1]);
+    EXPECT_EQ(uniforms.stage, biwa::gpu::Stage::kFragment);
+    EXPECT_EQ(uniforms.index, 3U);
+    EXPECT_EQ(uniforms.offset, 0x200U);
+    EXPECT_EQ(uniforms.size, 0x100U);
+    EXPECT_EQ(uniforms.pool, state.Get<nvn::MemoryPool>(nvn::Kind::kMemoryPool, pool, "test").gpu);
+    EXPECT_EQ(std::get<biwa::gpu::SetViewport>(list[2]).height, 4);
+    EXPECT_EQ(std::get<biwa::gpu::SetScissor>(list[3]).x, 5);
+    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[4]).first, 6U);
+    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[4]).count, 9U);
+
+    Call("nvnProgramFinalize", {program});  // the list keeps its program
+    EXPECT_EQ(bound->vertex(), biwa::gpu::Shader::kCornerTriangle);
+}
+
 TEST_F(NvnTest, LeavesDispatchWithItsSlotsWhenGone) {
     const std::uint64_t first = nvn_->ProcAddress(nvn::Functions().front().name);
     EXPECT_NE(biwa::rt::Lookup(first), nullptr);

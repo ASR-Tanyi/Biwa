@@ -1,18 +1,28 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Biwa contributors
 
-# biwa_add_test(<name> SOURCES <files...> DEPS <modules...>)
+# biwa_add_test(<name> SOURCES <files...> DEPS <modules...> [ENVIRONMENT <VAR=value>])
 # A GoogleTest executable linked with the named Biwa modules. Tests are listed when ctest
 # runs (PRE_TEST), so cross builds do not run Wine while building.
 function(biwa_add_test name)
-    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "" "SOURCES;DEPS")
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "ENVIRONMENT" "SOURCES;DEPS")
     add_executable(${name} ${ARG_SOURCES})
     target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # "support/..."
     list(TRANSFORM ARG_DEPS PREPEND biwa::)
     target_link_libraries(${name} PRIVATE ${ARG_DEPS} GTest::gtest_main)
     biwa_warnings(${name})
-    gtest_discover_tests(${name} DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 120)  # Wine can start slowly
+    set(properties "")
+    if(ARG_ENVIRONMENT)
+        set(properties PROPERTIES ENVIRONMENT ${ARG_ENVIRONMENT})
+    endif()
+    gtest_discover_tests(${name} DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 120 ${properties})  # Wine can start slowly
 endfunction()
+
+# Tests that use a Vulkan device keep its driver loaded until they end. The Vulkan loader unloads
+# the driver in vkDestroyInstance; LeakSanitizer then finds what the driver's threads allocated
+# without the pointers to it, which lived in the driver's memory, and reports it as leaked. Biwa's
+# own leak checks stay as they are.
+set(biwa_vulkan_test_environment VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1)
 
 biwa_add_test(core_test
     SOURCES core/error_test.cpp core/file_test.cpp core/json_test.cpp core/log_test.cpp core/sha256_test.cpp
@@ -95,7 +105,12 @@ target_compile_definitions(cli_test PRIVATE BIWA_TEST_AR="${CMAKE_AR}")  # for b
 
 # The GPU on whatever Vulkan device the machine has (lavapipe in CI); tests that need one skip
 # without it.
-biwa_add_test(gpu_test SOURCES gpu/device_test.cpp gpu/submit_test.cpp DEPS gpu)
+biwa_add_test(gpu_test
+    SOURCES gpu/device_test.cpp gpu/draw_test.cpp gpu/submit_test.cpp
+    DEPS gpu platform
+    ENVIRONMENT ${biwa_vulkan_test_environment})
+target_include_directories(gpu_test PRIVATE ${PROJECT_SOURCE_DIR}/src/gpu/src)  # "shaders.h"
+target_compile_definitions(gpu_test PRIVATE BIWA_SHADER_SOURCES="${PROJECT_SOURCE_DIR}/src/gpu/shaders")
 
 biwa_add_test(lift_test
     SOURCES lift/emit_program.cpp lift/emit_test.cpp lift/entries_test.cpp lift/functions_test.cpp

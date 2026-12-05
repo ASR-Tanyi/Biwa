@@ -32,10 +32,13 @@ class Device {
 
     // "llvmpipe (LLVM 20.1.2, 256 bits), Vulkan 1.4.318"
     [[nodiscard]] const std::string& description() const;
+    // What the offset of a uniform buffer in its pool must be a multiple of.
+    [[nodiscard]] std::uint64_t uniform_alignment() const;
 
     // Runs `lists`, in order, after everything submitted before, and gives the submission's number
     // (from 1). Each pool the lists name is copied into the GPU's buffer for it first. Commands the
-    // device cannot run yet fail with Errc::kUnsupported; the submission is then dropped whole.
+    // device cannot run yet fail with Errc::kUnsupported, commands that cannot run at all with
+    // Errc::kInvalidArgument; the submission is then dropped whole, and nothing it set is kept.
     Result<std::uint64_t> Submit(std::span<const std::shared_ptr<const CommandList>> lists);
     // The last submission's number (0 before the first).
     [[nodiscard]] std::uint64_t submitted() const;

@@ -197,7 +197,7 @@ function(biwa_guest_game name)
         set_tests_properties(guest.${name} guest.${name}.interpreted PROPERTIES RESOURCE_LOCK guest_${name}_work)
         if(ARG_GPU)
             set_tests_properties(guest.${name} guest.${name}.interpreted PROPERTIES
-                SKIP_REGULAR_EXPRESSION "no Vulkan 1.3 device")
+                SKIP_REGULAR_EXPRESSION "no Vulkan 1.3 device" ENVIRONMENT ${biwa_vulkan_test_environment})
         endif()
         return()
     endif()

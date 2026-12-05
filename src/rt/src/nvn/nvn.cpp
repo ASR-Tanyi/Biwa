@@ -76,6 +76,8 @@ std::string_view KindName(Kind kind) {
             return "NVNcommandBuffer";
         case Kind::kSync:
             return "NVNsync";
+        case Kind::kProgram:
+            return "NVNprogram";
     }
     return "NVN object";
 }
@@ -128,6 +130,10 @@ void State::Remove(Kind kind, std::uint64_t object, std::string_view function) {
         case Kind::kSync:
             Get<Sync>(kind, object, function);
             syncs.Remove(index);
+            break;
+        case Kind::kProgram:
+            Get<Program>(kind, object, function);
+            programs.Remove(index);
             break;
     }
     Store(object, std::uint64_t{0});

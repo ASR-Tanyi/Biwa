@@ -55,6 +55,7 @@ enum class Kind : std::uint8_t {
     kWindow,
     kCommandBuffer,
     kSync,
+    kProgram,
 };
 std::string_view KindName(Kind kind);  // "NVNdevice"
 
@@ -114,6 +115,9 @@ struct CommandBuffer {
     std::uint64_t command_memory = 0;    // what the game gave it, for its bookkeeping
     std::uint64_t control_memory = 0;
 };
+struct Program {
+    std::shared_ptr<gpu::Program> gpu{};  // none until nvnProgramSetShaders
+};
 struct Sync {
     bool fenced = false;           // nvnQueueFenceSync has given it a submission
     std::uint64_t submission = 0;  // signalled once the device has done it (0: at once)
@@ -172,6 +176,7 @@ class State {
     Table<Window> windows;
     Table<CommandBuffer> command_buffers;
     Table<Sync> syncs;
+    Table<Program> programs;
     std::map<std::uint64_t, std::shared_ptr<const gpu::CommandList>> lists;  // NVNcommandHandle -> its commands
     std::uint64_t next_handle = 1;
     std::map<std::uint64_t, std::shared_ptr<gpu::Pool>> pools_by_address;  // a pool's GPU address -> it
@@ -219,6 +224,8 @@ Table<T>& State::TableOf(Kind kind) {
         return windows;
     } else if constexpr (std::is_same_v<T, CommandBuffer>) {
         return command_buffers;
+    } else if constexpr (std::is_same_v<T, Program>) {
+        return programs;
     } else {
         static_assert(std::is_same_v<T, Sync>);
         return syncs;

@@ -43,8 +43,8 @@ Ported files keep their copyright and SPDX lines. `third_party/yuzu/UPSTREAM.md`
 |---|---|---|
 | GoogleTest | Unit tests | BSD-3-Clause |
 | Unicorn | Reference CPU for lifter and interpreter tests | GPL-2.0 |
-| SPIRV-Tools | `spirv-val` on every SPIR-V the recompiler emits in tests | Apache-2.0 |
-| glslang | Build tool: compiles Biwa's own GLSL (blits, ASTC decoder) to SPIR-V; also writes test shaders | BSD-3-Clause and others (Khronos) |
+| SPIRV-Tools | `spirv-val` on Biwa's own shaders, and on every SPIR-V the recompiler emits in tests | Apache-2.0 |
+| glslang | Development tool: compiles Biwa's own GLSL (test shaders; later blits, the ASTC decoder) to the SPIR-V kept in the repository (`biwa_shaders`) | BSD-3-Clause and others (Khronos) |
 | Wine | Running the cross-built Windows tests on Linux | LGPL-2.1-or-later |
 | Mesa lavapipe | Headless Vulkan for GPU image tests | MIT |
 | RenderDoc | GPU captures on Windows | MIT |

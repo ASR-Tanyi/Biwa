@@ -5,10 +5,13 @@
 
 #include <volk.h>
 
+#include <array>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -38,6 +41,7 @@ struct Core {
     std::uint32_t queue_family = 0;
     VkQueue queue = VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory{};
+    VkDeviceSize uniform_alignment = 256;  // minUniformBufferOffsetAlignment
 
     Core() = default;
     ~Core();
@@ -71,6 +75,29 @@ struct PoolBacking final : Backing {
     ~PoolBacking() override;
 };
 
+// A program's shader modules and layout (push descriptors, one binding per uniform buffer its
+// shaders read), and a pipeline for each number of RGBA8 colour targets it has drawn to.
+struct ProgramBacking final : Backing {
+    std::shared_ptr<Core> core;
+    VkShaderModule vertex = VK_NULL_HANDLE;
+    VkShaderModule fragment = VK_NULL_HANDLE;
+    VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    struct Uniform {
+        Stage stage = Stage::kVertex;
+        std::uint32_t index = 0;    // the game's binding
+        std::uint32_t binding = 0;  // the shader's
+    };
+    std::vector<Uniform> uniforms;
+    std::map<std::uint32_t, VkPipeline> pipelines;
+    ~ProgramBacking() override;
+};
+
+// The program's modules and layout, made the first time a submission draws with it.
+Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& program);
+// Its pipeline for `targets` RGBA8 colour targets, made the first time it is needed.
+Result<VkPipeline> PipelineFor(ProgramBacking& program, std::uint32_t targets);
+
 // Bytes the GPU writes into a pool, copied back to the game's memory when the submission is done.
 struct WriteBack {
     std::shared_ptr<Pool> pool;
@@ -97,8 +124,15 @@ struct Device::Impl {
     std::uint64_t retired = 0;  // the last submission whose writes were copied back
     std::deque<Pending> pending;
     // The state commands set, which lasts from list to list and submission to submission, as the
-    // GPU's state does.
-    std::vector<std::shared_ptr<Texture>> targets;
+    // GPU's state does (a submission refused keeps none of what it set).
+    struct State {
+        std::vector<std::shared_ptr<Texture>> targets;
+        std::shared_ptr<Program> program;
+        std::optional<SetViewport> viewport;
+        std::optional<SetScissor> scissor;
+        std::array<std::array<std::optional<BindUniformBuffer>, kUniformBuffersPerStage>, kStages> uniforms;
+    };
+    State state;
 
     Impl() = default;
     ~Impl();

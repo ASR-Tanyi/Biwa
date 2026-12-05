@@ -14,8 +14,10 @@
 #include <cstring>
 #include <format>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -554,6 +556,56 @@ void WindowFinalize(Nvn& nvn, Address window) {
     StateOf(nvn).Remove(Kind::kWindow, window, "nvnWindowFinalize");
 }
 
+// ---- Programs: Biwa's own shaders until the game's are translated (docs/notes/nvn-abi.md)
+
+std::int32_t ProgramInitialize(Nvn& nvn, Address program, Address device) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Get<Device>(Kind::kDevice, device, "nvnProgramInitialize");
+    StateOf(nvn).Add(Kind::kProgram, program, Program{});
+    return 1;
+}
+void ProgramFinalize(Nvn& nvn, Address program) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Remove(Kind::kProgram, program, "nvnProgramFinalize");
+}
+
+// The control data of one of Biwa's shaders, where NVNshaderData's control points: "BIWASHDR", the
+// stage, the shader.
+struct ShaderControl {
+    std::array<char, 8> magic{};
+    std::uint32_t stage = 0;
+    std::uint32_t shader = 0;
+};
+constexpr std::array<char, 8> kShaderMagic = {'B', 'I', 'W', 'A', 'S', 'H', 'D', 'R'};
+constexpr std::uint64_t kShaderDataSize = 16;  // NVNshaderData: the code's GPU address, the control's address
+
+std::int32_t ProgramSetShaders(Nvn& nvn, Address program, std::int32_t count, Address stages) {
+    constexpr std::string_view kFunction = "nvnProgramSetShaders";
+    const Lock lock(StateOf(nvn).mutex);
+    Program& entry = StateOf(nvn).Get<Program>(Kind::kProgram, program, kFunction);
+    std::optional<gpu::Shader> vertex;
+    std::optional<gpu::Shader> fragment;
+    for (std::int32_t i = 0; i < count; ++i) {
+        const auto control =
+            Load<ShaderControl>(Load<Address>(stages + (kShaderDataSize * static_cast<std::uint64_t>(i)) + 8));
+        if (control.magic != kShaderMagic) {
+            Stop(std::format("{}: the game's own shaders are not translated yet", kFunction));
+        }
+        const auto shader = static_cast<gpu::Shader>(control.shader);
+        const std::optional<gpu::Stage> stage =
+            control.shader <= std::numeric_limits<std::uint8_t>::max() ? gpu::StageOf(shader) : std::nullopt;
+        if (!stage || static_cast<std::uint32_t>(*stage) != control.stage) {
+            Stop(std::format("{}: Biwa has no shader {} for stage {}", kFunction, control.shader, control.stage));
+        }
+        (*stage == gpu::Stage::kVertex ? vertex : fragment) = shader;
+    }
+    if (!vertex || !fragment) {
+        Stop(std::format("{}: a program needs a vertex and a fragment shader", kFunction));
+    }
+    entry.gpu = std::make_shared<gpu::Program>(*vertex, *fragment);
+    return 1;
+}
+
 // ---- Command buffers
 
 std::int32_t CommandBufferInitialize(Nvn& nvn, Address buffer, Address device) {
@@ -660,6 +712,72 @@ void CommandBufferUpdateUniformBuffer(Nvn& nvn, Address buffer, Address uniforms
     std::memcpy(update.data.data(), sem_host(data), data_size);
     list.commands.emplace_back(std::move(update));
 }
+void CommandBufferBindProgram(Nvn& nvn, Address buffer, Address program, std::int32_t /*stages*/) {
+    constexpr std::string_view kFunction = "nvnCommandBufferBindProgram";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    gpu::CommandList& list = Recording(state, buffer, kFunction);
+    const Program& bound = state.Get<Program>(Kind::kProgram, program, kFunction);
+    if (!bound.gpu) {
+        Stop(std::format("{}: the program has no shaders", kFunction));
+    }
+    list.commands.emplace_back(gpu::BindProgram{.program = bound.gpu});
+}
+
+// NVNshaderStage: VERTEX = 0, FRAGMENT = 1 (pending confirmation).
+constexpr std::int32_t kLastStage = 1;
+
+void CommandBufferBindUniformBuffer(Nvn& nvn, Address buffer, std::int32_t stage, std::int32_t index, Address address,
+                                    std::uint64_t size) {
+    constexpr std::string_view kFunction = "nvnCommandBufferBindUniformBuffer";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    gpu::CommandList& list = Recording(state, buffer, kFunction);
+    if (stage < 0 || stage > kLastStage) {
+        Stop(std::format("{}: shader stage {} is not handled yet", kFunction, stage));
+    }
+    if (index < 0 || static_cast<std::uint32_t>(index) >= gpu::kUniformBuffersPerStage) {
+        Stop(std::format("{}: uniform buffer {} of {}", kFunction, index, gpu::kUniformBuffersPerStage));
+    }
+    State::PoolOffset uniforms = state.PoolAt(address, size, kFunction);
+    list.commands.emplace_back(gpu::BindUniformBuffer{.stage = static_cast<gpu::Stage>(stage),
+                                                      .index = static_cast<std::uint32_t>(index),
+                                                      .pool = std::move(uniforms.pool),
+                                                      .offset = uniforms.offset,
+                                                      .size = size});
+}
+
+void CommandBufferSetViewport(Nvn& nvn, Address buffer, std::int32_t x, std::int32_t y, std::int32_t width,
+                              std::int32_t height) {
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, "nvnCommandBufferSetViewport")
+        .commands.emplace_back(gpu::SetViewport{.x = x, .y = y, .width = width, .height = height});
+}
+void CommandBufferSetScissor(Nvn& nvn, Address buffer, std::int32_t x, std::int32_t y, std::int32_t width,
+                             std::int32_t height) {
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, "nvnCommandBufferSetScissor")
+        .commands.emplace_back(gpu::SetScissor{.x = x, .y = y, .width = width, .height = height});
+}
+
+// NVNdrawPrimitive: TRIANGLES = 4, as GL's (pending confirmation).
+constexpr std::int32_t kTriangles = 4;
+
+void CommandBufferDrawArrays(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t first, std::int32_t count) {
+    constexpr std::string_view kFunction = "nvnCommandBufferDrawArrays";
+    const Lock lock(StateOf(nvn).mutex);
+    gpu::CommandList& list = Recording(StateOf(nvn), buffer, kFunction);
+    if (mode != kTriangles) {
+        Stop(std::format("{}: draw primitive {} is not handled yet", kFunction, mode));
+    }
+    if (first < 0 || count < 0) {
+        Stop(std::format("{}: {} vertices from {}", kFunction, count, first));
+    }
+    list.commands.emplace_back(gpu::Draw{.primitive = gpu::Primitive::kTriangles,
+                                         .first = static_cast<std::uint32_t>(first),
+                                         .count = static_cast<std::uint32_t>(count)});
+}
+
 // NVNcopyRegion: x, y, z, width, height, depth.
 struct CopyRegion {
     std::int32_t x = 0;
@@ -871,6 +989,9 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnWindowBuilderSetTextures", WindowBuilderSetTextures),
     BIWA_NVN("nvnWindowInitialize", WindowInitialize),
     BIWA_NVN("nvnWindowFinalize", WindowFinalize),
+    BIWA_NVN("nvnProgramInitialize", ProgramInitialize),
+    BIWA_NVN("nvnProgramFinalize", ProgramFinalize),
+    BIWA_NVN("nvnProgramSetShaders", ProgramSetShaders),
     BIWA_NVN("nvnCommandBufferInitialize", CommandBufferInitialize),
     BIWA_NVN("nvnCommandBufferFinalize", CommandBufferFinalize),
     BIWA_NVN("nvnCommandBufferAddCommandMemory", CommandBufferAddCommandMemory),
@@ -883,6 +1004,11 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnCommandBufferCallCommands", CommandBufferCallCommands),
     BIWA_NVN("nvnCommandBufferCopyTextureToBuffer", CommandBufferCopyTextureToBuffer),
     BIWA_NVN("nvnCommandBufferBarrier", CommandBufferBarrier),
+    BIWA_NVN("nvnCommandBufferBindProgram", CommandBufferBindProgram),
+    BIWA_NVN("nvnCommandBufferBindUniformBuffer", CommandBufferBindUniformBuffer),
+    BIWA_NVN("nvnCommandBufferSetViewport", CommandBufferSetViewport),
+    BIWA_NVN("nvnCommandBufferSetScissor", CommandBufferSetScissor),
+    BIWA_NVN("nvnCommandBufferDrawArrays", CommandBufferDrawArrays),
     BIWA_NVN("nvnColorStateSetDefaults", ColorStateSetDefaults),
     BIWA_NVN("nvnColorStateSetBlendEnable", ColorStateSetBlendEnable),
     BIWA_NVN("nvnColorStateGetBlendEnable", ColorStateGetBlendEnable),

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <variant>
 #include <vector>
@@ -66,6 +67,37 @@ class Pool {
     std::span<std::byte> storage_;
 };
 
+enum class Stage : std::uint8_t {
+    kVertex,
+    kFragment,
+};
+inline constexpr std::uint32_t kStages = 2;
+inline constexpr std::uint32_t kUniformBuffersPerStage = 14;
+
+// Biwa's own shaders, built into the executable as SPIR-V (src/gpu/shaders/), which programs use
+// until the game's shaders are translated (docs/design/07-shaders.md).
+enum class Shader : std::uint8_t {
+    kCornerTriangle = 1,  // vertex: the triangle (-1, -1), (1, -1), (-1, 1), from the vertex index
+    kUniformColor = 2,    // fragment: the vec4 of the uniform buffer at fragment index 0
+};
+
+// The stage `shader` is for, or none when it names none of Biwa's shaders.
+[[nodiscard]] std::optional<Stage> StageOf(Shader shader);
+
+// A program: a vertex and a fragment shader.
+class Program {
+   public:
+    Program(Shader vertex, Shader fragment) : vertex_(vertex), fragment_(fragment) {}
+    [[nodiscard]] Shader vertex() const { return vertex_; }
+    [[nodiscard]] Shader fragment() const { return fragment_; }
+
+    std::unique_ptr<Backing> backing;  // the device's; only the device touches it
+
+   private:
+    Shader vertex_;
+    Shader fragment_;
+};
+
 struct CommandList;
 
 // The colour targets later commands render to.
@@ -97,12 +129,48 @@ struct CopyTextureToBuffer {
 };
 // Orders everything before it before everything after it.
 struct Barrier {};
+// The program later draws use.
+struct BindProgram {
+    std::shared_ptr<Program> program{};
+};
+// The uniform buffer at `index` of `stage`: `size` bytes of a pool from `offset`, read when draws
+// run.
+struct BindUniformBuffer {
+    Stage stage = Stage::kVertex;
+    std::uint32_t index = 0;
+    std::shared_ptr<Pool> pool{};
+    std::uint64_t offset = 0;
+    std::uint64_t size = 0;
+};
+// Rectangles in the render targets, in texels from their first.
+struct SetViewport {
+    std::int32_t x = 0;
+    std::int32_t y = 0;
+    std::int32_t width = 0;
+    std::int32_t height = 0;
+};
+struct SetScissor {
+    std::int32_t x = 0;
+    std::int32_t y = 0;
+    std::int32_t width = 0;
+    std::int32_t height = 0;
+};
+enum class Primitive : std::uint8_t {
+    kTriangles,
+};
+// Draws `count` vertices from `first`, with no vertex buffers yet.
+struct Draw {
+    Primitive primitive = Primitive::kTriangles;
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+};
 // Runs another list here.
 struct Call {
     std::shared_ptr<const CommandList> list{};
 };
 
-using Command = std::variant<SetRenderTargets, ClearColor, UpdateBuffer, CopyTextureToBuffer, Barrier, Call>;
+using Command = std::variant<SetRenderTargets, ClearColor, UpdateBuffer, CopyTextureToBuffer, Barrier, BindProgram,
+                             BindUniformBuffer, SetViewport, SetScissor, Draw, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

@@ -279,6 +279,7 @@ Result<std::unique_ptr<Device>> Device::Create() {
     core->queue_family = best->queue_family;
     core->vk.vkGetDeviceQueue(core->device, core->queue_family, 0, &core->queue);
     vkGetPhysicalDeviceMemoryProperties(core->physical, &core->memory);
+    core->uniform_alignment = best->properties.limits.minUniformBufferOffsetAlignment;
 
     auto impl = std::make_unique<Impl>();
     impl->core = core;
@@ -306,5 +307,7 @@ Device::Device(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Device::~Device() = default;
 
 const std::string& Device::description() const { return impl_->description; }
+
+std::uint64_t Device::uniform_alignment() const { return impl_->core->uniform_alignment; }
 
 }  // namespace biwa::gpu

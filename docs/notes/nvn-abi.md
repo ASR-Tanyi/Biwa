@@ -79,6 +79,14 @@ recording and before submitting lives on until the last list that names it is go
 a list points into the game's NVN objects. A name that resolves to nothing stops the call that
 gives it (`[nvn] <function>: ... which no memory pool holds`, `... is not a recorded command list`).
 
+## Biwa's own shaders
+
+Until the game's shaders are translated, a program can only hold Biwa's own shaders
+(`src/gpu/shaders/`), which test programs name in `NVNshaderData`'s control: `"BIWASHDR"`, then the
+stage (`u32`, 0 vertex, 1 fragment) and the shader (`u32`: 1, the triangle with corners (-1, -1),
+(1, -1), (-1, 1); 2, the colour in the uniform buffer at fragment index 0). `nvnProgramSetShaders`
+with any other control data stops (`... the game's own shaders are not translated yet`).
+
 ## Constant buffers (P6.2)
 
 Each stage reads its bound textures and storage buffers from a driver constant buffer (`cbuf 0`)
@@ -103,5 +111,8 @@ Pending confirmation, each checked against the first game that relies on it:
 - `NVNsyncCondition`: `ALL_GPU_COMMANDS_COMPLETE` = 0, `GRAPHICS_WORLD_SPACE_COMPLETE` = 1 (Biwa waits
   for the whole submission for both). `NVNsyncWaitResult`: `ALREADY_SIGNALED` = 0,
   `CONDITION_SATISFIED` = 1, `TIMEOUT_EXPIRED` = 2, `FAILED` = 3.
+- `NVNshaderStage`: `VERTEX` = 0, `FRAGMENT` = 1 (the stage bits 1 and 2); `NVNdrawPrimitive`:
+  `TRIANGLES` = 4, as GL's. `NVNshaderData`: the code's GPU address (`u64`), then the control's
+  address.
 - `NVNcopyRegion`: x, y, z offsets, then width, height, depth, as `int`s; a copy to a buffer packs
   rows (width × 4 bytes for RGBA8) when the game set no row stride.

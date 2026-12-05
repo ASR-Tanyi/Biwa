@@ -5,9 +5,21 @@
 # reference counts so that a recorded command keeps what it names, and the Vulkan device that runs
 # them, loaded at run time through volk.
 biwa_add_module(gpu LAYER 3
-    SOURCES src/device.cpp src/objects.cpp src/submit.cpp
+    SOURCES src/device.cpp src/objects.cpp src/program.cpp src/submit.cpp
     DEPS core
     LIBS biwa_volk)
 # Vulkan's create-info structs are filled with designated initializers that name only what differs
 # from zero; the rest is zero by the language's rules.
 target_compile_options(biwa_gpu PRIVATE -Wno-missing-field-initializers)
+
+# Biwa's own shaders, compiled again into src/gpu/src/shaders.inc by `biwa_shaders` (which needs
+# glslang; the build itself does not).
+find_program(BIWA_GLSLANG NAMES glslangValidator)
+if(BIWA_GLSLANG)
+    add_custom_target(biwa_shaders
+        COMMAND ${CMAKE_COMMAND} -DGLSLANG=${BIWA_GLSLANG} -DSOURCES=${CMAKE_CURRENT_SOURCE_DIR}/shaders
+                -DOUTPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/shaders.inc -DWORK=${CMAKE_CURRENT_BINARY_DIR}/shaders
+                -P ${PROJECT_SOURCE_DIR}/cmake/BiwaShaders.cmake
+        COMMENT "Compiling Biwa's own shaders into src/gpu/src/shaders.inc"
+        VERBATIM)
+endif()

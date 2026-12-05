@@ -32,6 +32,7 @@ NVN_OBJECT(NVNsamplerPool, 0x20);
 NVN_OBJECT(NVNwindow, 0x180);
 NVN_OBJECT(NVNcommandBuffer, 0xA0);
 NVN_OBJECT(NVNsync, 0x40);
+NVN_OBJECT(NVNprogram, 0xC0);
 NVN_OBJECT(NVNdepthStencilState, 0x8);
 NVN_OBJECT(NVNvertexStreamState, 0x8);
 typedef struct NVNcolorState {
@@ -52,9 +53,23 @@ typedef struct NVNcopyRegion {
     int height;
     int depth;
 } NVNcopyRegion;
+typedef struct NVNshaderData {
+    uint64_t data;        // the code's GPU address
+    const void* control;  // the control data (for Biwa's own shaders, a BiwaShaderControl)
+} NVNshaderData;
+// What names one of Biwa's own shaders (docs/notes/nvn-abi.md), in NVNshaderData's control.
+typedef struct BiwaShaderControl {
+    char magic[8];  // "BIWASHDR"
+    uint32_t stage;
+    uint32_t shader;  // 1: the corner triangle (vertex), 2: the uniform colour (fragment)
+} BiwaShaderControl;
+#define BIWA_SHADER_MAGIC {'B', 'I', 'W', 'A', 'S', 'H', 'D', 'R'}
 
 enum { NVN_FORMAT_RGBA8 = 37, NVN_TEXTURE_TARGET_2D = 1 };
 enum { NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE = 0 };
+enum { NVN_SHADER_STAGE_VERTEX = 0, NVN_SHADER_STAGE_FRAGMENT = 1 };
+enum { NVN_SHADER_STAGE_VERTEX_BIT = 1, NVN_SHADER_STAGE_FRAGMENT_BIT = 2 };
+enum { NVN_DRAW_PRIMITIVE_TRIANGLES = 4 };
 enum {
     NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED = 0,
     NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED = 1,
@@ -141,6 +156,9 @@ typedef NVNgenericFuncPtr (*PFNNVNDEVICEGETPROCADDRESSPROC)(const NVNdevice* dev
     X(nvnWindowBuilderSetTextures, void, (NVNwindowBuilder*, int, NVNtexture* const*))                    \
     X(nvnWindowInitialize, int, (NVNwindow*, const NVNwindowBuilder*))                                    \
     X(nvnWindowFinalize, void, (NVNwindow*))                                                              \
+    X(nvnProgramInitialize, int, (NVNprogram*, NVNdevice*))                                               \
+    X(nvnProgramFinalize, void, (NVNprogram*))                                                            \
+    X(nvnProgramSetShaders, int, (NVNprogram*, int, const NVNshaderData*))                                \
     X(nvnCommandBufferInitialize, int, (NVNcommandBuffer*, NVNdevice*))                                   \
     X(nvnCommandBufferFinalize, void, (NVNcommandBuffer*))                                                \
     X(nvnCommandBufferAddCommandMemory, void, (NVNcommandBuffer*, NVNmemoryPool*, int64_t, uint64_t))     \
@@ -156,6 +174,11 @@ typedef NVNgenericFuncPtr (*PFNNVNDEVICEGETPROCADDRESSPROC)(const NVNdevice* dev
     X(nvnCommandBufferCopyTextureToBuffer, void,                                                          \
       (NVNcommandBuffer*, const NVNtexture*, const void*, const NVNcopyRegion*, uint64_t, int))           \
     X(nvnCommandBufferBarrier, void, (NVNcommandBuffer*, int))                                            \
+    X(nvnCommandBufferBindProgram, void, (NVNcommandBuffer*, const NVNprogram*, int))                     \
+    X(nvnCommandBufferBindUniformBuffer, void, (NVNcommandBuffer*, int, int, uint64_t, uint64_t))         \
+    X(nvnCommandBufferSetViewport, void, (NVNcommandBuffer*, int, int, int, int))                         \
+    X(nvnCommandBufferSetScissor, void, (NVNcommandBuffer*, int, int, int, int))                          \
+    X(nvnCommandBufferDrawArrays, void, (NVNcommandBuffer*, int, int, int))                               \
     X(nvnColorStateSetDefaults, void, (NVNcolorState*))                                                   \
     X(nvnColorStateSetBlendEnable, void, (NVNcolorState*, int, int))                                      \
     X(nvnColorStateGetBlendEnable, int, (const NVNcolorState*, int))                                      \
