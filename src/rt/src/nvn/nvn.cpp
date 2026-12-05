@@ -91,7 +91,7 @@ void State::Remove(Kind kind, std::uint64_t object, std::string_view function) {
             queues.Remove(index);
             break;
         case Kind::kMemoryPool:
-            Get<MemoryPool>(kind, object, function);
+            pools_by_address.erase(Get<MemoryPool>(kind, object, function).storage);
             pools.Remove(index);
             break;
         case Kind::kBuffer:
@@ -130,6 +130,19 @@ void State::Remove(Kind kind, std::uint64_t object, std::string_view function) {
             break;
     }
     Store(object, std::uint64_t{0});
+}
+
+State::PoolOffset State::PoolAt(std::uint64_t address, std::uint64_t size, std::string_view function) {
+    auto found = pools_by_address.upper_bound(address);
+    if (found != pools_by_address.begin()) {
+        --found;
+        const std::uint64_t offset = address - found->first;
+        const std::uint64_t pool_size = found->second->storage().size();
+        if (offset <= pool_size && size <= pool_size - offset) {
+            return {.pool = found->second, .offset = offset};
+        }
+    }
+    Stop(std::format("{}: {:#x} bytes at GPU address {:#x}, which no memory pool holds", function, size, address));
 }
 
 Nvn& Current() {

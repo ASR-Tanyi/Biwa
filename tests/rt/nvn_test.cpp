@@ -26,6 +26,7 @@
 
 #include "biwa/a64/a64_sem.h"
 #include "biwa/a64/lifted.h"
+#include "biwa/gpu/commands.h"
 #include "biwa/rt/address_space.h"
 #include "biwa/rt/dispatch.h"
 #include "biwa/rt/kernel.h"
@@ -46,7 +47,9 @@ using biwa::rt::kHeapRegion;
 using nvn::Adapter;
 using nvn::Nvn;
 
-constexpr std::uint64_t kPages = 4;
+constexpr std::uint64_t kPages = 8;
+constexpr std::uint64_t kPoolStorage = kHeapRegion.base + 0x4000;  // the heap's last 4 pages
+constexpr std::uint64_t kPoolSize = 0x4000;
 constexpr std::uint64_t kStack = kHeapRegion.base + 0x3000;  // a call's stack arguments
 constexpr std::uint64_t kRet = 0x1234'5678;
 
@@ -112,6 +115,30 @@ class NvnTest : public ::testing::Test {
         Call("nvnDeviceBuilderSetDefaults", {builder});
         EXPECT_EQ(Call("nvnDeviceInitialize", {At(0), builder}), 1U);
         return At(0);
+    }
+
+    // A memory pool of the heap's last pages.
+    std::uint64_t MemoryPool(std::uint64_t device) {
+        const std::uint64_t builder = At(0x800);
+        Call("nvnMemoryPoolBuilderSetDevice", {builder, device});
+        Call("nvnMemoryPoolBuilderSetDefaults", {builder});
+        Call("nvnMemoryPoolBuilderSetStorage", {builder, kPoolStorage, kPoolSize});
+        EXPECT_EQ(Call("nvnMemoryPoolInitialize", {At(0x600), builder}), 1U);
+        return At(0x600);
+    }
+    // A 16 x 8 RGBA8 texture at `object`, its storage at `offset` in `pool`.
+    std::uint64_t Texture(std::uint64_t device, std::uint64_t pool, std::uint64_t object, std::uint64_t offset) {
+        const std::uint64_t builder = At(0x880);
+        Call("nvnTextureBuilderSetDevice", {builder, device});
+        Call("nvnTextureBuilderSetDefaults", {builder});
+        Call("nvnTextureBuilderSetFormat", {builder, 37});
+        Call("nvnTextureBuilderSetSize2D", {builder, 16, 8});
+        Call("nvnTextureBuilderSetStorage", {builder, pool, offset});
+        EXPECT_EQ(Call("nvnTextureInitialize", {object, builder}), 1U);
+        return object;
+    }
+    std::shared_ptr<biwa::gpu::Texture> GpuTexture(std::uint64_t texture) const {
+        return nvn_->state().Get<nvn::Texture>(nvn::Kind::kTexture, texture, "test").gpu;
     }
 
     biwa::rt::Kernel kernel_{Process()};
@@ -384,14 +411,19 @@ TEST_F(NvnTest, StopsAtWhatItDoesNotKnowYet) {
 
 TEST_F(NvnTest, RecordingCopiesWhatTheCallerGives) {
     const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t first = Texture(device, pool, At(0xA00), 0);
+    const std::uint64_t second = Texture(device, pool, At(0xB00), 0x200);
     const std::uint64_t commands = At(0x100);
     ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
     Call("nvnCommandBufferBeginRecording", {commands});
+    const std::uint64_t inner = Call("nvnCommandBufferEndRecording", {commands});
+    Call("nvnCommandBufferBeginRecording", {commands});
 
     const std::uint64_t targets = At(0x200);
-    sem_write(targets, 8, 0x1'1000);
-    sem_write(targets + 8, 8, 0x1'2000);
-    Call("nvnCommandBufferSetRenderTargets", {commands, 2, targets, 0, 0x1'3000, 0});
+    sem_write(targets, 8, first);
+    sem_write(targets + 8, 8, second);
+    Call("nvnCommandBufferSetRenderTargets", {commands, 2, targets, 0, 0, 0});
     const std::uint64_t color = At(0x300);
     const std::array<float, 4> rgba = {0.25F, 0.5F, 0.75F, 1.0F};
     std::memcpy(sem_host(color), rgba.data(), sizeof rgba);
@@ -400,40 +432,41 @@ TEST_F(NvnTest, RecordingCopiesWhatTheCallerGives) {
     for (std::uint64_t i = 0; i < 6; ++i) {
         sem_write(data + i, 1, 0x10 + i);
     }
-    Call("nvnCommandBufferUpdateUniformBuffer", {commands, 0x5'0000, 0x100, 0x20, 6, data});
+    Call("nvnCommandBufferUpdateUniformBuffer", {commands, kPoolStorage + 0x1000, 0x100, 0x20, 6, data});
     const std::uint64_t handles = At(0x500);
-    sem_write(handles, 8, 7);
-    sem_write(handles + 8, 8, 9);
+    sem_write(handles, 8, inner);
+    sem_write(handles + 8, 8, inner);
     Call("nvnCommandBufferCallCommands", {commands, 2, handles});
 
     // The caller's memory changes after each call: the list keeps what it was.
     std::memset(sem_host(targets), 0, 0x400);
     const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
 
-    const nvn::CommandList& list = nvn_->state().lists.at(handle);
-    ASSERT_EQ(list.size(), 4U);
-    const auto& set = std::get<nvn::SetRenderTargets>(list[0]);
-    EXPECT_EQ(set.colors, (std::vector<std::uint64_t>{0x1'1000, 0x1'2000}));
-    EXPECT_EQ(set.depth, 0x1'3000U);
-    const auto& clear = std::get<nvn::ClearColor>(list[1]);
+    nvn::State& state = nvn_->state();
+    const std::vector<biwa::gpu::Command>& list = state.lists.at(handle)->commands;
+    ASSERT_EQ(list.size(), 5U);
+    const auto& set = std::get<biwa::gpu::SetRenderTargets>(list[0]);
+    EXPECT_EQ(set.colors, (std::vector<std::shared_ptr<biwa::gpu::Texture>>{GpuTexture(first), GpuTexture(second)}));
+    EXPECT_EQ(set.colors[1]->desc().width, 16U);
+    const auto& clear = std::get<biwa::gpu::ClearColor>(list[1]);
     EXPECT_EQ(clear.index, 1U);
     EXPECT_EQ(clear.color, rgba);
     EXPECT_EQ(clear.mask, 0xFU);
-    const auto& update = std::get<nvn::UpdateUniformBuffer>(list[2]);
-    EXPECT_EQ(update.buffer, 0x5'0000U);
-    EXPECT_EQ(update.size, 0x100U);
-    EXPECT_EQ(update.offset, 0x20U);
+    const auto& update = std::get<biwa::gpu::UpdateBuffer>(list[2]);
+    EXPECT_EQ(update.pool, state.Get<nvn::MemoryPool>(nvn::Kind::kMemoryPool, pool, "test").gpu);
+    EXPECT_EQ(update.offset, 0x1020U);
     const std::vector<std::byte> expected = {std::byte{0x10}, std::byte{0x11}, std::byte{0x12},
                                              std::byte{0x13}, std::byte{0x14}, std::byte{0x15}};
     EXPECT_EQ(update.data, expected);
-    EXPECT_EQ(std::get<nvn::CallCommands>(list[3]).handles, (std::vector<std::uint64_t>{7, 9}));
+    EXPECT_EQ(std::get<biwa::gpu::Call>(list[3]).list, state.lists.at(inner));
+    EXPECT_EQ(std::get<biwa::gpu::Call>(list[4]).list, state.lists.at(inner));
 
     // Each recording a list of its own, freed with its command buffer.
     Call("nvnCommandBufferBeginRecording", {commands});
-    const std::uint64_t second = Call("nvnCommandBufferEndRecording", {commands});
-    EXPECT_NE(second, handle);
-    EXPECT_TRUE(nvn_->state().lists.at(second).empty());
-    EXPECT_EQ(nvn_->state().lists.at(handle).size(), 4U);
+    const std::uint64_t empty = Call("nvnCommandBufferEndRecording", {commands});
+    EXPECT_NE(empty, handle);
+    EXPECT_TRUE(state.lists.at(empty)->commands.empty());
+    EXPECT_EQ(state.lists.at(handle)->commands.size(), 5U);
     EXPECT_EQ(Stops("nvnCommandBufferEndRecording", {commands}),
               "[nvn] nvnCommandBufferEndRecording: the command buffer is not recording");
     EXPECT_EQ(Stops("nvnCommandBufferClearColor", {commands, 0, color, 0xF}),
@@ -442,7 +475,82 @@ TEST_F(NvnTest, RecordingCopiesWhatTheCallerGives) {
     EXPECT_EQ(Stops("nvnCommandBufferBeginRecording", {commands}),
               "[nvn] nvnCommandBufferBeginRecording: the command buffer is recording already");
     Call("nvnCommandBufferFinalize", {commands});
-    EXPECT_TRUE(nvn_->state().lists.empty());
+    EXPECT_TRUE(state.lists.empty());
+}
+
+// Retail games finalise transient objects after recording commands that name them and before
+// submitting: the lists keep them.
+TEST_F(NvnTest, RecordedCommandsKeepWhatTheyName) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t texture = Texture(device, pool, At(0xA00), 0);
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    sem_write(At(0x200), 8, texture);
+    Call("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), 0, 0, 0});
+    Call("nvnCommandBufferUpdateUniformBuffer", {commands, kPoolStorage + 0x1000, 0x100, 0, 4, At(0x300)});
+    const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
+
+    const std::weak_ptr<biwa::gpu::Texture> kept_texture = GpuTexture(texture);
+    const std::weak_ptr<biwa::gpu::Pool> kept_pool =
+        nvn_->state().Get<nvn::MemoryPool>(nvn::Kind::kMemoryPool, pool, "test").gpu;
+    Call("nvnTextureFinalize", {texture});
+    Call("nvnMemoryPoolFinalize", {pool});
+    EXPECT_FALSE(kept_texture.expired());
+    EXPECT_FALSE(kept_pool.expired());
+
+    // What the game finalised cannot be named again: neither the texture nor the pool's addresses.
+    Call("nvnCommandBufferBeginRecording", {commands});
+    EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), 0, 0, 0}),
+              std::format("[nvn] nvnCommandBufferSetRenderTargets: {:#x} is not an initialized NVNtexture", texture));
+    EXPECT_EQ(Stops("nvnCommandBufferUpdateUniformBuffer", {commands, kPoolStorage + 0x1000, 0x100, 0, 4, At(0x300)}),
+              std::format("[nvn] nvnCommandBufferUpdateUniformBuffer: 0x4 bytes at GPU address {:#x}, which no memory "
+                          "pool holds",
+                          kPoolStorage + 0x1000));
+    sem_write(At(0x200), 8, handle + 1);
+    EXPECT_EQ(Stops("nvnCommandBufferCallCommands", {commands, 1, At(0x200)}),
+              std::format("[nvn] nvnCommandBufferCallCommands: {:#x} is not a recorded command list", handle + 1));
+    Call("nvnCommandBufferFinalize", {commands});
+    EXPECT_TRUE(kept_texture.expired());
+    EXPECT_TRUE(kept_pool.expired());
+}
+
+TEST_F(NvnTest, StopsAtRecordingItDoesNotHandleYet) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t texture = Texture(device, pool, At(0xA00), 0);
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    sem_write(At(0x200), 8, texture);
+    sem_write(At(0x208), 8, 0);
+    EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), 0, texture, 0}),
+              "[nvn] nvnCommandBufferSetRenderTargets: texture views and depth targets are not handled yet");
+    EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 2, At(0x200), 0, 0, 0}),
+              "[nvn] nvnCommandBufferSetRenderTargets: colour target 1 is none, which is not handled yet");
+    EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 9, At(0x200), 0, 0, 0}),
+              "[nvn] nvnCommandBufferSetRenderTargets: 9 colour targets");
+    EXPECT_EQ(Stops("nvnCommandBufferUpdateUniformBuffer", {commands, kPoolStorage, 0x100, 0xF0, 0x20, At(0x300)}),
+              "[nvn] nvnCommandBufferUpdateUniformBuffer: 0x20 bytes at 0xf0 of a uniform buffer of 0x100 bytes");
+    EXPECT_EQ(Stops("nvnCommandBufferUpdateUniformBuffer",
+                    {commands, kPoolStorage + kPoolSize - 0x10, 0x100, 0, 0x20, At(0x300)}),
+              std::format("[nvn] nvnCommandBufferUpdateUniformBuffer: 0x20 bytes at GPU address {:#x}, which no memory "
+                          "pool holds",
+                          kPoolStorage + kPoolSize - 0x10));
+
+    // A pool over another's memory.
+    const std::uint64_t builder = At(0x800);
+    Call("nvnMemoryPoolBuilderSetStorage", {builder, kPoolStorage + kPoolSize - kPageSize, kPageSize});
+    EXPECT_EQ(Stops("nvnMemoryPoolInitialize", {At(0x640), builder}),
+              std::format("[nvn] nvnMemoryPoolInitialize: storage at {:#x} overlaps the memory pool at {:#x}",
+                          kPoolStorage + kPoolSize - kPageSize, kPoolStorage));
+    Call("nvnMemoryPoolBuilderSetStorage", {builder, kPoolStorage - kPageSize, 2 * kPageSize});
+    EXPECT_EQ(Stops("nvnMemoryPoolInitialize", {At(0x640), builder}),
+              std::format("[nvn] nvnMemoryPoolInitialize: storage at {:#x} overlaps the memory pool at {:#x}",
+                          kPoolStorage - kPageSize, kPoolStorage));
+    Call("nvnMemoryPoolBuilderSetStorage", {builder, kPoolStorage - kPageSize, kPageSize});
+    EXPECT_EQ(Call("nvnMemoryPoolInitialize", {At(0x640), builder}), 1U);  // just below it
 }
 
 TEST_F(NvnTest, LeavesDispatchWithItsSlotsWhenGone) {

@@ -57,8 +57,8 @@ src/
   nx/          Switch formats: PFS0/HFS0, NCA, tickets, keys, RomFS, BKTR, NSO, NRO, NPDM, NACP, CNMT
   a64/         instruction decoder, semantics (shared), interpreter
   lift/        module analysis, function discovery, C emitter, coverage files
-  rt/          runtime: CPU support, dispatch, address space, loader, kernel, IPC, services
-  gpu/         NVN API objects, Vulkan backend, textures (formats, swizzle, ASTC)
+  rt/          runtime: CPU support, dispatch, address space, loader, kernel, IPC, services, NVN's API
+  gpu/         the GPU's objects and command lists, Vulkan backend, textures (formats, swizzle, ASTC)
   shader/      glue between the GPU and the ported shader recompiler
   audio/       audio renderer, Opus decoding, output
   media/       movie decoding

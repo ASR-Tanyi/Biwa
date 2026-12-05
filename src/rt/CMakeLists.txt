@@ -11,7 +11,7 @@ biwa_add_module(rt LAYER 4
             src/services/acc.cpp src/services/am.cpp src/services/aoc.cpp src/services/apm.cpp src/services/ectx.cpp
             src/services/fs.cpp src/services/hid.cpp src/services/lm.cpp src/services/pctl.cpp src/services/registry.cpp
             src/services/set.cpp src/services/sm.cpp src/services/test.cpp src/services/time.cpp
-    DEPS core a64 platform)
+    DEPS core a64 platform gpu)
 
 # On Windows an executable with the runtime does without high-entropy ASLR: its bottom-up
 # randomization starts the process's first allocations (stack, heap) anywhere in its first TiB,
@@ -33,7 +33,7 @@ set(biwa_runtime_lines "")
 foreach(flag IN LISTS biwa_runtime_flags)
     string(APPEND biwa_runtime_lines "${flag}\n")
 endforeach()
-foreach(library biwa_rt biwa_platform biwa_a64 biwa_core MbedTLS::mbedcrypto everest p256m)
+foreach(library biwa_rt biwa_gpu biwa_platform biwa_a64 biwa_core MbedTLS::mbedcrypto everest p256m)
     if(TARGET ${library})
         string(APPEND biwa_runtime_lines "\"$<TARGET_LINKER_FILE:${library}>\"\n")
     endif()

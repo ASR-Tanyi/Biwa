@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "biwa/a64/a64_sem.h"
+#include "biwa/gpu/commands.h"
 
 // The NVN objects the game initialised, and their recorded commands (docs/notes/nvn-abi.md).
 
@@ -71,28 +72,6 @@ struct TextureSettings {
 };
 static_assert(sizeof(TextureSettings) <= 0x80 - 8);
 
-// Recorded commands: what each copies of the caller's memory at record time.
-struct SetRenderTargets {
-    std::vector<std::uint64_t> colors{};  // NVNtexture addresses, 0 for none
-    std::uint64_t depth = 0;
-};
-struct ClearColor {
-    std::uint32_t index = 0;
-    std::array<float, 4> color{};
-    std::uint32_t mask = 0;
-};
-struct UpdateUniformBuffer {
-    std::uint64_t buffer = 0;  // the uniform buffer's GPU address
-    std::uint64_t size = 0;
-    std::uint64_t offset = 0;
-    std::vector<std::byte> data{};
-};
-struct CallCommands {
-    std::vector<std::uint64_t> handles{};
-};
-using Command = std::variant<SetRenderTargets, ClearColor, UpdateUniformBuffer, CallCommands>;
-using CommandList = std::vector<Command>;
-
 struct Device {
     std::uint32_t flags = 0;
 };
@@ -104,6 +83,7 @@ struct MemoryPool {
     std::uint64_t storage = 0;  // its guest memory, and its GPU address
     std::uint64_t size = 0;
     std::uint32_t flags = 0;
+    std::shared_ptr<gpu::Pool> gpu{};
 };
 struct Buffer {
     std::uint64_t address = 0;  // its GPU address, and its storage's guest address
@@ -112,6 +92,7 @@ struct Buffer {
 struct Texture {
     TextureSettings settings;
     std::uint64_t address = 0;  // its storage's guest address
+    std::shared_ptr<gpu::Texture> gpu{};
 };
 struct Sampler {
     std::uint32_t min_filter = 0;
@@ -127,7 +108,7 @@ struct Window {
 };
 struct CommandBuffer {
     bool recording = false;
-    CommandList commands;                // being recorded
+    gpu::CommandList commands;           // being recorded
     std::vector<std::uint64_t> handles;  // the lists it ended, freed with it
     std::uint64_t command_memory = 0;    // what the game gave it, for its bookkeeping
     std::uint64_t control_memory = 0;
@@ -189,8 +170,17 @@ class State {
     Table<Window> windows;
     Table<CommandBuffer> command_buffers;
     Table<Sync> syncs;
-    std::map<std::uint64_t, CommandList> lists;  // NVNcommandHandle -> its commands
+    std::map<std::uint64_t, std::shared_ptr<const gpu::CommandList>> lists;  // NVNcommandHandle -> its commands
     std::uint64_t next_handle = 1;
+    std::map<std::uint64_t, std::shared_ptr<gpu::Pool>> pools_by_address;  // a pool's GPU address -> it
+
+    // The pool that holds `size` bytes at GPU address `address`, and their offset in it (Stop when
+    // none does; `function` for the report).
+    struct PoolOffset {
+        std::shared_ptr<gpu::Pool> pool;
+        std::uint64_t offset = 0;
+    };
+    PoolOffset PoolAt(std::uint64_t address, std::uint64_t size, std::string_view function);
 
    private:
     template <class T>

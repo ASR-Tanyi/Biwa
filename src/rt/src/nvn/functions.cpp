@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <iterator>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <utility>
@@ -39,6 +41,7 @@ constexpr std::uint32_t kTarget2D = 1;
 constexpr std::uint64_t kPoolAlignment = 0x1000;
 constexpr std::uint64_t kTextureAlignment = 0x200;
 constexpr int kTextureIdBits = 20;
+constexpr std::int32_t kColorTargets = 8;
 
 void Zero(Address object, std::size_t size) { std::memset(sem_host(object), 0, size); }
 
@@ -163,14 +166,29 @@ std::uint64_t MemoryPoolBuilderGetSize(Nvn& /*nvn*/, Address builder) { return L
 std::int32_t MemoryPoolInitialize(Nvn& nvn, Address pool, Address builder) {
     const Lock lock(StateOf(nvn).mutex);
     BuilderDevice(StateOf(nvn), builder, "nvnMemoryPoolInitialize");
-    const MemoryPool settings{.storage = Load<Address>(builder + 0x8),
-                              .size = Load<std::uint64_t>(builder + 0x10),
-                              .flags = Load<std::uint32_t>(builder + 0x18)};
+    MemoryPool settings{.storage = Load<Address>(builder + 0x8),
+                        .size = Load<std::uint64_t>(builder + 0x10),
+                        .flags = Load<std::uint32_t>(builder + 0x18)};
     if (settings.storage % kPoolAlignment != 0 || settings.size % kPoolAlignment != 0 || settings.size == 0) {
         Stop(std::format("nvnMemoryPoolInitialize: storage of {:#x} bytes at {:#x}, which is not whole 4 KiB pages",
                          settings.size, settings.storage));
     }
-    StateOf(nvn).Add(Kind::kMemoryPool, pool, settings);
+    // Its GPU address is its storage's guest address: no two pools may share memory.
+    auto& by_address = StateOf(nvn).pools_by_address;
+    const auto next = by_address.lower_bound(settings.storage);
+    if (next != by_address.end() && next->first < settings.storage + settings.size) {
+        Stop(std::format("nvnMemoryPoolInitialize: storage at {:#x} overlaps the memory pool at {:#x}",
+                         settings.storage, next->first));
+    }
+    if (next != by_address.begin() &&
+        std::prev(next)->first + std::prev(next)->second->storage().size() > settings.storage) {
+        Stop(std::format("nvnMemoryPoolInitialize: storage at {:#x} overlaps the memory pool at {:#x}",
+                         settings.storage, std::prev(next)->first));
+    }
+    settings.gpu =
+        std::make_shared<gpu::Pool>(std::span(static_cast<std::byte*>(sem_host(settings.storage)), settings.size));
+    by_address.emplace(settings.storage, settings.gpu);
+    StateOf(nvn).Add(Kind::kMemoryPool, pool, std::move(settings));
     return 1;
 }
 void MemoryPoolFinalize(Nvn& nvn, Address pool) {
@@ -311,7 +329,12 @@ std::int32_t TextureInitialize(Nvn& nvn, Address texture, Address builder) {
     const TextureSettings settings = LoadTexture(builder);
     const std::uint64_t size = TextureStorageSize(settings, "nvnTextureInitialize");
     const MemoryPool& pool = PoolRange(StateOf(nvn), settings.pool, settings.offset, size, "nvnTextureInitialize");
-    StateOf(nvn).Add(Kind::kTexture, texture, Texture{.settings = settings, .address = pool.storage + settings.offset});
+    StateOf(nvn).Add(
+        Kind::kTexture, texture,
+        Texture{.settings = settings,
+                .address = pool.storage + settings.offset,
+                .gpu = std::make_shared<gpu::Texture>(gpu::TextureDesc{
+                    .width = settings.width, .height = settings.height, .format = gpu::Format::kRgba8Unorm})});
     return 1;
 }
 void TextureFinalize(Nvn& nvn, Address texture) {
@@ -474,50 +497,84 @@ std::uint64_t CommandBufferEndRecording(Nvn& nvn, Address buffer) {
     }
     commands.recording = false;
     const std::uint64_t handle = state.next_handle++;
-    state.lists.emplace(handle, std::move(commands.commands));
+    state.lists.emplace(handle, std::make_shared<const gpu::CommandList>(std::move(commands.commands)));
     commands.commands = {};
     commands.handles.push_back(handle);
     return handle;
 }
 
-// Appends `command` to the list `buffer` records (Stop when it is not recording).
-void Record(Nvn& nvn, Address buffer, Command command, std::string_view function) {
-    const Lock lock(StateOf(nvn).mutex);
-    CommandBuffer& commands = StateOf(nvn).Get<CommandBuffer>(Kind::kCommandBuffer, buffer, function);
+// The list `buffer` records (Stop when it is not recording); under the state's lock.
+gpu::CommandList& Recording(State& state, Address buffer, std::string_view function) {
+    CommandBuffer& commands = state.Get<CommandBuffer>(Kind::kCommandBuffer, buffer, function);
     if (!commands.recording) {
         Stop(std::format("{}: the command buffer is not recording", function));
     }
-    commands.commands.push_back(std::move(command));
+    return commands.commands;
 }
 
-void CommandBufferSetRenderTargets(Nvn& nvn, Address buffer, std::int32_t count, Address colors,
-                                   Address /*color_views*/, Address depth, Address /*depth_view*/) {
-    SetRenderTargets targets{.depth = depth};
-    for (std::int32_t i = 0; i < count; ++i) {
-        targets.colors.push_back(Load<Address>(colors + (8 * static_cast<std::uint64_t>(i))));
+// Recording resolves what a call names to the objects it is (NVNtexture to its gpu::Texture, a GPU
+// address to its pool, a command handle to its list) and copies what the caller's memory holds, so
+// the list depends on neither once the call returns.
+
+void CommandBufferSetRenderTargets(Nvn& nvn, Address buffer, std::int32_t count, Address colors, Address color_views,
+                                   Address depth, Address depth_view) {
+    constexpr std::string_view kFunction = "nvnCommandBufferSetRenderTargets";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    gpu::CommandList& list = Recording(state, buffer, kFunction);
+    if (count < 0 || count > kColorTargets) {
+        Stop(std::format("{}: {} colour targets", kFunction, count));
     }
-    Record(nvn, buffer, std::move(targets), "nvnCommandBufferSetRenderTargets");
+    if (color_views != 0 || depth != 0 || depth_view != 0) {
+        Stop(std::format("{}: texture views and depth targets are not handled yet", kFunction));
+    }
+    gpu::SetRenderTargets targets;
+    for (std::int32_t i = 0; i < count; ++i) {
+        const auto texture = Load<Address>(colors + (8 * static_cast<std::uint64_t>(i)));
+        if (texture == 0) {
+            Stop(std::format("{}: colour target {} is none, which is not handled yet", kFunction, i));
+        }
+        targets.colors.push_back(state.Get<Texture>(Kind::kTexture, texture, kFunction).gpu);
+    }
+    list.commands.emplace_back(std::move(targets));
 }
 void CommandBufferClearColor(Nvn& nvn, Address buffer, std::int32_t index, Address color, std::int32_t mask) {
-    Record(nvn, buffer,
-           ClearColor{.index = static_cast<std::uint32_t>(index),
-                      .color = Load<std::array<float, 4>>(color),
-                      .mask = static_cast<std::uint32_t>(mask)},
-           "nvnCommandBufferClearColor");
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, "nvnCommandBufferClearColor")
+        .commands.emplace_back(gpu::ClearColor{.index = static_cast<std::uint32_t>(index),
+                                               .color = Load<std::array<float, 4>>(color),
+                                               .mask = static_cast<std::uint32_t>(mask)});
 }
 void CommandBufferUpdateUniformBuffer(Nvn& nvn, Address buffer, Address uniforms, std::uint64_t size,
                                       std::int64_t offset, std::uint64_t data_size, Address data) {
-    UpdateUniformBuffer update{.buffer = uniforms, .size = size, .offset = static_cast<std::uint64_t>(offset)};
+    constexpr std::string_view kFunction = "nvnCommandBufferUpdateUniformBuffer";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    gpu::CommandList& list = Recording(state, buffer, kFunction);
+    const auto start = static_cast<std::uint64_t>(offset);
+    if (offset < 0 || start > size || data_size > size - start) {
+        Stop(std::format("{}: {:#x} bytes at {:#x} of a uniform buffer of {:#x} bytes", kFunction, data_size, start,
+                         size));
+    }
+    State::PoolOffset target = state.PoolAt(uniforms + start, data_size, kFunction);
+    gpu::UpdateBuffer update{.pool = std::move(target.pool), .offset = target.offset};
     update.data.resize(data_size);
     std::memcpy(update.data.data(), sem_host(data), data_size);
-    Record(nvn, buffer, std::move(update), "nvnCommandBufferUpdateUniformBuffer");
+    list.commands.emplace_back(std::move(update));
 }
 void CommandBufferCallCommands(Nvn& nvn, Address buffer, std::int32_t count, Address handles) {
-    CallCommands call;
+    constexpr std::string_view kFunction = "nvnCommandBufferCallCommands";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    gpu::CommandList& list = Recording(state, buffer, kFunction);
     for (std::int32_t i = 0; i < count; ++i) {
-        call.handles.push_back(Load<std::uint64_t>(handles + (8 * static_cast<std::uint64_t>(i))));
+        const auto handle = Load<std::uint64_t>(handles + (8 * static_cast<std::uint64_t>(i)));
+        const auto found = state.lists.find(handle);
+        if (found == state.lists.end()) {
+            Stop(std::format("{}: {:#x} is not a recorded command list", kFunction, handle));
+        }
+        list.commands.emplace_back(gpu::Call{.list = found->second});
     }
-    Record(nvn, buffer, std::move(call), "nvnCommandBufferCallCommands");
 }
 
 // ---- State objects: plain data in the game's memory (layouts Biwa's, docs/notes/nvn-abi.md)

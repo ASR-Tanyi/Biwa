@@ -64,13 +64,20 @@ game's allocations as its traces show.
 - `NVNcommandHandle` names a recorded command list in the runtime; the game may submit it many
   times and from other command buffers (`nvnCommandBufferCallCommands`).
 
-## What recording copies
+## What recording copies and keeps
 
 Recorded commands copy the caller's memory at record time where NVN does, so the game may change
 or reuse that memory once the call returns: `nvnCommandBufferUpdateUniformBuffer`'s data,
 `nvnCommandBufferCallCommands`' and `nvnCommandBufferCopyCommands`' handle lists, clear colours,
 and the arrays of pointers calls take (render targets, viewports, scissors). Pool memory a
 command names (vertex, index and uniform buffers, copies) is read when the command runs.
+
+Recording also resolves what a call names, once: an `NVNtexture` to the runtime's texture, a GPU
+address to its pool and offset, a command handle to its list (`biwa/gpu/commands.h`). A list
+holds them by reference count, so a texture, pool or command buffer the game finalises after
+recording and before submitting lives on until the last list that names it is gone; nothing in
+a list points into the game's NVN objects. A name that resolves to nothing stops the call that
+gives it (`[nvn] <function>: ... which no memory pool holds`, `... is not a recorded command list`).
 
 ## Constant buffers (P6.2)
 
