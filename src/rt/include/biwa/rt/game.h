@@ -24,13 +24,14 @@ struct GameTables {
 };
 
 // Runs the game: `args` are the executable's arguments, `[--interp] <work>`. Reads the work
-// folder's npdm.json and modules, maps the modules (LoadModules), registers the function table
-// (with --interp only the takeovers: everything else runs on the interpreter), starts the main
-// thread at rtld's entry and runs it until the game ends its process. Returns the exit code: 0
-// when the game called svcExitProcess, or when the main thread called svcExitThread and every
-// other thread has ended; the low byte of w0 when the first module's entry returned (homebrew test
-// programs do); 2 when the game could not start and 3 when it stopped, after printing why to
-// `err`. Threads still running then end with the process (std::_Exit), as Horizon ends them.
+// folder's npdm.json and modules, maps the modules (LoadModules), installs NVN, registers the
+// function table (with --interp only the takeovers: everything else runs on the interpreter),
+// starts the main thread at rtld's entry and runs it until the game ends its process. Returns the
+// exit code: 0 when the game called svcExitProcess, or when the main thread called svcExitThread
+// and every other thread has ended; the low byte of w0 when the first module's entry returned
+// (homebrew test programs do); 2 when the game could not start and 3 when it stopped, after
+// printing why to `err`. Threads still running then end with the process (std::_Exit), as
+// Horizon ends them.
 int RunGame(const GameTables& tables, std::span<const std::string_view> args, std::ostream& err);
 
 }  // namespace biwa::rt

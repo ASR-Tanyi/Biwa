@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <exception>
 #include <span>
@@ -30,7 +31,12 @@ struct Code {
 // runs, or between runs. With no functions, everything runs on the interpreter.
 void SetCode(const Code& code);
 
-// The lifted function or takeover at `address`, or null.
+// Host functions guest code calls at guest addresses of the runtime's (NVN's functions): slot i at
+// `base` + 4 * i, null while it has none. Lookup looks there before the executable's table; a
+// slot's function, once set, does not change. `slots` must outlive the code; none: no host functions.
+void SetHostFunctions(std::uint64_t base, std::span<const std::atomic<BiwaLifted*>> slots);
+
+// The lifted function, takeover or host function at `address`, or null.
 BiwaLifted* Lookup(std::uint64_t address);
 
 // Runs guest code from c.pc until it returns to `ret`, the way a call from the host into the guest
@@ -49,6 +55,7 @@ struct GuestStop : std::exception {
         kBreak,           // svcBreak that is not only a notification: `detail` is the reason
         kIpc,             // an IPC request Biwa does not serve yet: `subject` says which
         kUnsupported,     // an SVC with arguments Biwa does not handle yet: `subject` says how
+        kNvn,             // an NVN call Biwa does not handle (yet): `subject` says which
         kExit,            // svcExitProcess: the game ended
         kExitThread,      // svcExitThread: the thread ended
     };
@@ -71,6 +78,8 @@ struct GuestStop : std::exception {
                 return "guest code made an IPC request Biwa does not serve";
             case Kind::kUnsupported:
                 return "guest code made an SVC Biwa does not handle that way yet";
+            case Kind::kNvn:
+                return "guest code called NVN in a way Biwa does not handle";
             case Kind::kExit:
                 return "the game ended its process";
             case Kind::kExitThread:
@@ -82,7 +91,7 @@ struct GuestStop : std::exception {
     Kind kind = Kind::kTrap;
     std::uint32_t detail = 0;
     std::uint64_t pc = 0;  // the instruction that stopped (for an SVC, the one after it)
-    std::string subject;   // what it is about, in words (kIpc, kUnsupported)
+    std::string subject;   // what it is about, in words (kIpc, kUnsupported, kNvn)
 };
 
 // What rt_svc does: the kernel's handler, once there is one. Without one, an SVC stops the code.

@@ -1,0 +1,712 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+// The NVN functions Biwa implements (docs/notes/nvn-abi.md): builders and state objects as plain
+// data in the game's memory, initialised objects in the runtime's tables, and command recording
+// with what it copies at record time. Each takes the Nvn and its C arguments (pointers as guest
+// addresses); the table at the end makes their adapters.
+
+#include "functions.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <format>
+#include <mutex>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include "adapter.h"
+#include "state.h"
+
+namespace biwa::rt::nvn {
+namespace {
+
+using Address = std::uint64_t;  // a guest address the game gave
+using Lock = std::scoped_lock<std::mutex>;
+
+// Builders' layouts (Biwa's, inside NVN's sizes): the device first, then their settings.
+constexpr Address kBuilderDevice = 0x0;
+constexpr std::size_t kBuilderSize = 0x40;
+constexpr std::size_t kSamplerBuilderSize = 0x60;
+constexpr Address kBuilderSettings = 0x8;
+
+// NVN values Biwa reads (pending confirmation, docs/notes/nvn-abi.md).
+constexpr std::uint32_t kFormatRgba8 = 37;
+constexpr std::uint32_t kTarget2D = 1;
+constexpr std::uint64_t kPoolAlignment = 0x1000;
+constexpr std::uint64_t kTextureAlignment = 0x200;
+constexpr int kTextureIdBits = 20;
+
+void Zero(Address object, std::size_t size) { std::memset(sem_host(object), 0, size); }
+
+State& StateOf(Nvn& nvn) { return nvn.state(); }
+
+// ---- Device
+
+void DeviceBuilderSetDefaults(Nvn& /*nvn*/, Address builder) { Zero(builder, kBuilderSize); }
+void DeviceBuilderSetFlags(Nvn& /*nvn*/, Address builder, std::int32_t flags) {
+    Store(builder + kBuilderSettings, flags);
+}
+std::int32_t DeviceBuilderGetFlags(Nvn& /*nvn*/, Address builder) {
+    return Load<std::int32_t>(builder + kBuilderSettings);
+}
+
+std::int32_t DeviceInitialize(Nvn& nvn, Address device, Address builder) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Add(Kind::kDevice, device, Device{.flags = Load<std::uint32_t>(builder + kBuilderSettings)});
+    return 1;
+}
+void DeviceFinalize(Nvn& nvn, Address device) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Remove(Kind::kDevice, device, "nvnDeviceFinalize");
+}
+
+Address DeviceGetProcAddress(Nvn& nvn, Address /*device*/, Address name) { return nvn.ProcAddress(LoadString(name)); }
+
+// NVNdeviceInfo, as far as Biwa answers it.
+constexpr std::array<std::pair<std::int32_t, std::int32_t>, 23> kDeviceInfo = {{
+    {0, 53},      // API_MAJOR_VERSION
+    {1, 311},     // API_MINOR_VERSION
+    {2, 14},      // UNIFORM_BUFFER_BINDINGS_PER_STAGE
+    {3, 65536},   // MAX_UNIFORM_BUFFER_SIZE
+    {4, 256},     // UNIFORM_BUFFER_ALIGNMENT
+    {5, 8},       // COLOR_BUFFER_BINDINGS
+    {6, 16},      // VERTEX_BUFFER_BINDINGS
+    {7, 4},       // TRANSFORM_FEEDBACK_BUFFER_BINDINGS
+    {8, 16},      // SHADER_STORAGE_BUFFER_BINDINGS_PER_STAGE
+    {9, 32},      // TEXTURE_BINDINGS_PER_STAGE
+    {10, 16},     // COUNTER_ALIGNMENT
+    {11, 4},      // TRANSFORM_FEEDBACK_BUFFER_ALIGNMENT
+    {12, 4},      // TRANSFORM_FEEDBACK_CONTROL_ALIGNMENT
+    {13, 4},      // INDIRECT_DRAW_ALIGNMENT
+    {14, 16},     // VERTEX_ATTRIBUTES
+    {15, 32},     // TEXTURE_DESCRIPTOR_SIZE
+    {16, 32},     // SAMPLER_DESCRIPTOR_SIZE
+    {17, 256},    // RESERVED_TEXTURE_DESCRIPTORS
+    {18, 256},    // RESERVED_SAMPLER_DESCRIPTORS
+    {19, 4},      // COMMAND_BUFFER_COMMAND_ALIGNMENT
+    {20, 8},      // COMMAND_BUFFER_CONTROL_ALIGNMENT
+    {21, 0x200},  // COMMAND_BUFFER_MIN_COMMAND_SIZE
+    {22, 0x100},  // COMMAND_BUFFER_MIN_CONTROL_SIZE
+}};
+
+void DeviceGetInteger(Nvn& nvn, Address device, std::int32_t info, Address value) {
+    {
+        const Lock lock(StateOf(nvn).mutex);
+        StateOf(nvn).Get<Device>(Kind::kDevice, device, "nvnDeviceGetInteger");
+    }
+    const auto found = std::ranges::find(kDeviceInfo, info, &std::pair<std::int32_t, std::int32_t>::first);
+    if (found == kDeviceInfo.end()) {
+        Stop(std::format("nvnDeviceGetInteger: device info {} is not known yet", info));
+    }
+    Store(value, found->second);
+}
+
+std::uint64_t DeviceGetTextureHandle(Nvn& /*nvn*/, Address /*device*/, std::int32_t texture, std::int32_t sampler) {
+    return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(sampler)) << kTextureIdBits) |
+           (static_cast<std::uint32_t>(texture) & ((1U << kTextureIdBits) - 1));
+}
+
+// ---- Builders with a device: queue, memory pool, buffer, texture, sampler, window
+
+void BuilderSetDevice(Nvn& /*nvn*/, Address builder, Address device) { Store(builder + kBuilderDevice, device); }
+template <std::size_t kSize>
+void BuilderSetDefaults(Nvn& /*nvn*/, Address builder) {  // keeps the device, as NVN does
+    std::memset(sem_host(builder + kBuilderSettings), 0, kSize - kBuilderSettings);
+}
+
+// The builder's device, which must be initialised.
+Address BuilderDevice(State& state, Address builder, std::string_view function) {
+    const auto device = Load<Address>(builder + kBuilderDevice);
+    state.Get<Device>(Kind::kDevice, device, function);
+    return device;
+}
+
+// ---- Queue and sync
+
+std::int32_t QueueInitialize(Nvn& nvn, Address queue, Address builder) {
+    const Lock lock(StateOf(nvn).mutex);
+    const Address device = BuilderDevice(StateOf(nvn), builder, "nvnQueueInitialize");
+    StateOf(nvn).Add(Kind::kQueue, queue, Queue{.device = device});
+    return 1;
+}
+void QueueFinalize(Nvn& nvn, Address queue) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Remove(Kind::kQueue, queue, "nvnQueueFinalize");
+}
+
+std::int32_t SyncInitialize(Nvn& nvn, Address sync, Address device) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Get<Device>(Kind::kDevice, device, "nvnSyncInitialize");
+    StateOf(nvn).Add(Kind::kSync, sync, Sync{});
+    return 1;
+}
+void SyncFinalize(Nvn& nvn, Address sync) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Remove(Kind::kSync, sync, "nvnSyncFinalize");
+}
+
+// ---- Memory pools: builder settings at 0x8 storage, 0x10 size, 0x18 flags
+
+void MemoryPoolBuilderSetStorage(Nvn& /*nvn*/, Address builder, Address memory, std::uint64_t size) {
+    Store(builder + 0x8, memory);
+    Store(builder + 0x10, size);
+}
+void MemoryPoolBuilderSetFlags(Nvn& /*nvn*/, Address builder, std::int32_t flags) { Store(builder + 0x18, flags); }
+std::int32_t MemoryPoolBuilderGetFlags(Nvn& /*nvn*/, Address builder) { return Load<std::int32_t>(builder + 0x18); }
+Address MemoryPoolBuilderGetMemory(Nvn& /*nvn*/, Address builder) { return Load<Address>(builder + 0x8); }
+std::uint64_t MemoryPoolBuilderGetSize(Nvn& /*nvn*/, Address builder) { return Load<std::uint64_t>(builder + 0x10); }
+
+std::int32_t MemoryPoolInitialize(Nvn& nvn, Address pool, Address builder) {
+    const Lock lock(StateOf(nvn).mutex);
+    BuilderDevice(StateOf(nvn), builder, "nvnMemoryPoolInitialize");
+    const MemoryPool settings{.storage = Load<Address>(builder + 0x8),
+                              .size = Load<std::uint64_t>(builder + 0x10),
+                              .flags = Load<std::uint32_t>(builder + 0x18)};
+    if (settings.storage % kPoolAlignment != 0 || settings.size % kPoolAlignment != 0 || settings.size == 0) {
+        Stop(std::format("nvnMemoryPoolInitialize: storage of {:#x} bytes at {:#x}, which is not whole 4 KiB pages",
+                         settings.size, settings.storage));
+    }
+    StateOf(nvn).Add(Kind::kMemoryPool, pool, settings);
+    return 1;
+}
+void MemoryPoolFinalize(Nvn& nvn, Address pool) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Remove(Kind::kMemoryPool, pool, "nvnMemoryPoolFinalize");
+}
+Address MemoryPoolMap(Nvn& nvn, Address pool) {
+    const Lock lock(StateOf(nvn).mutex);
+    return StateOf(nvn).Get<MemoryPool>(Kind::kMemoryPool, pool, "nvnMemoryPoolMap").storage;
+}
+Address MemoryPoolGetBufferAddress(Nvn& nvn, Address pool) {
+    const Lock lock(StateOf(nvn).mutex);
+    return StateOf(nvn).Get<MemoryPool>(Kind::kMemoryPool, pool, "nvnMemoryPoolGetBufferAddress").storage;
+}
+std::uint64_t MemoryPoolGetSize(Nvn& nvn, Address pool) {
+    const Lock lock(StateOf(nvn).mutex);
+    return StateOf(nvn).Get<MemoryPool>(Kind::kMemoryPool, pool, "nvnMemoryPoolGetSize").size;
+}
+std::int32_t MemoryPoolGetFlags(Nvn& nvn, Address pool) {
+    const Lock lock(StateOf(nvn).mutex);
+    return static_cast<std::int32_t>(
+        StateOf(nvn).Get<MemoryPool>(Kind::kMemoryPool, pool, "nvnMemoryPoolGetFlags").flags);
+}
+
+// The pool `pool` names, holding [offset, offset + size) (Stop otherwise).
+const MemoryPool& PoolRange(State& state, Address pool, std::uint64_t offset, std::uint64_t size,
+                            std::string_view function) {
+    const MemoryPool& found = state.Get<MemoryPool>(Kind::kMemoryPool, pool, function);
+    if (offset > found.size || size > found.size - offset) {
+        Stop(std::format("{}: {:#x} bytes at {:#x} of a memory pool of {:#x} bytes", function, size, offset,
+                         found.size));
+    }
+    return found;
+}
+
+// ---- Buffers: builder settings at 0x8 pool, 0x10 offset, 0x18 size
+
+void BufferBuilderSetStorage(Nvn& /*nvn*/, Address builder, Address pool, std::int64_t offset, std::uint64_t size) {
+    Store(builder + 0x8, pool);
+    Store(builder + 0x10, offset);
+    Store(builder + 0x18, size);
+}
+
+std::int32_t BufferInitialize(Nvn& nvn, Address buffer, Address builder) {
+    const Lock lock(StateOf(nvn).mutex);
+    BuilderDevice(StateOf(nvn), builder, "nvnBufferInitialize");
+    const auto offset = Load<std::uint64_t>(builder + 0x10);
+    const auto size = Load<std::uint64_t>(builder + 0x18);
+    const MemoryPool& pool = PoolRange(StateOf(nvn), Load<Address>(builder + 0x8), offset, size, "nvnBufferInitialize");
+    StateOf(nvn).Add(Kind::kBuffer, buffer, Buffer{.address = pool.storage + offset, .size = size});
+    return 1;
+}
+void BufferFinalize(Nvn& nvn, Address buffer) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Remove(Kind::kBuffer, buffer, "nvnBufferFinalize");
+}
+Address BufferMap(Nvn& nvn, Address buffer) {
+    const Lock lock(StateOf(nvn).mutex);
+    return StateOf(nvn).Get<Buffer>(Kind::kBuffer, buffer, "nvnBufferMap").address;
+}
+Address BufferGetAddress(Nvn& nvn, Address buffer) {
+    const Lock lock(StateOf(nvn).mutex);
+    return StateOf(nvn).Get<Buffer>(Kind::kBuffer, buffer, "nvnBufferGetAddress").address;
+}
+std::uint64_t BufferGetSize(Nvn& nvn, Address buffer) {
+    const Lock lock(StateOf(nvn).mutex);
+    return StateOf(nvn).Get<Buffer>(Kind::kBuffer, buffer, "nvnBufferGetSize").size;
+}
+
+// ---- Textures: builder settings are a TextureSettings at 0x8
+
+TextureSettings LoadTexture(Address builder) { return Load<TextureSettings>(builder + kBuilderSettings); }
+void StoreTexture(Address builder, const TextureSettings& settings) { Store(builder + kBuilderSettings, settings); }
+
+void TextureBuilderSetDefaults(Nvn& /*nvn*/, Address builder) {
+    StoreTexture(builder, {.target = kTarget2D, .width = 1, .height = 1, .depth = 1, .levels = 1});
+}
+void TextureBuilderSetTarget(Nvn& /*nvn*/, Address builder, std::int32_t target) {
+    TextureSettings settings = LoadTexture(builder);
+    settings.target = static_cast<std::uint32_t>(target);
+    StoreTexture(builder, settings);
+}
+void TextureBuilderSetFormat(Nvn& /*nvn*/, Address builder, std::int32_t format) {
+    TextureSettings settings = LoadTexture(builder);
+    settings.format = static_cast<std::uint32_t>(format);
+    StoreTexture(builder, settings);
+}
+void TextureBuilderSetSize2D(Nvn& /*nvn*/, Address builder, std::int32_t width, std::int32_t height) {
+    TextureSettings settings = LoadTexture(builder);
+    settings.width = static_cast<std::uint32_t>(width);
+    settings.height = static_cast<std::uint32_t>(height);
+    settings.depth = 1;
+    StoreTexture(builder, settings);
+}
+void TextureBuilderSetLevels(Nvn& /*nvn*/, Address builder, std::int32_t levels) {
+    TextureSettings settings = LoadTexture(builder);
+    settings.levels = static_cast<std::uint32_t>(levels);
+    StoreTexture(builder, settings);
+}
+void TextureBuilderSetFlags(Nvn& /*nvn*/, Address builder, std::int32_t flags) {
+    TextureSettings settings = LoadTexture(builder);
+    settings.flags = static_cast<std::uint32_t>(flags);
+    StoreTexture(builder, settings);
+}
+void TextureBuilderSetStorage(Nvn& /*nvn*/, Address builder, Address pool, std::int64_t offset) {
+    TextureSettings settings = LoadTexture(builder);
+    settings.pool = pool;
+    settings.offset = static_cast<std::uint64_t>(offset);
+    StoreTexture(builder, settings);
+}
+
+// A texture's bytes in its pool: each level's texels, the whole a multiple of the alignment. (NVN's
+// block-linear sizes differ; the storage holds the texture's bytes only when the game reads them.)
+std::uint64_t TextureStorageSize(const TextureSettings& settings, std::string_view function) {
+    if (settings.format != kFormatRgba8) {
+        Stop(std::format("{}: texture format {} is not known yet", function, settings.format));
+    }
+    constexpr std::uint64_t kBytesPerTexel = 4;
+    std::uint64_t size = 0;
+    std::uint64_t width = settings.width;
+    std::uint64_t height = settings.height;
+    for (std::uint32_t level = 0; level < std::max(settings.levels, 1U); ++level) {
+        size += width * height * std::max(settings.depth, 1U) * kBytesPerTexel;
+        width = std::max<std::uint64_t>(width / 2, 1);
+        height = std::max<std::uint64_t>(height / 2, 1);
+    }
+    return (size + kTextureAlignment - 1) / kTextureAlignment * kTextureAlignment;
+}
+
+std::uint64_t TextureBuilderGetStorageSize(Nvn& /*nvn*/, Address builder) {
+    return TextureStorageSize(LoadTexture(builder), "nvnTextureBuilderGetStorageSize");
+}
+std::uint64_t TextureBuilderGetStorageAlignment(Nvn& /*nvn*/, Address /*builder*/) { return kTextureAlignment; }
+
+std::int32_t TextureInitialize(Nvn& nvn, Address texture, Address builder) {
+    const Lock lock(StateOf(nvn).mutex);
+    BuilderDevice(StateOf(nvn), builder, "nvnTextureInitialize");
+    const TextureSettings settings = LoadTexture(builder);
+    const std::uint64_t size = TextureStorageSize(settings, "nvnTextureInitialize");
+    const MemoryPool& pool = PoolRange(StateOf(nvn), settings.pool, settings.offset, size, "nvnTextureInitialize");
+    StateOf(nvn).Add(Kind::kTexture, texture, Texture{.settings = settings, .address = pool.storage + settings.offset});
+    return 1;
+}
+void TextureFinalize(Nvn& nvn, Address texture) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Remove(Kind::kTexture, texture, "nvnTextureFinalize");
+}
+std::int32_t TextureGetWidth(Nvn& nvn, Address texture) {
+    const Lock lock(StateOf(nvn).mutex);
+    return static_cast<std::int32_t>(
+        StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnTextureGetWidth").settings.width);
+}
+std::int32_t TextureGetHeight(Nvn& nvn, Address texture) {
+    const Lock lock(StateOf(nvn).mutex);
+    return static_cast<std::int32_t>(
+        StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnTextureGetHeight").settings.height);
+}
+std::int32_t TextureGetFormat(Nvn& nvn, Address texture) {
+    const Lock lock(StateOf(nvn).mutex);
+    return static_cast<std::int32_t>(
+        StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnTextureGetFormat").settings.format);
+}
+
+// ---- Samplers: builder settings at 0x8 min filter, 0xC mag filter
+
+void SamplerBuilderSetMinMagFilter(Nvn& /*nvn*/, Address builder, std::int32_t min, std::int32_t mag) {
+    Store(builder + 0x8, min);
+    Store(builder + 0xC, mag);
+}
+std::int32_t SamplerInitialize(Nvn& nvn, Address sampler, Address builder) {
+    const Lock lock(StateOf(nvn).mutex);
+    BuilderDevice(StateOf(nvn), builder, "nvnSamplerInitialize");
+    StateOf(nvn).Add(
+        Kind::kSampler, sampler,
+        Sampler{.min_filter = Load<std::uint32_t>(builder + 0x8), .mag_filter = Load<std::uint32_t>(builder + 0xC)});
+    return 1;
+}
+void SamplerFinalize(Nvn& nvn, Address sampler) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Remove(Kind::kSampler, sampler, "nvnSamplerFinalize");
+}
+
+// ---- Texture and sampler pools: descriptors in a memory pool, registered by ID
+
+constexpr std::uint64_t kDescriptorSize = 32;
+
+std::int32_t DescriptorPoolInitialize(Nvn& nvn, Kind kind, Address pool, Address memory_pool, std::int64_t offset,
+                                      std::int32_t count, std::string_view function) {
+    const Lock lock(StateOf(nvn).mutex);
+    const MemoryPool& memory = PoolRange(StateOf(nvn), memory_pool, static_cast<std::uint64_t>(offset),
+                                         static_cast<std::uint64_t>(count) * kDescriptorSize, function);
+    StateOf(nvn).Add(kind, pool,
+                     DescriptorPool{.address = memory.storage + static_cast<std::uint64_t>(offset),
+                                    .count = static_cast<std::uint32_t>(count)});
+    return 1;
+}
+std::int32_t TexturePoolInitialize(Nvn& nvn, Address pool, Address memory_pool, std::int64_t offset,
+                                   std::int32_t count) {
+    return DescriptorPoolInitialize(nvn, Kind::kTexturePool, pool, memory_pool, offset, count,
+                                    "nvnTexturePoolInitialize");
+}
+std::int32_t SamplerPoolInitialize(Nvn& nvn, Address pool, Address memory_pool, std::int64_t offset,
+                                   std::int32_t count) {
+    return DescriptorPoolInitialize(nvn, Kind::kSamplerPool, pool, memory_pool, offset, count,
+                                    "nvnSamplerPoolInitialize");
+}
+void TexturePoolFinalize(Nvn& nvn, Address pool) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Remove(Kind::kTexturePool, pool, "nvnTexturePoolFinalize");
+}
+void SamplerPoolFinalize(Nvn& nvn, Address pool) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Remove(Kind::kSamplerPool, pool, "nvnSamplerPoolFinalize");
+}
+
+void Register(State& state, Kind kind, Address pool, std::int32_t id, Kind object_kind, Address object,
+              std::string_view function) {
+    DescriptorPool& descriptors = state.Get<DescriptorPool>(kind, pool, function);
+    if (id < 0 || static_cast<std::uint32_t>(id) >= descriptors.count) {
+        Stop(std::format("{}: ID {} of a pool of {} descriptors", function, id, descriptors.count));
+    }
+    if (object_kind == Kind::kTexture) {
+        state.Get<Texture>(object_kind, object, function);
+    } else {
+        state.Get<Sampler>(object_kind, object, function);
+    }
+    descriptors.registered[static_cast<std::uint32_t>(id)] = object;
+}
+void TexturePoolRegisterTexture(Nvn& nvn, Address pool, std::int32_t id, Address texture, Address /*view*/) {
+    const Lock lock(StateOf(nvn).mutex);
+    Register(StateOf(nvn), Kind::kTexturePool, pool, id, Kind::kTexture, texture, "nvnTexturePoolRegisterTexture");
+}
+void SamplerPoolRegisterSampler(Nvn& nvn, Address pool, std::int32_t id, Address sampler) {
+    const Lock lock(StateOf(nvn).mutex);
+    Register(StateOf(nvn), Kind::kSamplerPool, pool, id, Kind::kSampler, sampler, "nvnSamplerPoolRegisterSampler");
+}
+
+// ---- Windows: builder settings at 0x8 texture count, 0x10 the array of NVNtexture pointers
+
+void WindowBuilderSetTextures(Nvn& /*nvn*/, Address builder, std::int32_t count, Address textures) {
+    Store(builder + 0x8, count);
+    Store(builder + 0x10, textures);
+}
+std::int32_t WindowInitialize(Nvn& nvn, Address window, Address builder) {
+    const Lock lock(StateOf(nvn).mutex);
+    BuilderDevice(StateOf(nvn), builder, "nvnWindowInitialize");
+    Window settings;
+    const auto count = Load<std::int32_t>(builder + 0x8);
+    const auto array = Load<Address>(builder + 0x10);
+    for (std::int32_t i = 0; i < count; ++i) {
+        const auto texture = Load<Address>(array + (8 * static_cast<std::uint64_t>(i)));
+        StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnWindowInitialize");
+        settings.textures.push_back(texture);
+    }
+    StateOf(nvn).Add(Kind::kWindow, window, std::move(settings));
+    return 1;
+}
+void WindowFinalize(Nvn& nvn, Address window) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Remove(Kind::kWindow, window, "nvnWindowFinalize");
+}
+
+// ---- Command buffers
+
+std::int32_t CommandBufferInitialize(Nvn& nvn, Address buffer, Address device) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Get<Device>(Kind::kDevice, device, "nvnCommandBufferInitialize");
+    StateOf(nvn).Add(Kind::kCommandBuffer, buffer, CommandBuffer{});
+    return 1;
+}
+void CommandBufferFinalize(Nvn& nvn, Address buffer) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Remove(Kind::kCommandBuffer, buffer, "nvnCommandBufferFinalize");
+}
+void CommandBufferAddCommandMemory(Nvn& nvn, Address buffer, Address pool, std::int64_t offset, std::uint64_t size) {
+    const Lock lock(StateOf(nvn).mutex);
+    PoolRange(StateOf(nvn), pool, static_cast<std::uint64_t>(offset), size, "nvnCommandBufferAddCommandMemory");
+    StateOf(nvn).Get<CommandBuffer>(Kind::kCommandBuffer, buffer, "nvnCommandBufferAddCommandMemory").command_memory +=
+        size;
+}
+void CommandBufferAddControlMemory(Nvn& nvn, Address buffer, Address /*memory*/, std::uint64_t size) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Get<CommandBuffer>(Kind::kCommandBuffer, buffer, "nvnCommandBufferAddControlMemory").control_memory +=
+        size;
+}
+void CommandBufferBeginRecording(Nvn& nvn, Address buffer) {
+    const Lock lock(StateOf(nvn).mutex);
+    CommandBuffer& commands =
+        StateOf(nvn).Get<CommandBuffer>(Kind::kCommandBuffer, buffer, "nvnCommandBufferBeginRecording");
+    if (commands.recording) {
+        Stop("nvnCommandBufferBeginRecording: the command buffer is recording already");
+    }
+    commands.recording = true;  // with no commands: EndRecording took the last ones
+}
+std::uint64_t CommandBufferEndRecording(Nvn& nvn, Address buffer) {
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    CommandBuffer& commands = state.Get<CommandBuffer>(Kind::kCommandBuffer, buffer, "nvnCommandBufferEndRecording");
+    if (!commands.recording) {
+        Stop("nvnCommandBufferEndRecording: the command buffer is not recording");
+    }
+    commands.recording = false;
+    const std::uint64_t handle = state.next_handle++;
+    state.lists.emplace(handle, std::move(commands.commands));
+    commands.commands = {};
+    commands.handles.push_back(handle);
+    return handle;
+}
+
+// Appends `command` to the list `buffer` records (Stop when it is not recording).
+void Record(Nvn& nvn, Address buffer, Command command, std::string_view function) {
+    const Lock lock(StateOf(nvn).mutex);
+    CommandBuffer& commands = StateOf(nvn).Get<CommandBuffer>(Kind::kCommandBuffer, buffer, function);
+    if (!commands.recording) {
+        Stop(std::format("{}: the command buffer is not recording", function));
+    }
+    commands.commands.push_back(std::move(command));
+}
+
+void CommandBufferSetRenderTargets(Nvn& nvn, Address buffer, std::int32_t count, Address colors,
+                                   Address /*color_views*/, Address depth, Address /*depth_view*/) {
+    SetRenderTargets targets{.depth = depth};
+    for (std::int32_t i = 0; i < count; ++i) {
+        targets.colors.push_back(Load<Address>(colors + (8 * static_cast<std::uint64_t>(i))));
+    }
+    Record(nvn, buffer, std::move(targets), "nvnCommandBufferSetRenderTargets");
+}
+void CommandBufferClearColor(Nvn& nvn, Address buffer, std::int32_t index, Address color, std::int32_t mask) {
+    Record(nvn, buffer,
+           ClearColor{.index = static_cast<std::uint32_t>(index),
+                      .color = Load<std::array<float, 4>>(color),
+                      .mask = static_cast<std::uint32_t>(mask)},
+           "nvnCommandBufferClearColor");
+}
+void CommandBufferUpdateUniformBuffer(Nvn& nvn, Address buffer, Address uniforms, std::uint64_t size,
+                                      std::int64_t offset, std::uint64_t data_size, Address data) {
+    UpdateUniformBuffer update{.buffer = uniforms, .size = size, .offset = static_cast<std::uint64_t>(offset)};
+    update.data.resize(data_size);
+    std::memcpy(update.data.data(), sem_host(data), data_size);
+    Record(nvn, buffer, std::move(update), "nvnCommandBufferUpdateUniformBuffer");
+}
+void CommandBufferCallCommands(Nvn& nvn, Address buffer, std::int32_t count, Address handles) {
+    CallCommands call;
+    for (std::int32_t i = 0; i < count; ++i) {
+        call.handles.push_back(Load<std::uint64_t>(handles + (8 * static_cast<std::uint64_t>(i))));
+    }
+    Record(nvn, buffer, std::move(call), "nvnCommandBufferCallCommands");
+}
+
+// ---- State objects: plain data in the game's memory (layouts Biwa's, docs/notes/nvn-abi.md)
+
+// NVNcolorState (4 bytes): bit i, blending of colour target i.
+void ColorStateSetDefaults(Nvn& /*nvn*/, Address state) { Store(state, std::uint32_t{0}); }
+void ColorStateSetBlendEnable(Nvn& /*nvn*/, Address state, std::int32_t index, std::int32_t enable) {
+    const std::uint32_t bit = 1U << (static_cast<std::uint32_t>(index) & 7);
+    const auto bits = Load<std::uint32_t>(state);
+    Store(state, enable != 0 ? bits | bit : bits & ~bit);
+}
+std::int32_t ColorStateGetBlendEnable(Nvn& /*nvn*/, Address state, std::int32_t index) {
+    return static_cast<std::int32_t>((Load<std::uint32_t>(state) >> (static_cast<std::uint32_t>(index) & 7)) & 1);
+}
+
+// NVNchannelMaskState (4 bytes): 4 bits for each colour target, red in the lowest.
+void ChannelMaskStateSetDefaults(Nvn& /*nvn*/, Address state) { Store(state, ~std::uint32_t{0}); }
+void ChannelMaskStateSetChannelMask(Nvn& /*nvn*/, Address state, std::int32_t index, std::int32_t r, std::int32_t g,
+                                    std::int32_t b, std::int32_t a) {
+    const std::uint32_t shift = 4 * (static_cast<std::uint32_t>(index) & 7);
+    const std::uint32_t mask = (r != 0 ? 1U : 0U) | (g != 0 ? 2U : 0U) | (b != 0 ? 4U : 0U) | (a != 0 ? 8U : 0U);
+    Store(state, (Load<std::uint32_t>(state) & ~(0xFU << shift)) | (mask << shift));
+}
+void ChannelMaskStateGetChannelMask(Nvn& /*nvn*/, Address state, std::int32_t index, Address r, Address g, Address b,
+                                    Address a) {
+    const std::uint32_t mask = (Load<std::uint32_t>(state) >> (4 * (static_cast<std::uint32_t>(index) & 7))) & 0xF;
+    Store(r, static_cast<std::int32_t>(mask & 1));
+    Store(g, static_cast<std::int32_t>((mask >> 1) & 1));
+    Store(b, static_cast<std::int32_t>((mask >> 2) & 1));
+    Store(a, static_cast<std::int32_t>((mask >> 3) & 1));
+}
+
+// NVNdepthStencilState (8 bytes): 0x0 depth test, 0x1 depth write, 0x4 the depth function.
+constexpr std::int32_t kDepthFuncLess = 2;  // NVNdepthFunc (pending confirmation)
+void DepthStencilStateSetDefaults(Nvn& /*nvn*/, Address state) {
+    Store(state, std::uint64_t{0});
+    Store(state + 0x1, std::uint8_t{1});
+    Store(state + 0x4, kDepthFuncLess);
+}
+void DepthStencilStateSetDepthTestEnable(Nvn& /*nvn*/, Address state, std::int32_t enable) {
+    Store(state, static_cast<std::uint8_t>(enable != 0 ? 1 : 0));
+}
+std::int32_t DepthStencilStateGetDepthTestEnable(Nvn& /*nvn*/, Address state) { return Load<std::uint8_t>(state); }
+void DepthStencilStateSetDepthWriteEnable(Nvn& /*nvn*/, Address state, std::int32_t enable) {
+    Store(state + 0x1, static_cast<std::uint8_t>(enable != 0 ? 1 : 0));
+}
+std::int32_t DepthStencilStateGetDepthWriteEnable(Nvn& /*nvn*/, Address state) {
+    return Load<std::uint8_t>(state + 0x1);
+}
+void DepthStencilStateSetDepthFunc(Nvn& /*nvn*/, Address state, std::int32_t function) { Store(state + 0x4, function); }
+std::int32_t DepthStencilStateGetDepthFunc(Nvn& /*nvn*/, Address state) { return Load<std::int32_t>(state + 0x4); }
+
+// NVNvertexAttribState (4 bytes): format in bits 0-11, stream in 12-16, relative offset in 17-31.
+void VertexAttribStateSetDefaults(Nvn& /*nvn*/, Address state) { Store(state, std::uint32_t{0}); }
+void VertexAttribStateSetFormat(Nvn& /*nvn*/, Address state, std::int32_t format, std::int64_t offset) {
+    const auto bits = Load<std::uint32_t>(state);
+    Store(state, (bits & (0x1FU << 12)) | (static_cast<std::uint32_t>(format) & 0xFFF) |
+                     (static_cast<std::uint32_t>(offset) << 17));
+}
+void VertexAttribStateGetFormat(Nvn& /*nvn*/, Address state, Address format, Address offset) {
+    const auto bits = Load<std::uint32_t>(state);
+    Store(format, static_cast<std::int32_t>(bits & 0xFFF));
+    Store(offset, static_cast<std::int64_t>(bits >> 17));
+}
+void VertexAttribStateSetStreamIndex(Nvn& /*nvn*/, Address state, std::int32_t stream) {
+    Store(state, (Load<std::uint32_t>(state) & ~(0x1FU << 12)) | ((static_cast<std::uint32_t>(stream) & 0x1F) << 12));
+}
+std::int32_t VertexAttribStateGetStreamIndex(Nvn& /*nvn*/, Address state) {
+    return static_cast<std::int32_t>((Load<std::uint32_t>(state) >> 12) & 0x1F);
+}
+
+// NVNvertexStreamState (8 bytes): 0x0 stride, 0x4 divisor.
+void VertexStreamStateSetDefaults(Nvn& /*nvn*/, Address state) { Store(state, std::uint64_t{0}); }
+void VertexStreamStateSetStride(Nvn& /*nvn*/, Address state, std::int64_t stride) {
+    Store(state, static_cast<std::uint32_t>(stride));
+}
+std::int64_t VertexStreamStateGetStride(Nvn& /*nvn*/, Address state) { return Load<std::uint32_t>(state); }
+void VertexStreamStateSetDivisor(Nvn& /*nvn*/, Address state, std::int32_t divisor) { Store(state + 0x4, divisor); }
+std::int32_t VertexStreamStateGetDivisor(Nvn& /*nvn*/, Address state) { return Load<std::int32_t>(state + 0x4); }
+
+#define BIWA_NVN(name, function) \
+    Function { name, &Adapter<&(function)>::Call }
+
+constexpr auto kFunctions = std::to_array<Function>({
+    BIWA_NVN("nvnDeviceBuilderSetDefaults", DeviceBuilderSetDefaults),
+    BIWA_NVN("nvnDeviceBuilderSetFlags", DeviceBuilderSetFlags),
+    BIWA_NVN("nvnDeviceBuilderGetFlags", DeviceBuilderGetFlags),
+    BIWA_NVN("nvnDeviceInitialize", DeviceInitialize),
+    BIWA_NVN("nvnDeviceFinalize", DeviceFinalize),
+    BIWA_NVN("nvnDeviceGetProcAddress", DeviceGetProcAddress),
+    BIWA_NVN("nvnDeviceGetInteger", DeviceGetInteger),
+    BIWA_NVN("nvnDeviceGetTextureHandle", DeviceGetTextureHandle),
+    BIWA_NVN("nvnQueueBuilderSetDevice", BuilderSetDevice),
+    BIWA_NVN("nvnQueueBuilderSetDefaults", BuilderSetDefaults<kBuilderSize>),
+    BIWA_NVN("nvnQueueInitialize", QueueInitialize),
+    BIWA_NVN("nvnQueueFinalize", QueueFinalize),
+    BIWA_NVN("nvnSyncInitialize", SyncInitialize),
+    BIWA_NVN("nvnSyncFinalize", SyncFinalize),
+    BIWA_NVN("nvnMemoryPoolBuilderSetDevice", BuilderSetDevice),
+    BIWA_NVN("nvnMemoryPoolBuilderSetDefaults", BuilderSetDefaults<kBuilderSize>),
+    BIWA_NVN("nvnMemoryPoolBuilderSetStorage", MemoryPoolBuilderSetStorage),
+    BIWA_NVN("nvnMemoryPoolBuilderSetFlags", MemoryPoolBuilderSetFlags),
+    BIWA_NVN("nvnMemoryPoolBuilderGetFlags", MemoryPoolBuilderGetFlags),
+    BIWA_NVN("nvnMemoryPoolBuilderGetMemory", MemoryPoolBuilderGetMemory),
+    BIWA_NVN("nvnMemoryPoolBuilderGetSize", MemoryPoolBuilderGetSize),
+    BIWA_NVN("nvnMemoryPoolInitialize", MemoryPoolInitialize),
+    BIWA_NVN("nvnMemoryPoolFinalize", MemoryPoolFinalize),
+    BIWA_NVN("nvnMemoryPoolMap", MemoryPoolMap),
+    BIWA_NVN("nvnMemoryPoolGetBufferAddress", MemoryPoolGetBufferAddress),
+    BIWA_NVN("nvnMemoryPoolGetSize", MemoryPoolGetSize),
+    BIWA_NVN("nvnMemoryPoolGetFlags", MemoryPoolGetFlags),
+    BIWA_NVN("nvnBufferBuilderSetDevice", BuilderSetDevice),
+    BIWA_NVN("nvnBufferBuilderSetDefaults", BuilderSetDefaults<kBuilderSize>),
+    BIWA_NVN("nvnBufferBuilderSetStorage", BufferBuilderSetStorage),
+    BIWA_NVN("nvnBufferInitialize", BufferInitialize),
+    BIWA_NVN("nvnBufferFinalize", BufferFinalize),
+    BIWA_NVN("nvnBufferMap", BufferMap),
+    BIWA_NVN("nvnBufferGetAddress", BufferGetAddress),
+    BIWA_NVN("nvnBufferGetSize", BufferGetSize),
+    BIWA_NVN("nvnTextureBuilderSetDevice", BuilderSetDevice),
+    BIWA_NVN("nvnTextureBuilderSetDefaults", TextureBuilderSetDefaults),
+    BIWA_NVN("nvnTextureBuilderSetTarget", TextureBuilderSetTarget),
+    BIWA_NVN("nvnTextureBuilderSetFormat", TextureBuilderSetFormat),
+    BIWA_NVN("nvnTextureBuilderSetSize2D", TextureBuilderSetSize2D),
+    BIWA_NVN("nvnTextureBuilderSetLevels", TextureBuilderSetLevels),
+    BIWA_NVN("nvnTextureBuilderSetFlags", TextureBuilderSetFlags),
+    BIWA_NVN("nvnTextureBuilderSetStorage", TextureBuilderSetStorage),
+    BIWA_NVN("nvnTextureBuilderGetStorageSize", TextureBuilderGetStorageSize),
+    BIWA_NVN("nvnTextureBuilderGetStorageAlignment", TextureBuilderGetStorageAlignment),
+    BIWA_NVN("nvnTextureInitialize", TextureInitialize),
+    BIWA_NVN("nvnTextureFinalize", TextureFinalize),
+    BIWA_NVN("nvnTextureGetWidth", TextureGetWidth),
+    BIWA_NVN("nvnTextureGetHeight", TextureGetHeight),
+    BIWA_NVN("nvnTextureGetFormat", TextureGetFormat),
+    BIWA_NVN("nvnSamplerBuilderSetDevice", BuilderSetDevice),
+    BIWA_NVN("nvnSamplerBuilderSetDefaults", BuilderSetDefaults<kSamplerBuilderSize>),
+    BIWA_NVN("nvnSamplerBuilderSetMinMagFilter", SamplerBuilderSetMinMagFilter),
+    BIWA_NVN("nvnSamplerInitialize", SamplerInitialize),
+    BIWA_NVN("nvnSamplerFinalize", SamplerFinalize),
+    BIWA_NVN("nvnTexturePoolInitialize", TexturePoolInitialize),
+    BIWA_NVN("nvnTexturePoolFinalize", TexturePoolFinalize),
+    BIWA_NVN("nvnTexturePoolRegisterTexture", TexturePoolRegisterTexture),
+    BIWA_NVN("nvnSamplerPoolInitialize", SamplerPoolInitialize),
+    BIWA_NVN("nvnSamplerPoolFinalize", SamplerPoolFinalize),
+    BIWA_NVN("nvnSamplerPoolRegisterSampler", SamplerPoolRegisterSampler),
+    BIWA_NVN("nvnWindowBuilderSetDevice", BuilderSetDevice),
+    BIWA_NVN("nvnWindowBuilderSetDefaults", BuilderSetDefaults<kBuilderSize>),
+    BIWA_NVN("nvnWindowBuilderSetTextures", WindowBuilderSetTextures),
+    BIWA_NVN("nvnWindowInitialize", WindowInitialize),
+    BIWA_NVN("nvnWindowFinalize", WindowFinalize),
+    BIWA_NVN("nvnCommandBufferInitialize", CommandBufferInitialize),
+    BIWA_NVN("nvnCommandBufferFinalize", CommandBufferFinalize),
+    BIWA_NVN("nvnCommandBufferAddCommandMemory", CommandBufferAddCommandMemory),
+    BIWA_NVN("nvnCommandBufferAddControlMemory", CommandBufferAddControlMemory),
+    BIWA_NVN("nvnCommandBufferBeginRecording", CommandBufferBeginRecording),
+    BIWA_NVN("nvnCommandBufferEndRecording", CommandBufferEndRecording),
+    BIWA_NVN("nvnCommandBufferSetRenderTargets", CommandBufferSetRenderTargets),
+    BIWA_NVN("nvnCommandBufferClearColor", CommandBufferClearColor),
+    BIWA_NVN("nvnCommandBufferUpdateUniformBuffer", CommandBufferUpdateUniformBuffer),
+    BIWA_NVN("nvnCommandBufferCallCommands", CommandBufferCallCommands),
+    BIWA_NVN("nvnColorStateSetDefaults", ColorStateSetDefaults),
+    BIWA_NVN("nvnColorStateSetBlendEnable", ColorStateSetBlendEnable),
+    BIWA_NVN("nvnColorStateGetBlendEnable", ColorStateGetBlendEnable),
+    BIWA_NVN("nvnChannelMaskStateSetDefaults", ChannelMaskStateSetDefaults),
+    BIWA_NVN("nvnChannelMaskStateSetChannelMask", ChannelMaskStateSetChannelMask),
+    BIWA_NVN("nvnChannelMaskStateGetChannelMask", ChannelMaskStateGetChannelMask),
+    BIWA_NVN("nvnDepthStencilStateSetDefaults", DepthStencilStateSetDefaults),
+    BIWA_NVN("nvnDepthStencilStateSetDepthTestEnable", DepthStencilStateSetDepthTestEnable),
+    BIWA_NVN("nvnDepthStencilStateGetDepthTestEnable", DepthStencilStateGetDepthTestEnable),
+    BIWA_NVN("nvnDepthStencilStateSetDepthWriteEnable", DepthStencilStateSetDepthWriteEnable),
+    BIWA_NVN("nvnDepthStencilStateGetDepthWriteEnable", DepthStencilStateGetDepthWriteEnable),
+    BIWA_NVN("nvnDepthStencilStateSetDepthFunc", DepthStencilStateSetDepthFunc),
+    BIWA_NVN("nvnDepthStencilStateGetDepthFunc", DepthStencilStateGetDepthFunc),
+    BIWA_NVN("nvnVertexAttribStateSetDefaults", VertexAttribStateSetDefaults),
+    BIWA_NVN("nvnVertexAttribStateSetFormat", VertexAttribStateSetFormat),
+    BIWA_NVN("nvnVertexAttribStateGetFormat", VertexAttribStateGetFormat),
+    BIWA_NVN("nvnVertexAttribStateSetStreamIndex", VertexAttribStateSetStreamIndex),
+    BIWA_NVN("nvnVertexAttribStateGetStreamIndex", VertexAttribStateGetStreamIndex),
+    BIWA_NVN("nvnVertexStreamStateSetDefaults", VertexStreamStateSetDefaults),
+    BIWA_NVN("nvnVertexStreamStateSetStride", VertexStreamStateSetStride),
+    BIWA_NVN("nvnVertexStreamStateGetStride", VertexStreamStateGetStride),
+    BIWA_NVN("nvnVertexStreamStateSetDivisor", VertexStreamStateSetDivisor),
+    BIWA_NVN("nvnVertexStreamStateGetDivisor", VertexStreamStateGetDivisor),
+});
+
+#undef BIWA_NVN
+
+}  // namespace
+
+std::span<const Function> Functions() { return kFunctions; }
+
+}  // namespace biwa::rt::nvn

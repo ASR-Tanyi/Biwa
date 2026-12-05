@@ -60,3 +60,7 @@ set(stop_in_object
 set(stop_shared_write
     "biwa: thread 1: guest data abort: write to 0x1100009a00 \\(Shared r--, block 0x1100000000-0x1100040000\\)"
     "SVC 0x21 SendSyncRequest\\(0x[0-9a-f]+, [^)]*\\) -> 0x0 at main\\+0x")
+set(stop_nvn_unimplemented
+    "biwa: thread 1: \\[nvn\\] nvnNoSuchFunction is not implemented at main\\+0x")
+set(stop_nvn_uninitialized
+    "biwa: thread 1: \\[nvn\\] nvnQueueInitialize: 0x[0-9a-f]+ is not an initialized NVNdevice at main\\+0x")

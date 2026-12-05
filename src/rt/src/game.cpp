@@ -8,12 +8,14 @@
 #include <filesystem>
 #include <format>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "biwa/rt/address_space.h"
 #include "biwa/rt/kernel.h"
 #include "biwa/rt/loader.h"
+#include "biwa/rt/nvn.h"
 #include "biwa/rt/report.h"
 
 namespace biwa::rt {
@@ -73,6 +75,11 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
     if (Status loaded = LoadModules(kernel, tables.modules, files, tables.patches); !loaded) {
         return fail(loaded.error());
     }
+    Result<std::unique_ptr<nvn::Nvn>> graphics = nvn::Nvn::Create(kernel);
+    if (!graphics) {
+        return fail(graphics.error());
+    }
+    nvn::InstallNvn(graphics->get());
     Code code = tables.code;
     if (interpret) {
         code.functions = tables.takeovers;
@@ -107,6 +114,7 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
         std::_Exit(code_out);
     }
     InstallKernel(nullptr);
+    nvn::InstallNvn(nullptr);
     return code_out;
 }
 

@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+// The NVN the guest test programs call, declared from docs/notes/nvn-abi.md: objects of NVN's sizes,
+// which the program allocates, and the functions it gets from nvnBootstrapLoader and
+// nvnDeviceGetProcAddress, as a game gets them.
+
+#ifndef BIWA_TESTS_GUEST_NVN_H
+#define BIWA_TESTS_GUEST_NVN_H
+
+#include <stdint.h>
+
+#define NVN_OBJECT(name, size)      \
+    typedef struct name {           \
+        uint64_t bytes[(size) / 8]; \
+    } name
+NVN_OBJECT(NVNdeviceBuilder, 0x40);
+NVN_OBJECT(NVNqueueBuilder, 0x40);
+NVN_OBJECT(NVNmemoryPoolBuilder, 0x40);
+NVN_OBJECT(NVNbufferBuilder, 0x40);
+NVN_OBJECT(NVNwindowBuilder, 0x40);
+NVN_OBJECT(NVNtextureBuilder, 0x80);
+NVN_OBJECT(NVNsamplerBuilder, 0x60);
+NVN_OBJECT(NVNdevice, 0x3000);
+NVN_OBJECT(NVNqueue, 0x2000);
+NVN_OBJECT(NVNmemoryPool, 0x100);
+NVN_OBJECT(NVNbuffer, 0x30);
+NVN_OBJECT(NVNtexture, 0xC0);
+NVN_OBJECT(NVNsampler, 0x60);
+NVN_OBJECT(NVNtexturePool, 0x20);
+NVN_OBJECT(NVNsamplerPool, 0x20);
+NVN_OBJECT(NVNwindow, 0x180);
+NVN_OBJECT(NVNcommandBuffer, 0xA0);
+NVN_OBJECT(NVNsync, 0x40);
+NVN_OBJECT(NVNdepthStencilState, 0x8);
+NVN_OBJECT(NVNvertexStreamState, 0x8);
+typedef struct NVNcolorState {
+    uint32_t bits;
+} NVNcolorState;
+typedef struct NVNchannelMaskState {
+    uint32_t bits;
+} NVNchannelMaskState;
+typedef struct NVNvertexAttribState {
+    uint32_t bits;
+} NVNvertexAttribState;
+#undef NVN_OBJECT
+
+enum { NVN_FORMAT_RGBA8 = 37, NVN_TEXTURE_TARGET_2D = 1 };
+enum {
+    NVN_DEVICE_INFO_API_MAJOR_VERSION = 0,
+    NVN_DEVICE_INFO_API_MINOR_VERSION = 1,
+    NVN_DEVICE_INFO_TEXTURE_DESCRIPTOR_SIZE = 15,
+    NVN_DEVICE_INFO_RESERVED_TEXTURE_DESCRIPTORS = 17,
+};
+
+typedef void (*NVNgenericFuncPtr)(void);
+typedef NVNgenericFuncPtr (*PFNNVNDEVICEGETPROCADDRESSPROC)(const NVNdevice* device, const char* name);
+
+// Every function the tests call: its name, result and parameters.
+#define NVN_FUNCTIONS(X)                                                                                  \
+    X(nvnDeviceBuilderSetDefaults, void, (NVNdeviceBuilder*))                                             \
+    X(nvnDeviceBuilderSetFlags, void, (NVNdeviceBuilder*, int))                                           \
+    X(nvnDeviceBuilderGetFlags, int, (const NVNdeviceBuilder*))                                           \
+    X(nvnDeviceInitialize, int, (NVNdevice*, const NVNdeviceBuilder*))                                    \
+    X(nvnDeviceFinalize, void, (NVNdevice*))                                                              \
+    X(nvnDeviceGetInteger, void, (const NVNdevice*, int, int*))                                           \
+    X(nvnDeviceGetTextureHandle, uint64_t, (const NVNdevice*, int, int))                                  \
+    X(nvnQueueBuilderSetDevice, void, (NVNqueueBuilder*, NVNdevice*))                                     \
+    X(nvnQueueBuilderSetDefaults, void, (NVNqueueBuilder*))                                               \
+    X(nvnQueueInitialize, int, (NVNqueue*, const NVNqueueBuilder*))                                       \
+    X(nvnQueueFinalize, void, (NVNqueue*))                                                                \
+    X(nvnSyncInitialize, int, (NVNsync*, NVNdevice*))                                                     \
+    X(nvnSyncFinalize, void, (NVNsync*))                                                                  \
+    X(nvnMemoryPoolBuilderSetDevice, void, (NVNmemoryPoolBuilder*, NVNdevice*))                           \
+    X(nvnMemoryPoolBuilderSetDefaults, void, (NVNmemoryPoolBuilder*))                                     \
+    X(nvnMemoryPoolBuilderSetStorage, void, (NVNmemoryPoolBuilder*, void*, uint64_t))                     \
+    X(nvnMemoryPoolBuilderSetFlags, void, (NVNmemoryPoolBuilder*, int))                                   \
+    X(nvnMemoryPoolBuilderGetFlags, int, (const NVNmemoryPoolBuilder*))                                   \
+    X(nvnMemoryPoolBuilderGetMemory, void*, (const NVNmemoryPoolBuilder*))                                \
+    X(nvnMemoryPoolBuilderGetSize, uint64_t, (const NVNmemoryPoolBuilder*))                               \
+    X(nvnMemoryPoolInitialize, int, (NVNmemoryPool*, const NVNmemoryPoolBuilder*))                        \
+    X(nvnMemoryPoolFinalize, void, (NVNmemoryPool*))                                                      \
+    X(nvnMemoryPoolMap, void*, (const NVNmemoryPool*))                                                    \
+    X(nvnMemoryPoolGetBufferAddress, uint64_t, (const NVNmemoryPool*))                                    \
+    X(nvnMemoryPoolGetSize, uint64_t, (const NVNmemoryPool*))                                             \
+    X(nvnMemoryPoolGetFlags, int, (const NVNmemoryPool*))                                                 \
+    X(nvnBufferBuilderSetDevice, void, (NVNbufferBuilder*, NVNdevice*))                                   \
+    X(nvnBufferBuilderSetDefaults, void, (NVNbufferBuilder*))                                             \
+    X(nvnBufferBuilderSetStorage, void, (NVNbufferBuilder*, NVNmemoryPool*, int64_t, uint64_t))           \
+    X(nvnBufferInitialize, int, (NVNbuffer*, const NVNbufferBuilder*))                                    \
+    X(nvnBufferFinalize, void, (NVNbuffer*))                                                              \
+    X(nvnBufferMap, void*, (const NVNbuffer*))                                                            \
+    X(nvnBufferGetAddress, uint64_t, (const NVNbuffer*))                                                  \
+    X(nvnBufferGetSize, uint64_t, (const NVNbuffer*))                                                     \
+    X(nvnTextureBuilderSetDevice, void, (NVNtextureBuilder*, NVNdevice*))                                 \
+    X(nvnTextureBuilderSetDefaults, void, (NVNtextureBuilder*))                                           \
+    X(nvnTextureBuilderSetTarget, void, (NVNtextureBuilder*, int))                                        \
+    X(nvnTextureBuilderSetFormat, void, (NVNtextureBuilder*, int))                                        \
+    X(nvnTextureBuilderSetSize2D, void, (NVNtextureBuilder*, int, int))                                   \
+    X(nvnTextureBuilderSetLevels, void, (NVNtextureBuilder*, int))                                        \
+    X(nvnTextureBuilderSetStorage, void, (NVNtextureBuilder*, NVNmemoryPool*, int64_t))                   \
+    X(nvnTextureBuilderGetStorageSize, uint64_t, (const NVNtextureBuilder*))                              \
+    X(nvnTextureBuilderGetStorageAlignment, uint64_t, (const NVNtextureBuilder*))                         \
+    X(nvnTextureInitialize, int, (NVNtexture*, const NVNtextureBuilder*))                                 \
+    X(nvnTextureFinalize, void, (NVNtexture*))                                                            \
+    X(nvnTextureGetWidth, int, (const NVNtexture*))                                                       \
+    X(nvnTextureGetHeight, int, (const NVNtexture*))                                                      \
+    X(nvnTextureGetFormat, int, (const NVNtexture*))                                                      \
+    X(nvnSamplerBuilderSetDevice, void, (NVNsamplerBuilder*, NVNdevice*))                                 \
+    X(nvnSamplerBuilderSetDefaults, void, (NVNsamplerBuilder*))                                           \
+    X(nvnSamplerInitialize, int, (NVNsampler*, const NVNsamplerBuilder*))                                 \
+    X(nvnSamplerFinalize, void, (NVNsampler*))                                                            \
+    X(nvnTexturePoolInitialize, int, (NVNtexturePool*, NVNmemoryPool*, int64_t, int))                     \
+    X(nvnTexturePoolFinalize, void, (NVNtexturePool*))                                                    \
+    X(nvnTexturePoolRegisterTexture, void, (NVNtexturePool*, int, const NVNtexture*, const void*))        \
+    X(nvnSamplerPoolInitialize, int, (NVNsamplerPool*, NVNmemoryPool*, int64_t, int))                     \
+    X(nvnSamplerPoolFinalize, void, (NVNsamplerPool*))                                                    \
+    X(nvnSamplerPoolRegisterSampler, void, (NVNsamplerPool*, int, const NVNsampler*))                     \
+    X(nvnWindowBuilderSetDevice, void, (NVNwindowBuilder*, NVNdevice*))                                   \
+    X(nvnWindowBuilderSetDefaults, void, (NVNwindowBuilder*))                                             \
+    X(nvnWindowBuilderSetTextures, void, (NVNwindowBuilder*, int, NVNtexture* const*))                    \
+    X(nvnWindowInitialize, int, (NVNwindow*, const NVNwindowBuilder*))                                    \
+    X(nvnWindowFinalize, void, (NVNwindow*))                                                              \
+    X(nvnCommandBufferInitialize, int, (NVNcommandBuffer*, NVNdevice*))                                   \
+    X(nvnCommandBufferFinalize, void, (NVNcommandBuffer*))                                                \
+    X(nvnCommandBufferAddCommandMemory, void, (NVNcommandBuffer*, NVNmemoryPool*, int64_t, uint64_t))     \
+    X(nvnCommandBufferAddControlMemory, void, (NVNcommandBuffer*, void*, uint64_t))                       \
+    X(nvnCommandBufferBeginRecording, void, (NVNcommandBuffer*))                                          \
+    X(nvnCommandBufferEndRecording, uint64_t, (NVNcommandBuffer*))                                        \
+    X(nvnCommandBufferSetRenderTargets, void,                                                             \
+      (NVNcommandBuffer*, int, NVNtexture* const*, const void* const*, NVNtexture*, const void*))         \
+    X(nvnCommandBufferClearColor, void, (NVNcommandBuffer*, int, const float*, int))                      \
+    X(nvnCommandBufferUpdateUniformBuffer, void,                                                          \
+      (NVNcommandBuffer*, uint64_t, uint64_t, int64_t, uint64_t, const void*))                            \
+    X(nvnCommandBufferCallCommands, void, (NVNcommandBuffer*, int, const uint64_t*))                      \
+    X(nvnColorStateSetDefaults, void, (NVNcolorState*))                                                   \
+    X(nvnColorStateSetBlendEnable, void, (NVNcolorState*, int, int))                                      \
+    X(nvnColorStateGetBlendEnable, int, (const NVNcolorState*, int))                                      \
+    X(nvnChannelMaskStateSetDefaults, void, (NVNchannelMaskState*))                                       \
+    X(nvnChannelMaskStateSetChannelMask, void, (NVNchannelMaskState*, int, int, int, int, int))           \
+    X(nvnChannelMaskStateGetChannelMask, void, (const NVNchannelMaskState*, int, int*, int*, int*, int*)) \
+    X(nvnDepthStencilStateSetDefaults, void, (NVNdepthStencilState*))                                     \
+    X(nvnDepthStencilStateSetDepthTestEnable, void, (NVNdepthStencilState*, int))                         \
+    X(nvnDepthStencilStateGetDepthTestEnable, int, (const NVNdepthStencilState*))                         \
+    X(nvnDepthStencilStateSetDepthWriteEnable, void, (NVNdepthStencilState*, int))                        \
+    X(nvnDepthStencilStateGetDepthWriteEnable, int, (const NVNdepthStencilState*))                        \
+    X(nvnDepthStencilStateSetDepthFunc, void, (NVNdepthStencilState*, int))                               \
+    X(nvnDepthStencilStateGetDepthFunc, int, (const NVNdepthStencilState*))                               \
+    X(nvnVertexAttribStateSetDefaults, void, (NVNvertexAttribState*))                                     \
+    X(nvnVertexAttribStateSetFormat, void, (NVNvertexAttribState*, int, int64_t))                         \
+    X(nvnVertexAttribStateGetFormat, void, (const NVNvertexAttribState*, int*, int64_t*))                 \
+    X(nvnVertexAttribStateSetStreamIndex, void, (NVNvertexAttribState*, int))                             \
+    X(nvnVertexAttribStateGetStreamIndex, int, (const NVNvertexAttribState*))                             \
+    X(nvnVertexStreamStateSetDefaults, void, (NVNvertexStreamState*))                                     \
+    X(nvnVertexStreamStateSetStride, void, (NVNvertexStreamState*, int64_t))                              \
+    X(nvnVertexStreamStateGetStride, int64_t, (const NVNvertexStreamState*))                              \
+    X(nvnVertexStreamStateSetDivisor, void, (NVNvertexStreamState*, int))                                 \
+    X(nvnVertexStreamStateGetDivisor, int, (const NVNvertexStreamState*))
+
+// The SDK's bootstrap loader, exported by the program as a game's SDK module exports it. Biwa takes
+// it over (the runtime's takeover of nvnBootstrapLoader), lifted and on the interpreter, so this
+// body never runs; were it to, it would give no functions.
+NVNgenericFuncPtr nvnBootstrapLoader(const char* name);
+__attribute__((noinline)) NVNgenericFuncPtr nvnBootstrapLoader(const char* name) {
+    NVNgenericFuncPtr none = 0;
+    __asm__ volatile("" : "+r"(none) : "r"(name) : "memory");  // nothing the compiler may assume of it
+    return none;
+}
+
+#define NVN_POINTER(name, result, parameters) static result(*name) parameters;
+NVN_FUNCTIONS(NVN_POINTER)
+#undef NVN_POINTER
+
+// Gets every function above through `get`; 0 when one is missing.
+static inline int NvnLoad(PFNNVNDEVICEGETPROCADDRESSPROC get, const NVNdevice* device) {
+    int all = 1;
+#define NVN_LOAD(name, result, parameters)                  \
+    name = (result(*) parameters)(void*)get(device, #name); \
+    all &= name != 0;
+    NVN_FUNCTIONS(NVN_LOAD)
+#undef NVN_LOAD
+    return all;
+}
+
+#endif  // BIWA_TESTS_GUEST_NVN_H

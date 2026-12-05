@@ -9,25 +9,28 @@
 #include <stdint.h>
 
 #include "ipc.h"
+#include "nvn.h"
 
 enum { kPage = 0x1000, kMiB = 0x100000, kStack = 0x10000, kGuard = 0x4000 };
 enum { kStateFree = 0 };
 enum {
-    kLent = 1,          // a read of heap pages lent to the stack region with svcMapMemory
-    kNoAccess = 2,      // a read of heap pages made inaccessible with svcSetMemoryPermission
-    kReadOnly = 3,      // a write to heap pages made read-only
-    kBreak = 4,         // BRK #0x1234
-    kSvc = 5,           // an SVC the runtime does not implement (CallSecureMonitor)
-    kInfo = 6,          // svcGetInfo for something it does not report (ResourceLimit)
-    kThread = 7,        // a read of free memory on a second thread
-    kPanic = 8,         // svcOutputDebugString, a notification svcBreak (which returns), then a panic
-    kPort = 9,          // svcConnectToNamedPort to a port the runtime does not have
-    kService = 10,      // sm: GetServiceHandle of a service the NPDM allows that the runtime does not have
-    kCommand = 11,      // a CMIF command the test service does not know
-    kSharedTwice = 12,  // time:u's shared memory mapped at a second address while mapped at a first
-    kTransferred = 13,  // a read of heap pages lent as transfer memory the process keeps no access to
-    kInObject = 14,     // a domain request with an in-object the domain does not have
-    kSharedWrite = 15,  // a write to hid's shared memory, read-only for the process, after hid wrote it
+    kLent = 1,               // a read of heap pages lent to the stack region with svcMapMemory
+    kNoAccess = 2,           // a read of heap pages made inaccessible with svcSetMemoryPermission
+    kReadOnly = 3,           // a write to heap pages made read-only
+    kBreak = 4,              // BRK #0x1234
+    kSvc = 5,                // an SVC the runtime does not implement (CallSecureMonitor)
+    kInfo = 6,               // svcGetInfo for something it does not report (ResourceLimit)
+    kThread = 7,             // a read of free memory on a second thread
+    kPanic = 8,              // svcOutputDebugString, a notification svcBreak (which returns), then a panic
+    kPort = 9,               // svcConnectToNamedPort to a port the runtime does not have
+    kService = 10,           // sm: GetServiceHandle of a service the NPDM allows that the runtime does not have
+    kCommand = 11,           // a CMIF command the test service does not know
+    kSharedTwice = 12,       // time:u's shared memory mapped at a second address while mapped at a first
+    kTransferred = 13,       // a read of heap pages lent as transfer memory the process keeps no access to
+    kInObject = 14,          // a domain request with an in-object the domain does not have
+    kSharedWrite = 15,       // a write to hid's shared memory, read-only for the process, after hid wrote it
+    kNvnUnimplemented = 16,  // a call of an NVN function Biwa does not implement
+    kNvnUninitialized = 17,  // nvnQueueInitialize with a builder whose device is not initialised
 };
 enum { kHeapRegion = 4, kStackRegion = 14, kStackRegionSize = 15, kProgramId = 18, kResourceLimit = 9 };
 
@@ -160,6 +163,23 @@ static uint64_t FreeStack(void) {
     return 0;
 }
 
+// NVN calls, each in a frame of its own below Stop's.
+__attribute__((noinline)) static void CallUnimplemented(void) {
+    void (*const missing)(int) = (void (*)(int))(void*)nvnBootstrapLoader("nvnNoSuchFunction");
+    missing(1);
+    sink += 1;
+}
+
+__attribute__((noinline)) static void InitializeQueue(void) {
+    static NVNdevice device;  // never initialised
+    static NVNqueue queue;
+    NvnLoad((PFNNVNDEVICEGETPROCADDRESSPROC)(void*)nvnBootstrapLoader("nvnDeviceGetProcAddress"), 0);
+    NVNqueueBuilder builder;
+    nvnQueueBuilderSetDevice(&builder, &device);
+    nvnQueueBuilderSetDefaults(&builder);
+    sink = (uint64_t)nvnQueueInitialize(&queue, &builder);
+}
+
 __attribute__((noinline)) static void Stop(int which) {
     switch (which) {
         case kLent: {
@@ -250,6 +270,12 @@ __attribute__((noinline)) static void Stop(int which) {
             }
             break;
         }
+        case kNvnUnimplemented:
+            CallUnimplemented();
+            break;
+        case kNvnUninitialized:
+            InitializeQueue();
+            break;
         case kThread:
             Join(CreateAndStart(ReadOnThread, Info(kHeapRegion) + (64 * kMiB),
                                 (uint64_t)(thread_stack + sizeof thread_stack)));

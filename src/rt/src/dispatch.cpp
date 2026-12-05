@@ -23,6 +23,8 @@ namespace biwa::rt {
 namespace {
 
 Code g_code;
+std::uint64_t g_host_base = 0;
+std::span<const std::atomic<BiwaLifted*>> g_host_slots;
 std::atomic<std::uint64_t> g_generation{1};  // changes with the code, so caches start again
 std::atomic<SupervisorCall> g_supervisor_call{nullptr};
 
@@ -58,6 +60,10 @@ struct GuestResume : std::exception {
 thread_local ThreadState t_state;
 
 BiwaLifted* Search(std::uint64_t address) {
+    const std::uint64_t slot = (address - g_host_base) / 4;
+    if (address >= g_host_base && slot < g_host_slots.size() && address % 4 == 0) {
+        return g_host_slots[slot].load(std::memory_order_acquire);
+    }
     const auto found = std::ranges::lower_bound(g_code.functions, address, {}, &BiwaLiftedFunction::address);
     return found != g_code.functions.end() && found->address == address ? found->function : nullptr;
 }
@@ -177,6 +183,12 @@ class HostFpEnvironment {
 };
 
 }  // namespace
+
+void SetHostFunctions(std::uint64_t base, std::span<const std::atomic<BiwaLifted*>> slots) {
+    g_host_base = base;
+    g_host_slots = slots;
+    g_generation.fetch_add(1, std::memory_order_relaxed);
+}
 
 void SetCode(const Code& code) {
     g_code = code;

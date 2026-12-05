@@ -394,6 +394,10 @@ class Kernel {
     // svcUnmapSharedMemory (0x14): w0, x1, x2 as above, for where that memory is mapped
     // (InvalidMemoryRegion for other Shared pages). The pages become Free; their bytes go back to it.
     void UnmapSharedMemory(BiwaCpu& c);
+    // Maps `words` as code guest code may call (the runtime's NVN functions): pages of the kernel
+    // region, between guard pages, Static (rtld takes every Code block for a module) and
+    // read-execute. Returns their address.
+    Result<std::uint64_t> MapRuntimeCode(std::span<const std::uint32_t> words);
     // Lets a service change its shared memory where its bytes are: the guest's pages while it is
     // mapped (writable to the host for the moment), else the memory's own copy. Under the lock.
     void UpdateSharedMemory(SharedMemory& memory, const std::function<void(std::span<std::byte>)>& update);

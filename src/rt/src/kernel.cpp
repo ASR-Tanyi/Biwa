@@ -96,6 +96,25 @@ Result<std::uint64_t> Kernel::MapKernelPages(Region region, std::uint64_t size, 
     return *address;
 }
 
+Result<std::uint64_t> Kernel::MapRuntimeCode(std::span<const std::uint32_t> words) {
+    const std::uint64_t size =
+        ((words.size_bytes() + platform::kPageSize - 1) / platform::kPageSize) * platform::kPageSize;
+    const std::scoped_lock lock(mutex_);
+    // Static, not Code: rtld takes every Code block for a module of the game's.
+    Result<std::uint64_t> address = MapKernelPages(kKernelRegion, size, MemoryState::kStatic);
+    if (!address) {
+        return address;
+    }
+    std::memcpy(sem_host(*address), words.data(), words.size_bytes());
+    if (!ProtectGuest(*address, size, platform::Protection::kRead) ||
+        !memory_.Set(*address, size,
+                     {.state = MemoryState::kStatic, .permission = kPermissionRead | kPermissionExecute},
+                     Mapping::kUnchanged)) {
+        return Failf(Errc::kIo, "cannot make {:#x} bytes at {:#x} code", size, *address);
+    }
+    return address;
+}
+
 Result<std::uint64_t> Kernel::CreateThreadLocalRegion() {
     constexpr unsigned kPerPage = platform::kPageSize / kThreadLocalRegionSize;
     std::size_t page = 0;

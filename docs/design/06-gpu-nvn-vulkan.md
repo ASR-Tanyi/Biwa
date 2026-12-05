@@ -5,14 +5,14 @@ Games draw through NVN, the Switch's native graphics API. Biwa replaces NVN at i
 ## Entry: `nvnBootstrapLoader`
 
 - The game gets every NVN function from `nvnBootstrapLoader("nvnDeviceGetProcAddress")` and then `nvnDeviceGetProcAddress(device, name)`. Biwa takes over `nvnBootstrapLoader` (found by symbol in the game's modules; a core takeover, in every port).
-- The game calls the pointers it receives from recompiled code, so each NVN function gets a **guest thunk address**: a 4-byte slot in a runtime-owned guest page that dispatch maps to a host adapter.
-- An adapter reads the arguments from the CPU state (`x0`–`x7`, `v0`–`v7`, stack) according to the function's C signature, calls the typed host implementation, and writes the result back. Adapters are generated at compile time from one table of signatures, so a wrong signature fails to build.
-- A name with no implementation still gets a slot; calling it stops with `[nvn] <name> not implemented`, the caller and a backtrace.
-- `nvnDeviceGetInteger` reports the API version the game's SDK expects (read from the game's `sdk` module version; listed in the profile).
+- The game calls the pointers it receives from recompiled code, so each NVN function gets a **guest thunk address**: a 4-byte slot in a runtime-owned guest page that dispatch maps to a host adapter. The page is R-X static memory, not code memory, since `rtld` takes every block of code memory for one of the game's modules.
+- An adapter reads the arguments from the CPU state (`x0`–`x7`, `v0`–`v7`, stack) according to the function's C signature, calls the typed host implementation, and writes the result back. Adapters are generated at compile time from each host implementation's own signature, so the table that names them cannot disagree with what they take.
+- A name with no implementation still gets a slot; calling it stops with `[nvn] <name> is not implemented`, the caller and a backtrace.
+- `nvnDeviceGetInteger` reports the API version the game's SDK expects: the ABI note's values for now, later read from the game's `sdk` module version (listed in the profile).
 
-NVN's types and object sizes must match the game's, because the game allocates NVN objects itself. Where the declarations come from is an open question: a published reconstruction of `nvn.h`, or Biwa's own declarations written from what games call.
+NVN's types and object sizes must match the game's, because the game allocates NVN objects itself. Biwa declares its own, written from what games call: the sizes are in the ABI note, and the guest tests declare the functions they call (`tests/guest/nvn.h`).
 
-Before this part starts, a note in `docs/notes/` fixes the ABI Biwa keeps with the game and with the ported shader recompiler:
+The ABI note, [`docs/notes/nvn-abi.md`](../notes/nvn-abi.md), fixes the ABI Biwa keeps with the game and with the ported shader recompiler:
 
 - Object sizes and layouts. Objects the game may copy or abandon without finalising (state objects, builders, many descriptors) hold only plain data: no host pointers that would dangle or leak.
 - Texture and sampler handles as compiled shaders decode them (texture ID in the low 20 bits, sampler ID above), returned by `nvnDeviceGetTextureHandle` and friends.
@@ -82,9 +82,10 @@ The first version translates on the thread that submits. A dedicated GPU thread 
 
 Headless image tests on Mesa lavapipe: test code calls Biwa's NVN implementation directly (no guest), draws small synthetic scenes, and compares the result with reference images kept in the repository. Every new NVN function gets one.
 
+Before anything is drawn, `guest.nvn` calls NVN as a game does, through the bootstrap takeover, lifted and on the interpreter, natively and under Wine; `tests/rt/nvn_test.cpp` checks the adapters' arguments and results, the slots, the objects' headers and what recording copies.
+
 ## Open questions
 
-- Source of NVN declarations (a published reconstruction, or Biwa's own); settled in the ABI note.
 - The bound-texture constant buffer's slot and layout.
 - ASTC decoding is only needed by games that use ASTC; it can wait for the first one.
 - Resolution scaling: a non-goal for the first playable version.

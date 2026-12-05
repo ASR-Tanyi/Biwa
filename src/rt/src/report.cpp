@@ -720,6 +720,7 @@ void WriteStopReport(ReportText& text, const GuestStop& stop, const BiwaCpu& c, 
             break;
         case GuestStop::Kind::kIpc:
         case GuestStop::Kind::kUnsupported:
+        case GuestStop::Kind::kNvn:
             text.Add(stop.subject);
             at = stop.pc - 4;
             break;

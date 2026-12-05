@@ -4,13 +4,21 @@
 #include "biwa/lift/link.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <format>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 namespace biwa::lift {
 namespace {
+
+// The runtime's own takeovers (docs/design/06-gpu-nvn-vulkan.md): symbol, then the runtime's C
+// function that takes it over.
+constexpr std::array<std::pair<std::string_view, std::string_view>, 1> kCoreTakeovers = {{
+    {"nvnBootstrapLoader", "biwa_nvn_bootstrap_loader"},
+}};
 
 std::uint64_t AlignUp(std::uint64_t value, std::uint64_t alignment) {
     return (value + alignment - 1) & ~(alignment - 1);
@@ -94,6 +102,17 @@ Result<Linked> Link(const std::map<std::string, const Module*>& modules, const P
         }
         for (const std::uint64_t address : found->second) {
             linked.takeovers.try_emplace(address, takeover.with);  // a takeover by address comes first
+        }
+    }
+    // The runtime's own takeovers, in every port: every export of their symbols, but where the port
+    // takes the symbol over itself.
+    for (const auto& [symbol, with] : kCoreTakeovers) {
+        const auto found = exports.find(std::string(symbol));
+        if (found == exports.end() || std::ranges::contains(port.takeovers, symbol, &PortTakeover::symbol)) {
+            continue;
+        }
+        for (const std::uint64_t address : found->second) {
+            linked.takeovers.try_emplace(address, with);
         }
     }
     return linked;

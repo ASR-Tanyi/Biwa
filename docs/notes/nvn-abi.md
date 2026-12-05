@@ -1,0 +1,88 @@
+# NVN: the ABI Biwa keeps
+
+Biwa replaces NVN at its API ([06](../design/06-gpu-nvn-vulkan.md)). The game still allocates every
+NVN object, passes them by pointer, copies some of them, and later hands their handles to compiled
+shaders. This note fixes what Biwa keeps of that contract, so that the runtime, the shader
+recompiler ([07](../design/07-shaders.md)) and the tests agree. Where a value is Biwa's choice
+pending confirmation from games, it says so.
+
+## Calls
+
+- Every NVN function the game gets (`nvnBootstrapLoader`, then `nvnDeviceGetProcAddress`) is the
+  guest address of a 4-byte slot in a runtime-owned guest page of code, which dispatch maps to a
+  host adapter. A name has one slot for the whole run; a name Biwa does not implement still gets
+  one, and calling it stops with `[nvn] <name> is not implemented`.
+- The slot page is R-X static memory (`svcQueryMemory` reports it so), not code memory: `rtld`
+  takes every block of code memory for a module of the game's. Its words are `RET`s, never run.
+- Adapters follow AAPCS64: integer and pointer arguments in `x0`–`x7`, then 8-byte stack slots;
+  `float` and `double` arguments in `v0`–`v7`; results in `x0` or `v0`. 32-bit results are written
+  zero-extended. `NVNboolean` is an `int`.
+- Adapters run in the host's default FP environment (`HostFp`): the guest's `FPCR` never reaches
+  the host's graphics driver.
+- `nvnBootstrapLoader` is a takeover in every port (the runtime's own, `biwa_nvn_bootstrap_loader`):
+  it gives the slot of any name, as `nvnDeviceGetProcAddress(NULL, name)` does.
+
+## Objects
+
+Sizes are NVN's published object sizes; Biwa never writes past them. They are checked against each
+game's allocations as its traces show.
+
+| Object | Size | Biwa keeps in it |
+|---|---|---|
+| `NVNdeviceBuilder`, `NVNqueueBuilder`, `NVNmemoryPoolBuilder`, `NVNbufferBuilder`, `NVNwindowBuilder` | 0x40 | its settings |
+| `NVNtextureBuilder` | 0x80 | its settings |
+| `NVNsamplerBuilder` | 0x60 | its settings |
+| `NVNblendState`, `NVNdepthStencilState`, `NVNvertexStreamState` | 0x8 | its settings |
+| `NVNcolorState`, `NVNchannelMaskState`, `NVNpolygonState`, `NVNvertexAttribState` | 0x4 | its settings |
+| `NVNmultisampleState` | 0x18 | its settings |
+| `NVNdevice` 0x3000, `NVNqueue` 0x2000, `NVNmemoryPool` 0x100, `NVNbuffer` 0x30, `NVNtexture` 0xC0, `NVNsampler` 0x60, `NVNtexturePool` 0x20, `NVNsamplerPool` 0x20, `NVNwindow` 0x180, `NVNcommandBuffer` 0xA0, `NVNsync` 0x40, `NVNprogram` 0xC0 | | its table entry (below) |
+
+- **Builders and state objects** hold only plain data, in Biwa's own layout inside their size:
+  integers, and guest addresses the game gave (a device, a pool, its storage). No host pointer and
+  no table entry, so the game may copy them, keep them on its stack or drop them without
+  finalising, as NVN allows.
+- **Initialised objects** start with an 8-byte header: `"BNV"` and the object's kind in the first
+  word, its entry in the runtime's table of that kind in the second. Each kind has its own table
+  (device, queue, memory pool, buffer, texture, sampler, texture pool, sampler pool, window, command
+  buffer, sync, program). `Finalize` frees the entry and clears the header; a call with an object
+  whose header does not name a live entry of the right kind stops (`[nvn] <function>: <address> is
+  not an initialized <object>`).
+
+## Memory and addresses
+
+- A memory pool's storage is the game's memory, and its GPU address is the storage's guest address,
+  so GPU addresses are unique (an interval map turns one into pool and offset). A buffer's address
+  is its pool's address plus its offset; `nvnBufferMap` and `nvnMemoryPoolMap` give the storage's
+  guest address.
+- Render targets and textures the GPU writes or reads often are `VkImage`s in `DEVICE_LOCAL` memory;
+  their guest storage is read back only where the game reads what the GPU wrote.
+
+## Handles
+
+- `NVNtextureHandle` is `(sampler_id << 20) | texture_id`: the texture ID in the low 20 bits, the
+  sampler ID above, as compiled shaders decode it; `nvnDeviceGetTextureHandle` gives it.
+- `NVNcommandHandle` names a recorded command list in the runtime; the game may submit it many
+  times and from other command buffers (`nvnCommandBufferCallCommands`).
+
+## What recording copies
+
+Recorded commands copy the caller's memory at record time where NVN does, so the game may change
+or reuse that memory once the call returns: `nvnCommandBufferUpdateUniformBuffer`'s data,
+`nvnCommandBufferCallCommands`' and `nvnCommandBufferCopyCommands`' handle lists, clear colours,
+and the arrays of pointers calls take (render targets, viewports, scissors). Pool memory a
+command names (vertex, index and uniform buffers, copies) is read when the command runs.
+
+## Constant buffers (P6.2)
+
+Each stage reads its bound textures and storage buffers from a driver constant buffer (`cbuf 0`)
+that Biwa keeps per stage with NVN's layout; its slots are confirmed from the first translated
+shaders and listed here then.
+
+## Values pending confirmation
+
+Biwa's guest tests use these; each is checked against the first game that relies on it.
+
+- `nvnDeviceGetInteger`: the API version (major 53, minor 311 until the game's SDK says otherwise),
+  descriptor sizes (32 bytes each), reserved texture and sampler descriptors (256 each), alignments.
+- Enum values Biwa reads and writes: `NVN_FORMAT_RGBA8` = 37, `NVN_TEXTURE_TARGET_2D` = 1,
+  `NVN_DEPTH_FUNC_LESS` = 2 (a depth-stencil state's default).

@@ -36,8 +36,9 @@ struct Linked {
     // GOT slot -> the guest address rtld will write there, for JUMP_SLOT and GLOB_DAT relocations
     // of symbols some module exports.
     std::map<std::uint64_t, std::uint64_t> slots;
-    // Guest address -> the port's host function: its takeovers by address, and every module's
-    // export of a symbol it takes over.
+    // Guest address -> the host function that takes it over: the port's takeovers by address, every
+    // module's export of a symbol the port takes over, and every export of a symbol the runtime
+    // takes over in every port (nvnBootstrapLoader) unless the port takes it over itself.
     std::map<std::uint64_t, std::string> takeovers;
 };
 

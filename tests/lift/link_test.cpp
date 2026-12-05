@@ -142,4 +142,18 @@ TEST(LinkTest, PlacesTakeovers) {
     EXPECT_EQ(absent.error().message(), "takeovers[0]: there is no module subsdk0");
 }
 
+// The runtime takes nvnBootstrapLoader over in every port, but where the port takes it over itself.
+TEST(LinkTest, PlacesTheRuntimesTakeovers) {
+    Modules modules;
+    modules.sdk.symbols.push_back(Export("nvnBootstrapLoader", 0x600, kBindingGlobal));
+    const biwa::Result<biwa::lift::Linked> linked = biwa::lift::Link(modules.map, Port{});
+    ASSERT_TRUE(linked) << linked.error();
+    EXPECT_EQ(linked->takeovers, (std::map<std::uint64_t, std::string>{{kSdk + 0x600, "biwa_nvn_bootstrap_loader"}}));
+    Port port;
+    port.takeovers = {PortTakeover{.symbol = "nvnBootstrapLoader", .at = std::nullopt, .with = "port_nvn"}};
+    const biwa::Result<biwa::lift::Linked> own = biwa::lift::Link(modules.map, port);
+    ASSERT_TRUE(own) << own.error();
+    EXPECT_EQ(own->takeovers, (std::map<std::uint64_t, std::string>{{kSdk + 0x600, "port_nvn"}}));
+}
+
 }  // namespace
