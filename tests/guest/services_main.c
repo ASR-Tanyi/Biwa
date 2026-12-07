@@ -342,7 +342,10 @@ int main(void) {
     // acc:u0: one user, not all zeros, open, the last opened, with its profile.
     const uint32_t acc = GetService(sm.value, "acc:u0");
     CHECK(140, CallCmif(acc, &with_pid, 100, &zero, 8, 0).result == kSuccess &&
-                   CallCmif(acc, &with_pid, 140, &zero, 8, 0).result == kSuccess);
+                   CallCmif(acc, &with_pid, 140, &zero, 8, 0).result == kSuccess &&
+                   CallCmif(acc, &with_pid, 160, &zero, 8, 0).result == kSuccess);
+    reply = CallCmif(acc, &plain, 150, 0, 0, 1);
+    CHECK(139, reply.result == kSuccess && reply.out[0] == 0);
     reply = CallCmif(acc, &plain, 0, 0, 0, 4);
     CHECK(141, reply.result == kSuccess && Get32(reply.out) == 1);
     reply = CallCmif(acc, &plain, 4, 0, 0, 16);
@@ -365,6 +368,8 @@ int main(void) {
     const uint64_t stranger[2] = {user[0] ^ 1, user[1]};
     reply = CallCmif(acc, &plain, 1, stranger, 16, 1);
     CHECK(145, reply.result == kSuccess && reply.out[0] == 0);
+    reply = CallCmif(acc, &plain, 101, user, 16, 0);
+    CHECK(138, reply.result == kSuccess && reply.nmoves == 1 && CloseHandle(reply.moves[0]) == kSuccess);
     reply = CallCmif(acc, &plain, 5, user, 16, 0);
     CHECK(146, reply.result == kSuccess && reply.nmoves == 1);
     const uint32_t profile = reply.moves[0];

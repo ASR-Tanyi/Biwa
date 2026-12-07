@@ -111,6 +111,14 @@ class Profile final : public ServiceObject {
     }
 };
 
+// The user's network service account, as opening a user gets it: no command of it is needed yet.
+class ManagerForApplication final : public ServiceObject {
+   public:
+    [[nodiscard]] std::string_view Name() const override { return "account::baas::IManagerForApplication"; }
+
+    void Invoke(IpcContext& ctx) override { ctx.NotImplemented(Name()); }
+};
+
 class AccountService final : public ServiceObject {
    public:
     [[nodiscard]] std::string_view Name() const override { return "acc:u0"; }
@@ -144,8 +152,21 @@ class AccountService final : public ServiceObject {
                 }
                 ctx.OutObject(std::make_shared<Profile>());
                 return;
-            case 100:  // InitializeApplicationInfoV0(u64), and
-            case 140:  // InitializeApplicationInfo(u64) of 6.0.0 on: the client's process ID
+            case 100:  // InitializeApplicationInfoV0(u64),
+            case 140:  // InitializeApplicationInfo(u64) of 6.0.0 on: the client's process ID, and
+            case 160:  // InitializeApplicationInfoV2, which newer SDKs send instead
+                return;
+            case 101:  // GetBaasAccountManagerForApplication(Uid) -> IManagerForApplication
+                if (!IsUser(ctx)) {
+                    StopRequest(
+                        std::format("acc:u0 GetBaasAccountManagerForApplication of user {:016x}{:016x}, which the "
+                                    "console does not have",
+                                    ctx.In<std::uint64_t>(8), ctx.In<std::uint64_t>(0)));
+                }
+                ctx.OutObject(std::make_shared<ManagerForApplication>());
+                return;
+            case 150:  // IsUserAccountSwitchLocked -> b8: the NACP's UserAccountSwitchLock, not read yet
+                ctx.Out(0, std::uint8_t{0});
                 return;
             default:
                 ctx.NotImplemented(Name());
