@@ -815,12 +815,11 @@ void SamplerFinalize(Nvn& nvn, Address sampler) {
     StateOf(nvn).Remove(Kind::kSampler, sampler, "nvnSamplerFinalize");
 }
 
-// ---- Texture views (NVNtextureView, 0x28 bytes the game keeps; Biwa's layout): 0x0 which settings
-// are set (bits below), 0x4 first level, 0x8 level count, 0xC first layer, 0x10 layer count, 0x14
-// format, 0x18 swizzle (one byte each for R, G, B, A), 0x1C depth-stencil mode, 0x20 target. A
-// getter answers whether its setting is set, and fills it in only then.
+// ---- Texture views (NVNtextureView, 0x10 bytes as a retail game allocates it; Biwa's layout): a
+// ViewSettings, which records which of its settings are set. A getter answers whether its setting
+// is set, and fills it in only then.
 
-enum ViewSet : std::uint32_t {
+enum ViewSet : std::uint8_t {
     kViewLevels = 1,
     kViewLayers = 2,
     kViewFormat = 4,
@@ -828,149 +827,187 @@ enum ViewSet : std::uint32_t {
     kViewDepthStencilMode = 16,
     kViewTarget = 32,
 };
-constexpr std::size_t kTextureViewSize = 0x28;
+struct ViewSettings {
+    std::uint8_t set = 0;  // ViewSet bits
+    std::uint8_t base_level = 0;
+    std::uint8_t levels = 0;
+    std::uint8_t depth_stencil_mode = 0;
+    std::uint16_t base_layer = 0;
+    std::uint16_t layers = 0;
+    std::uint16_t format = 0;
+    std::uint8_t target = 0;
+    std::uint8_t unused = 0;
+    std::array<std::uint8_t, 4> swizzle{};  // NVNtextureSwizzle for R, G, B, A
+};
+static_assert(sizeof(ViewSettings) == 0x10);
 
-void ViewMark(Address view, ViewSet set) { Store(view, Load<std::uint32_t>(view) | set); }
-bool ViewHas(Address view, ViewSet set) { return (Load<std::uint32_t>(view) & set) != 0; }
+ViewSettings LoadView(Address view) { return Load<ViewSettings>(view); }
+bool ViewHas(Address view, ViewSet set) { return (LoadView(view).set & set) != 0; }
+// A setting in its field's width; stops at one the field cannot hold.
+template <class T>
+T ViewField(std::int32_t value, std::string_view function) {
+    if (value < 0 || value > std::numeric_limits<T>::max()) {
+        Stop(std::format("{}: value {} is not one Biwa keeps in a view", function, value));
+    }
+    return static_cast<T>(value);
+}
+template <class F>
+void UpdateView(Address view, ViewSet set, F&& change) {
+    ViewSettings settings = LoadView(view);
+    change(settings);
+    settings.set = static_cast<std::uint8_t>(settings.set | set);
+    Store(view, settings);
+}
 
-void TextureViewSetDefaults(Nvn& /*nvn*/, Address view) { Zero(view, kTextureViewSize); }
+void TextureViewSetDefaults(Nvn& /*nvn*/, Address view) { Store(view, ViewSettings{}); }
 void TextureViewSetLevels(Nvn& /*nvn*/, Address view, std::int32_t base, std::int32_t count) {
-    Store(view + 0x4, base);
-    Store(view + 0x8, count);
-    ViewMark(view, kViewLevels);
+    constexpr std::string_view kFunction = "nvnTextureViewSetLevels";
+    UpdateView(view, kViewLevels, [&](ViewSettings& settings) {
+        settings.base_level = ViewField<std::uint8_t>(base, kFunction);
+        settings.levels = ViewField<std::uint8_t>(count, kFunction);
+    });
 }
 void TextureViewSetLayers(Nvn& /*nvn*/, Address view, std::int32_t base, std::int32_t count) {
-    Store(view + 0xC, base);
-    Store(view + 0x10, count);
-    ViewMark(view, kViewLayers);
+    constexpr std::string_view kFunction = "nvnTextureViewSetLayers";
+    UpdateView(view, kViewLayers, [&](ViewSettings& settings) {
+        settings.base_layer = ViewField<std::uint16_t>(base, kFunction);
+        settings.layers = ViewField<std::uint16_t>(count, kFunction);
+    });
 }
 void TextureViewSetFormat(Nvn& /*nvn*/, Address view, std::int32_t format) {
-    Store(view + 0x14, format);
-    ViewMark(view, kViewFormat);
+    UpdateView(view, kViewFormat, [&](ViewSettings& settings) {
+        settings.format = ViewField<std::uint16_t>(format, "nvnTextureViewSetFormat");
+    });
 }
 void TextureViewSetSwizzle(Nvn& /*nvn*/, Address view, std::int32_t r, std::int32_t g, std::int32_t b, std::int32_t a) {
-    Store(view + 0x18, std::array<std::uint8_t, 4>{static_cast<std::uint8_t>(r), static_cast<std::uint8_t>(g),
-                                                   static_cast<std::uint8_t>(b), static_cast<std::uint8_t>(a)});
-    ViewMark(view, kViewSwizzle);
+    constexpr std::string_view kFunction = "nvnTextureViewSetSwizzle";
+    UpdateView(view, kViewSwizzle, [&](ViewSettings& settings) {
+        settings.swizzle = {ViewField<std::uint8_t>(r, kFunction), ViewField<std::uint8_t>(g, kFunction),
+                            ViewField<std::uint8_t>(b, kFunction), ViewField<std::uint8_t>(a, kFunction)};
+    });
 }
 void TextureViewSetDepthStencilMode(Nvn& /*nvn*/, Address view, std::int32_t mode) {
-    Store(view + 0x1C, mode);
-    ViewMark(view, kViewDepthStencilMode);
+    UpdateView(view, kViewDepthStencilMode, [&](ViewSettings& settings) {
+        settings.depth_stencil_mode = ViewField<std::uint8_t>(mode, "nvnTextureViewSetDepthStencilMode");
+    });
 }
 void TextureViewSetTarget(Nvn& /*nvn*/, Address view, std::int32_t target) {
-    Store(view + 0x20, target);
-    ViewMark(view, kViewTarget);
+    UpdateView(view, kViewTarget, [&](ViewSettings& settings) {
+        settings.target = ViewField<std::uint8_t>(target, "nvnTextureViewSetTarget");
+    });
 }
 std::int32_t TextureViewGetLevels(Nvn& /*nvn*/, Address view, Address base, Address count) {
-    if (!ViewHas(view, kViewLevels)) {
+    const ViewSettings settings = LoadView(view);
+    if ((settings.set & kViewLevels) == 0) {
         return 0;
     }
-    Store(base, Load<std::int32_t>(view + 0x4));
-    Store(count, Load<std::int32_t>(view + 0x8));
+    Store(base, std::int32_t{settings.base_level});
+    Store(count, std::int32_t{settings.levels});
     return 1;
 }
 std::int32_t TextureViewGetLayers(Nvn& /*nvn*/, Address view, Address base, Address count) {
-    if (!ViewHas(view, kViewLayers)) {
+    const ViewSettings settings = LoadView(view);
+    if ((settings.set & kViewLayers) == 0) {
         return 0;
     }
-    Store(base, Load<std::int32_t>(view + 0xC));
-    Store(count, Load<std::int32_t>(view + 0x10));
+    Store(base, std::int32_t{settings.base_layer});
+    Store(count, std::int32_t{settings.layers});
     return 1;
 }
 std::int32_t TextureViewGetFormat(Nvn& /*nvn*/, Address view, Address format) {
-    if (!ViewHas(view, kViewFormat)) {
+    const ViewSettings settings = LoadView(view);
+    if ((settings.set & kViewFormat) == 0) {
         return 0;
     }
-    Store(format, Load<std::int32_t>(view + 0x14));
+    Store(format, std::int32_t{settings.format});
     return 1;
 }
 std::int32_t TextureViewGetSwizzle(Nvn& /*nvn*/, Address view, Address r, Address g, Address b, Address a) {
-    if (!ViewHas(view, kViewSwizzle)) {
+    const ViewSettings settings = LoadView(view);
+    if ((settings.set & kViewSwizzle) == 0) {
         return 0;
     }
-    const auto swizzle = Load<std::array<std::uint8_t, 4>>(view + 0x18);
-    Store(r, std::int32_t{swizzle[0]});
-    Store(g, std::int32_t{swizzle[1]});
-    Store(b, std::int32_t{swizzle[2]});
-    Store(a, std::int32_t{swizzle[3]});
+    Store(r, std::int32_t{settings.swizzle[0]});
+    Store(g, std::int32_t{settings.swizzle[1]});
+    Store(b, std::int32_t{settings.swizzle[2]});
+    Store(a, std::int32_t{settings.swizzle[3]});
     return 1;
 }
 std::int32_t TextureViewGetDepthStencilMode(Nvn& /*nvn*/, Address view, Address mode) {
-    if (!ViewHas(view, kViewDepthStencilMode)) {
+    const ViewSettings settings = LoadView(view);
+    if ((settings.set & kViewDepthStencilMode) == 0) {
         return 0;
     }
-    Store(mode, Load<std::int32_t>(view + 0x1C));
+    Store(mode, std::int32_t{settings.depth_stencil_mode});
     return 1;
 }
 std::int32_t TextureViewGetTarget(Nvn& /*nvn*/, Address view, Address target) {
-    if (!ViewHas(view, kViewTarget)) {
+    const ViewSettings settings = LoadView(view);
+    if ((settings.set & kViewTarget) == 0) {
         return 0;
     }
-    Store(target, Load<std::int32_t>(view + 0x20));
+    Store(target, std::int32_t{settings.target});
     return 1;
 }
 // Whether two views select the same: the same settings set, each to the same value.
 std::int32_t TextureViewCompare(Nvn& /*nvn*/, Address view, Address other) {
-    const auto set = Load<std::uint32_t>(view);
-    if (set != Load<std::uint32_t>(other)) {
-        return 0;
-    }
-    const auto same = [&](ViewSet bit, Address at, std::size_t size) {
-        return (set & bit) == 0 || std::memcmp(sem_host(view + at), sem_host(other + at), size) == 0;
-    };
-    return same(kViewLevels, 0x4, 8) && same(kViewLayers, 0xC, 8) && same(kViewFormat, 0x14, 4) &&
-                   same(kViewSwizzle, 0x18, 4) && same(kViewDepthStencilMode, 0x1C, 4) && same(kViewTarget, 0x20, 4)
+    const ViewSettings a = LoadView(view);
+    const ViewSettings b = LoadView(other);
+    const auto same = [&](ViewSet bit, bool equal) { return (a.set & bit) == 0 || equal; };
+    return a.set == b.set && same(kViewLevels, a.base_level == b.base_level && a.levels == b.levels) &&
+                   same(kViewLayers, a.base_layer == b.base_layer && a.layers == b.layers) &&
+                   same(kViewFormat, a.format == b.format) && same(kViewSwizzle, a.swizzle == b.swizzle) &&
+                   same(kViewDepthStencilMode, a.depth_stencil_mode == b.depth_stencil_mode) &&
+                   same(kViewTarget, a.target == b.target)
                ? 1
                : 0;
 }
 // What a view sets, for stops: "levels 0+1, format 37, ...".
 std::string DescribeView(Address view) {
+    const ViewSettings settings = LoadView(view);
     std::string text;
     const auto add = [&](std::string part) { text += (text.empty() ? "" : ", ") + std::move(part); };
-    if (ViewHas(view, kViewLevels)) {
-        add(std::format("levels {}+{}", Load<std::int32_t>(view + 0x4), Load<std::int32_t>(view + 0x8)));
+    if ((settings.set & kViewLevels) != 0) {
+        add(std::format("levels {}+{}", settings.base_level, settings.levels));
     }
-    if (ViewHas(view, kViewLayers)) {
-        add(std::format("layers {}+{}", Load<std::int32_t>(view + 0xC), Load<std::int32_t>(view + 0x10)));
+    if ((settings.set & kViewLayers) != 0) {
+        add(std::format("layers {}+{}", settings.base_layer, settings.layers));
     }
-    if (ViewHas(view, kViewFormat)) {
-        add(std::format("format {}", Load<std::int32_t>(view + 0x14)));
+    if ((settings.set & kViewFormat) != 0) {
+        add(std::format("format {}", settings.format));
     }
-    if (ViewHas(view, kViewSwizzle)) {
-        const auto swizzle = Load<std::array<std::uint8_t, 4>>(view + 0x18);
-        add(std::format("swizzle {} {} {} {}", swizzle[0], swizzle[1], swizzle[2], swizzle[3]));
+    if ((settings.set & kViewSwizzle) != 0) {
+        add(std::format("swizzle {} {} {} {}", settings.swizzle[0], settings.swizzle[1], settings.swizzle[2],
+                        settings.swizzle[3]));
     }
-    if (ViewHas(view, kViewDepthStencilMode)) {
-        add(std::format("depth-stencil mode {}", Load<std::int32_t>(view + 0x1C)));
+    if ((settings.set & kViewDepthStencilMode) != 0) {
+        add(std::format("depth-stencil mode {}", settings.depth_stencil_mode));
     }
-    if (ViewHas(view, kViewTarget)) {
-        add(std::format("target {}", Load<std::int32_t>(view + 0x20)));
+    if ((settings.set & kViewTarget) != 0) {
+        add(std::format("target {}", settings.target));
     }
     return text;
 }
-// A view that selects the whole texture: none, or one whose every setting is the texture's own (as
-// the SDK's graphics library fills them in): all its levels and layers, its format, the identity
-// swizzle, its target; any depth-stencil mode (Biwa's textures have no depth yet).
 constexpr std::array<std::uint8_t, 4> kIdentitySwizzle = {2, 3, 4, 5};  // NVNtextureSwizzle R, G, B, A
 
 // A view's swizzle: its own, or the identity.
 std::array<std::uint8_t, 4> ViewSwizzle(Address view) {
-    return view != 0 && ViewHas(view, kViewSwizzle) ? Load<std::array<std::uint8_t, 4>>(view + 0x18) : kIdentitySwizzle;
+    return view != 0 && ViewHas(view, kViewSwizzle) ? LoadView(view).swizzle : kIdentitySwizzle;
 }
-// Stops unless the view selects the whole texture: its levels, layers, format and target (its
-// swizzle aside).
+// Stops unless the view selects the whole texture: none, or one whose every setting is the
+// texture's own (as the SDK's graphics library fills them in): all its levels and layers, its
+// format, its target; any swizzle and depth-stencil mode.
 void RequireWholeTexture(const TextureSettings& texture, Address view, std::string_view function) {
     if (view == 0) {
         return;
     }
-    const auto levels = std::max<std::int32_t>(static_cast<std::int32_t>(texture.levels), 1);
-    const auto layers = std::max<std::int32_t>(static_cast<std::int32_t>(texture.depth), 1);
-    const bool whole = (!ViewHas(view, kViewLevels) ||
-                        (Load<std::int32_t>(view + 0x4) == 0 && Load<std::int32_t>(view + 0x8) == levels)) &&
-                       (!ViewHas(view, kViewLayers) ||
-                        (Load<std::int32_t>(view + 0xC) == 0 && Load<std::int32_t>(view + 0x10) == layers)) &&
-                       (!ViewHas(view, kViewFormat) || Load<std::uint32_t>(view + 0x14) == texture.format) &&
-                       (!ViewHas(view, kViewTarget) || Load<std::uint32_t>(view + 0x20) == texture.target);
+    const ViewSettings settings = LoadView(view);
+    const auto has = [&](ViewSet bit) { return (settings.set & bit) != 0; };
+    const bool whole =
+        (!has(kViewLevels) || (settings.base_level == 0 && settings.levels == std::max(texture.levels, 1U))) &&
+        (!has(kViewLayers) || (settings.base_layer == 0 && settings.layers == std::max(texture.depth, 1U))) &&
+        (!has(kViewFormat) || settings.format == texture.format) &&
+        (!has(kViewTarget) || settings.target == texture.target);
     if (!whole) {
         Stop(std::format("{}: texture views that select part of a texture are not handled yet ({})", function,
                          DescribeView(view)));

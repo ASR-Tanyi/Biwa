@@ -42,15 +42,17 @@ under other names, or in another namespace, runs the SDK's own code and stops at
 
 ## Objects
 
-Sizes are NVN's published object sizes; Biwa never writes past them. They are checked against each
-game's allocations as its traces show.
+Sizes are NVN's published object sizes, or smaller where a game's own SDK allocates less (an older
+SDK's objects can be smaller than a newer header's); Biwa never writes past them. They are checked
+against each game's allocations as its traces show: writing past what the game allocated
+overwrites its stack.
 
 | Object | Size | Biwa keeps in it |
 |---|---|---|
 | `NVNdeviceBuilder`, `NVNqueueBuilder`, `NVNmemoryPoolBuilder`, `NVNbufferBuilder`, `NVNwindowBuilder` | 0x40 | its settings |
 | `NVNtextureBuilder` | 0x80 | its settings |
 | `NVNsamplerBuilder` | 0x40 (0x60 in newer SDKs; a retail game's own SDK allocates 0x40) | its settings |
-| `NVNtextureView` | 0x28 | its settings, and which of them are set |
+| `NVNtextureView` | 0x10 (0x28 in newer SDKs; a retail game's own SDK allocates 0x10) | its settings, and which of them are set |
 | `NVNblendState`, `NVNdepthStencilState`, `NVNvertexStreamState` | 0x8 | its settings |
 | `NVNcolorState`, `NVNchannelMaskState`, `NVNpolygonState`, `NVNvertexAttribState` | 0x4 | its settings |
 | `NVNmultisampleState` | 0x18 | its settings |

@@ -565,6 +565,16 @@ TEST_F(NvnTest, KeepsATextureViewsSettingsAndComparesThem) {
     EXPECT_EQ(Call("nvnTextureViewCompare", {view, other}), 1U);
     Call("nvnTextureViewSetTarget", {other, 2});
     EXPECT_EQ(Call("nvnTextureViewCompare", {view, other}), 0U);
+
+    // A view is 0x10 bytes, as a retail game allocates it beside what it copies with.
+    const std::uint64_t beside = At(0x410);
+    sem_write(beside, 8, 0xAAAA'AAAA'AAAA'AAAA);
+    Call("nvnTextureViewSetDefaults", {view});
+    Call("nvnTextureViewSetLayers", {view, 0, 2048});
+    Call("nvnTextureViewSetSwizzle", {view, 5, 4, 3, 2});
+    EXPECT_EQ(sem_read(beside, 8), 0xAAAA'AAAA'AAAA'AAAAU);
+    EXPECT_EQ(Stops("nvnTextureViewSetLevels", {view, 0, 256}),
+              "[nvn] nvnTextureViewSetLevels: value 256 is not one Biwa keeps in a view");
 }
 
 TEST_F(NvnTest, KeepsABlendStatesSettingsInItsEightBytes) {
