@@ -73,8 +73,9 @@ void DeviceFinalize(Nvn& nvn, Address device) {
 
 Address DeviceGetProcAddress(Nvn& nvn, Address /*device*/, Address name) { return nvn.ProcAddress(LoadString(name)); }
 
-// NVNdeviceInfo, as far as Biwa answers it.
-constexpr std::array<std::pair<std::int32_t, std::int32_t>, 23> kDeviceInfo = {{
+// NVNdeviceInfo, as far as Biwa answers it. The SUPPORTS_* flags are the console's: every hardware
+// feature, no debug layer (docs/notes/nvn-abi.md); using a feature Biwa does not do yet still stops.
+constexpr std::array<std::pair<std::int32_t, std::int32_t>, 40> kDeviceInfo = {{
     {0, 53},      // API_MAJOR_VERSION
     {1, 312},     // API_MINOR_VERSION
     {2, 14},      // UNIFORM_BUFFER_BINDINGS_PER_STAGE
@@ -98,6 +99,23 @@ constexpr std::array<std::pair<std::int32_t, std::int32_t>, 23> kDeviceInfo = {{
     {20, 8},      // COMMAND_BUFFER_CONTROL_ALIGNMENT
     {21, 0x200},  // COMMAND_BUFFER_MIN_COMMAND_SIZE
     {22, 0x100},  // COMMAND_BUFFER_MIN_CONTROL_SIZE
+    {40, 1},      // SUPPORTS_MIN_MAX_FILTERING
+    {41, 1},      // SUPPORTS_STENCIL8_FORMAT
+    {42, 1},      // SUPPORTS_ASTC_FORMATS
+    {50, 1},      // SUPPORTS_CONSERVATIVE_RASTER
+    {59, 1},      // SUPPORTS_ZERO_FROM_UNMAPPED_VIRTUAL_POOL_PAGES
+    {66, 1},      // SUPPORTS_PASSTHROUGH_GEOMETRY_SHADERS
+    {67, 1},      // SUPPORTS_VIEWPORT_SWIZZLE
+    {68, 1},      // SUPPORTS_SPARSE_TILED_PACKAGED_TEXTURES
+    {69, 1},      // SUPPORTS_ADVANCED_BLEND_MODES
+    {71, 1},      // SUPPORTS_DRAW_TEXTURE
+    {72, 1},      // SUPPORTS_TARGET_INDEPENDENT_RASTERIZATION
+    {73, 1},      // SUPPORTS_FRAGMENT_COVERAGE_TO_COLOR
+    {74, 1},      // SUPPORTS_POST_DEPTH_COVERAGE
+    {75, 1},      // SUPPORTS_IMAGES_USING_TEXTURE_HANDLES
+    {76, 1},      // SUPPORTS_SAMPLE_LOCATIONS
+    {87, 1},      // SUPPORTS_FRAGMENT_SHADER_INTERLOCK
+    {90, 0},      // SUPPORTS_DEBUG_LAYER
 }};
 
 void DeviceGetInteger(Nvn& nvn, Address device, std::int32_t info, Address value) {

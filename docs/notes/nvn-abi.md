@@ -140,6 +140,14 @@ Pending confirmation, each checked against the first game that relies on it:
   the major version is its own and the minor version at least its own, so a newer game may need a
   higher minor version or major 55.
 - The other `nvnDeviceGetInteger` values (alignments, binding counts, command memory sizes).
+- The capability flags a retail game's start-up queries (`NVNdeviceInfo` 0x28–0x5A, names from
+  the enum): 1 for every `SUPPORTS_*` hardware feature (MIN_MAX_FILTERING 40, STENCIL8_FORMAT 41,
+  ASTC_FORMATS 42, CONSERVATIVE_RASTER 50, ZERO_FROM_UNMAPPED_VIRTUAL_POOL_PAGES 59,
+  PASSTHROUGH_GEOMETRY_SHADERS 66, VIEWPORT_SWIZZLE 67, SPARSE_TILED_PACKAGED_TEXTURES 68,
+  ADVANCED_BLEND_MODES 69, DRAW_TEXTURE 71, TARGET_INDEPENDENT_RASTERIZATION 72,
+  FRAGMENT_COVERAGE_TO_COLOR 73, POST_DEPTH_COVERAGE 74, IMAGES_USING_TEXTURE_HANDLES 75,
+  SAMPLE_LOCATIONS 76, FRAGMENT_SHADER_INTERLOCK 87) and 0 for SUPPORTS_DEBUG_LAYER (90), as a
+  retail console reports them. Biwa still stops when a game uses one it does not implement.
 - `NVNsyncCondition`: `ALL_GPU_COMMANDS_COMPLETE` = 0, `GRAPHICS_WORLD_SPACE_COMPLETE` = 1 (Biwa waits
   for the whole submission for both). `NVNsyncWaitResult`: `ALREADY_SIGNALED` = 0,
   `CONDITION_SATISFIED` = 1, `TIMEOUT_EXPIRED` = 2, `FAILED` = 3.

@@ -374,6 +374,21 @@ TEST_F(NvnTest, MarksInitializedObjectsWithTheirKind) {
     EXPECT_EQ(sem_read(device + 4, 4), 1U);
 }
 
+TEST_F(NvnTest, AnswersTheConsolesCapabilities) {
+    const std::uint64_t device = Device();
+    const auto info = [&](std::uint64_t which) {
+        sem_write(At(0x100), 4, 0xFFFF'FFFF);
+        Call("nvnDeviceGetInteger", {device, which, At(0x100)});
+        return sem_read(At(0x100), 4);
+    };
+    EXPECT_EQ(info(40), 1U);  // SUPPORTS_MIN_MAX_FILTERING
+    EXPECT_EQ(info(42), 1U);  // SUPPORTS_ASTC_FORMATS
+    EXPECT_EQ(info(87), 1U);  // SUPPORTS_FRAGMENT_SHADER_INTERLOCK
+    EXPECT_EQ(info(90), 0U);  // SUPPORTS_DEBUG_LAYER
+    EXPECT_EQ(Stops("nvnDeviceGetInteger", {device, 43, At(0x100)}),
+              "[nvn] nvnDeviceGetInteger: device info 43 is not known yet");  // L2_SIZE
+}
+
 TEST_F(NvnTest, StopsAtWhatItDoesNotKnowYet) {
     const std::uint64_t device = Device();
     EXPECT_EQ(Stops("nvnDeviceGetInteger", {device, 999, At(0x100)}),
