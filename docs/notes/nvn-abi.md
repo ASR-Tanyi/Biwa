@@ -86,6 +86,9 @@ game's allocations as its traces show.
 
 - `NVNtextureHandle` is `(sampler_id << 20) | texture_id`: the texture ID in the low 20 bits, the
   sampler ID above, as compiled shaders decode it; `nvnDeviceGetTextureHandle` gives it.
+- A texture registered in a texture pool with a view is the whole texture, read through the view's
+  swizzle (`NVNtextureSwizzle` `ZERO` = 0, `ONE` = 1, `R` to `A` = 2 to 5); views that select some
+  of its levels, layers, another format or target, and render targets with a swizzle, stop.
 - `NVNcommandHandle` names a recorded command list in the runtime; the game may submit it many
   times and from other command buffers (`nvnCommandBufferCallCommands`).
 

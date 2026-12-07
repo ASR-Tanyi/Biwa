@@ -906,6 +906,25 @@ TEST_F(NvnTest, RecordedCommandsKeepWhatTheyName) {
     EXPECT_TRUE(kept_pool.expired());
 }
 
+// A texture registered with a view keeps the view's swizzle, which shaders will read it through.
+TEST_F(NvnTest, KeepsARegisteredTexturesSwizzle) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t texture = Texture(device, pool, At(0xA00), 0x3000);
+    const std::uint64_t textures = At(0x100);
+    ASSERT_EQ(Call("nvnTexturePoolInitialize", {textures, pool, 0, 300}), 1U);  // 0x2580 bytes
+    const std::uint64_t view = At(0x400);
+    Call("nvnTextureViewSetDefaults", {view});
+    Call("nvnTextureViewSetSwizzle", {view, 2, 3, 0, 1});  // R, G, ZERO, ONE
+    Call("nvnTexturePoolRegisterTexture", {textures, 256, texture, view});
+    Call("nvnTexturePoolRegisterTexture", {textures, 257, texture, 0});
+    const auto& registered =
+        nvn_->state().Get<nvn::DescriptorPool>(nvn::Kind::kTexturePool, textures, "test").registered;
+    EXPECT_EQ(registered.at(256).object, texture);
+    EXPECT_EQ(registered.at(256).swizzle, (std::array<std::uint8_t, 4>{2, 3, 0, 1}));
+    EXPECT_EQ(registered.at(257).swizzle, (std::array<std::uint8_t, 4>{2, 3, 4, 5}));
+}
+
 TEST_F(NvnTest, StopsAtRecordingItDoesNotHandleYet) {
     const std::uint64_t device = Device();
     const std::uint64_t pool = MemoryPool(device);
@@ -942,6 +961,12 @@ TEST_F(NvnTest, StopsAtRecordingItDoesNotHandleYet) {
     EXPECT_EQ(Stops("nvnTexturePoolRegisterTexture", {kPoolStorage, 300, texture, view}),  // checked first
               "[nvn] nvnTexturePoolRegisterTexture: texture views that select part of a texture are not handled "
               "yet (levels 1+1)");
+    // A swizzle selects the whole texture, but a render target's stops.
+    Call("nvnTextureViewSetDefaults", {view});
+    Call("nvnTextureViewSetSwizzle", {view, 2, 3, 0, 1});  // R, G, ZERO, ONE
+    EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), At(0x210), 0, 0}),
+              "[nvn] nvnCommandBufferSetRenderTargets: render targets with a swizzle are not handled yet (swizzle "
+              "2 3 0 1)");
     EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 2, At(0x200), 0, 0, 0}),
               "[nvn] nvnCommandBufferSetRenderTargets: colour target 1 is none, which is not handled yet");
     EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 9, At(0x200), 0, 0, 0}),

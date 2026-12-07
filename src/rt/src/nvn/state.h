@@ -114,10 +114,14 @@ struct Texture {
 struct Sampler {
     SamplerSettings settings;
 };
+struct Descriptor {
+    std::uint64_t object = 0;                         // the NVNtexture or NVNsampler
+    std::array<std::uint8_t, 4> swizzle{2, 3, 4, 5};  // a texture's view's NVNtextureSwizzle: R, G, B, A
+};
 struct DescriptorPool {         // a texture or sampler pool
     std::uint64_t address = 0;  // the descriptors' guest memory
     std::uint32_t count = 0;
-    std::map<std::uint32_t, std::uint64_t> registered{};  // ID -> the NVNtexture or NVNsampler
+    std::map<std::uint32_t, Descriptor> registered{};  // by ID
 };
 struct Window {
     std::vector<std::uint64_t> textures{};                   // the NVNtextures, as the game gave them
