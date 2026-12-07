@@ -221,4 +221,16 @@ taken, before any change listed below.
 
 ## Changes
 
-None yet: the files above are as taken.
+- `format()` of the fmt formatters is `const`, as fmt 12 calls them (yuzu built with fmt 10, which
+  Clang 23 cannot build): `common/logging/formatter.h` and, in `shader_recompiler/frontend/`,
+  `ir/attribute.h`, `ir/condition.h`, `ir/flow_test.h`, `ir/opcodes.h`, `ir/pred.h`, `ir/reg.h`,
+  `ir/type.h`, `maxwell/location.h`, `maxwell/opcodes.h`. Nothing else in a file taken changes.
+- Biwa's own files, in `biwa/` (GPL-3.0-or-later), stand in for the yuzu files not taken:
+  `common/logging/log.h` (the `LOG_*` macros, written to a sink Biwa sets; the log class is
+  dropped), `common/settings.h` (the four values the recompiler reads, at yuzu's defaults: no
+  resolution scaling, no debug output, loop safety checks on), and `log.cpp` (the sink; a failed
+  `ASSERT` or `UNREACHABLE` throws `Shader::LogicError`, so one shader fails to translate and the
+  game stops saying why, instead of aborting).
+- `CMakeLists.txt` here is Biwa's: it builds the files taken (the sources of yuzu's own list, less
+  the GLSL and GLASM back ends) as `biwa_yuzu_shader`, with yuzu's `-fbracket-depth=1024` and
+  warnings off, against fmt, Boost Container and Intrusive, and sirit (`cmake/Dependencies.cmake`).

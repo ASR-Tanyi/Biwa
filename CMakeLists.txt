@@ -31,6 +31,8 @@ include(BiwaFormat)
 include(BiwaTidy)
 include(Dependencies)
 
+add_subdirectory(third_party/yuzu)
+
 add_subdirectory(src)
 
 if(BIWA_BUILD_TESTS)

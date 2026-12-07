@@ -94,6 +94,52 @@ add_library(biwa_volk STATIC ${volk_SOURCE_DIR}/volk.c)
 target_include_directories(biwa_volk SYSTEM PUBLIC ${volk_SOURCE_DIR})
 target_link_libraries(biwa_volk PUBLIC biwa_vulkan_headers ${CMAKE_DL_LIBS})
 
+# The ported shader recompiler's dependencies (third_party/yuzu/UPSTREAM.md): fmt 12.1.0, Boost's
+# Container and Intrusive libraries (1.84.0, from the full release: Boost's CMake builds only those
+# two and what they need), and sirit, its SPIR-V emitter, with the SPIRV-Headers commit sirit pins.
+# sirit is its author's master (7b9a59b): yuzu pinned ab75463, a merge only in yuzu's own fork, now
+# gone, which differs by two subgroup instructions the recompiler does not use and by a fix master
+# has (OpImageSparseRead). Neither publishes release files.
+FetchContent_Declare(fmt
+    URL https://github.com/fmtlib/fmt/releases/download/12.1.0/fmt-12.1.0.zip
+    URL_HASH SHA256=695fd197fa5aff8fc67b5f2bbc110490a875cdf7a41686ac8512fb480fa8ada7
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+set(FMT_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(fmt)
+
+FetchContent_Declare(boost
+    URL https://github.com/boostorg/boost/releases/download/boost-1.84.0/boost-1.84.0.tar.xz
+    URL_HASH SHA256=2e64e5d79a738d0fa6fb546c6e5c2bd28f88d268a2a080546f74e5ff98f29d0e
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+set(BOOST_INCLUDE_LIBRARIES container intrusive CACHE STRING "" FORCE)
+set(BOOST_ENABLE_CMAKE ON CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(boost)
+
+FetchContent_Declare(spirv_headers
+    GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Headers.git
+    GIT_TAG 126038020c2bd47efaa942ccc364ca5353ffccde
+    SOURCE_SUBDIR none  # the headers only
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+FetchContent_MakeAvailable(spirv_headers)
+biwa_check_commit(spirv_headers 126038020c2bd47efaa942ccc364ca5353ffccde)
+
+FetchContent_Declare(sirit
+    GIT_REPOSITORY https://github.com/ReinUsesLisp/sirit.git
+    GIT_TAG 7b9a59b7c803df9f861b6d5619a75ef3e46bbed5
+    SOURCE_SUBDIR none  # built here: its own CMake wants its SPIRV-Headers submodule
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+FetchContent_MakeAvailable(sirit)
+biwa_check_commit(sirit 7b9a59b7c803df9f861b6d5619a75ef3e46bbed5)
+file(GLOB biwa_sirit_sources ${sirit_SOURCE_DIR}/src/*.cpp ${sirit_SOURCE_DIR}/src/instructions/*.cpp)
+add_library(biwa_sirit STATIC ${biwa_sirit_sources})
+target_include_directories(biwa_sirit SYSTEM PUBLIC ${sirit_SOURCE_DIR}/include ${spirv_headers_SOURCE_DIR}/include)
+target_include_directories(biwa_sirit PRIVATE ${sirit_SOURCE_DIR}/src)
+target_compile_options(biwa_sirit PRIVATE -w)
+
 if(BIWA_BUILD_TESTS)
     # GoogleTest 1.18.0
     FetchContent_Declare(googletest
