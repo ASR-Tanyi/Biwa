@@ -188,5 +188,9 @@ Pending confirmation, each checked against the first game that relies on it:
 - Block-linear sizes of mipmapped, array and 1D textures (computed by the same rules, not yet
   checked against a package that has them); 3D textures' storage, whose blocks also have a depth,
   stops. The packaged layout's other bytes are not read.
+- `NVNcounterType` `TIMESTAMP` = 0, `SAMPLES_PASSED` = 1: a report is 16 bytes, the counter's value
+  then a timestamp; Biwa writes 0 for both until it counts them. `NVN_COPY_FLAGS_LINEAR_FILTER_BIT`
+  = 1 (copies between textures scale and convert as blits). Shader scratch memory is checked, not
+  used: Biwa's shaders spill into their own.
 - `NVNcopyRegion`: x, y, z offsets, then width, height, depth, as `int`s; a copy to a buffer packs
   rows (width × 4 bytes for RGBA8) when the game set no row stride.

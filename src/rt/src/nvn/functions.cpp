@@ -74,6 +74,8 @@ constexpr char kSamplerPoolLabel[] = "nvnSamplerPoolSetDebugLabel";
 constexpr char kBufferLabel[] = "nvnBufferSetDebugLabel";
 constexpr char kTextureLabel[] = "nvnTextureSetDebugLabel";
 constexpr char kSamplerLabel[] = "nvnSamplerSetDebugLabel";
+constexpr char kSetTexturePool[] = "nvnCommandBufferSetTexturePool";
+constexpr char kSetSamplerPool[] = "nvnCommandBufferSetSamplerPool";
 constexpr char kCommandBufferLabel[] = "nvnCommandBufferSetDebugLabel";
 constexpr char kSyncLabel[] = "nvnSyncSetDebugLabel";
 
@@ -702,6 +704,16 @@ std::int32_t TextureGetHeight(Nvn& nvn, Address texture) {
     return static_cast<std::int32_t>(
         StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnTextureGetHeight").settings.height);
 }
+std::int32_t TextureGetDepth(Nvn& nvn, Address texture) {
+    const Lock lock(StateOf(nvn).mutex);
+    return static_cast<std::int32_t>(
+        StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnTextureGetDepth").settings.depth);
+}
+std::int32_t TextureGetTarget(Nvn& nvn, Address texture) {
+    const Lock lock(StateOf(nvn).mutex);
+    return static_cast<std::int32_t>(
+        StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnTextureGetTarget").settings.target);
+}
 std::int32_t TextureGetFormat(Nvn& nvn, Address texture) {
     const Lock lock(StateOf(nvn).mutex);
     return static_cast<std::int32_t>(
@@ -1085,6 +1097,14 @@ void WindowBuilderSetTextures(Nvn& /*nvn*/, Address builder, std::int32_t count,
     Store(builder + 0x10, textures);
 }
 void WindowBuilderSetNativeWindow(Nvn& /*nvn*/, Address builder, Address native) { Store(builder + 0x18, native); }
+void WindowSetPresentInterval(Nvn& nvn, Address window, std::int32_t interval) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Get<Window>(Kind::kWindow, window, "nvnWindowSetPresentInterval").present_interval = interval;
+}
+std::int32_t WindowGetPresentInterval(Nvn& nvn, Address window) {
+    const Lock lock(StateOf(nvn).mutex);
+    return StateOf(nvn).Get<Window>(Kind::kWindow, window, "nvnWindowGetPresentInterval").present_interval;
+}
 void WindowBuilderSetPresentInterval(Nvn& /*nvn*/, Address builder, std::int32_t interval) {
     Store(builder + 0x20, interval);
 }
@@ -1352,6 +1372,42 @@ void CommandBufferUpdateUniformBuffer(Nvn& nvn, Address buffer, Address uniforms
     std::memcpy(update.data.data(), sem_host(data), data_size);
     list.commands.emplace_back(std::move(update));
 }
+// Memory for shaders' spills: checked, then not kept, as Biwa's shaders spill into their own.
+void CommandBufferSetShaderScratchMemory(Nvn& nvn, Address buffer, Address pool, std::int64_t offset,
+                                         std::uint64_t size) {
+    constexpr std::string_view kFunction = "nvnCommandBufferSetShaderScratchMemory";
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, kFunction);
+    if (offset < 0) {
+        Stop(std::format("{}: offset {}", kFunction, offset));
+    }
+    PoolRange(StateOf(nvn), pool, static_cast<std::uint64_t>(offset), size, kFunction);
+}
+template <Kind kKind, std::uint64_t CommandBuffer::* kBound, const char* kName>
+void CommandBufferSetPool(Nvn& nvn, Address buffer, Address pool) {
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    Recording(state, buffer, kName);
+    state.Get<DescriptorPool>(kKind, pool, kName);
+    state.Get<CommandBuffer>(Kind::kCommandBuffer, buffer, kName).*kBound = pool;
+}
+// A counter's report: 16 bytes, its value and a timestamp, written when the GPU reaches it. Biwa
+// reports 0 for both until it counts them (docs/notes/nvn-abi.md).
+void CommandBufferReportCounter(Nvn& nvn, Address buffer, std::int32_t counter, Address address) {
+    constexpr std::string_view kFunction = "nvnCommandBufferReportCounter";
+    constexpr std::int32_t kTimestamp = 0;
+    constexpr std::int32_t kSamplesPassed = 1;
+    constexpr std::uint64_t kReportSize = 16;
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    gpu::CommandList& list = Recording(state, buffer, kFunction);
+    if (counter != kTimestamp && counter != kSamplesPassed) {
+        Stop(std::format("{}: counter {} is not handled yet", kFunction, counter));
+    }
+    State::PoolOffset target = state.PoolAt(address, kReportSize, kFunction);
+    list.commands.emplace_back(gpu::UpdateBuffer{
+        .pool = std::move(target.pool), .offset = target.offset, .data = std::vector<std::byte>(kReportSize)});
+}
 void CommandBufferBindProgram(Nvn& nvn, Address buffer, Address program, std::int32_t /*stages*/) {
     constexpr std::string_view kFunction = "nvnCommandBufferBindProgram";
     const Lock lock(StateOf(nvn).mutex);
@@ -1428,6 +1484,65 @@ struct CopyRegion {
     std::int32_t depth = 0;
 };
 
+// A region of a texture as a rectangle; stops unless it is in the texture's first layer.
+gpu::Rect RegionRect(const TextureSettings& texture, Address region, std::string_view function) {
+    const auto copy = Load<CopyRegion>(region);
+    if (copy.x < 0 || copy.y < 0 || copy.z != 0 || copy.width <= 0 || copy.height <= 0 || copy.depth != 1 ||
+        copy.x + std::int64_t{copy.width} > std::int64_t{texture.width} ||
+        copy.y + std::int64_t{copy.height} > std::int64_t{texture.height}) {
+        Stop(std::format("{}: a region of {} x {} x {} at ({}, {}, {}) of a texture of {} x {}", function, copy.width,
+                         copy.height, copy.depth, copy.x, copy.y, copy.z, texture.width, texture.height));
+    }
+    return {.x = static_cast<std::uint32_t>(copy.x),
+            .y = static_cast<std::uint32_t>(copy.y),
+            .width = static_cast<std::uint32_t>(copy.width),
+            .height = static_cast<std::uint32_t>(copy.height)};
+}
+// Clears a region of a texture; only all of it, all channels, for now.
+void CommandBufferClearTexture(Nvn& nvn, Address buffer, Address texture, Address view, Address region, Address color,
+                               std::int32_t mask) {
+    constexpr std::string_view kFunction = "nvnCommandBufferClearTexture";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    gpu::CommandList& list = Recording(state, buffer, kFunction);
+    const Texture& target = state.Get<Texture>(Kind::kTexture, texture, kFunction);
+    RequireWholeTexture(target.settings, view, kFunction);
+    const gpu::Rect rect = RegionRect(target.settings, region, kFunction);
+    if (rect.x != 0 || rect.y != 0 || rect.width != target.settings.width || rect.height != target.settings.height ||
+        mask != 0xF) {
+        Stop(std::format(
+            "{}: clears of part of a texture are not handled yet ({} x {} at ({}, {}) of {} x {}, mask "
+            "{:#x})",
+            kFunction, rect.width, rect.height, rect.x, rect.y, target.settings.width, target.settings.height, mask));
+    }
+    list.commands.emplace_back(gpu::ClearTexture{.texture = target.gpu, .color = Load<std::array<float, 4>>(color)});
+}
+// Copies a region of one texture to a region of another, scaling and converting (NVN_COPY_FLAGS_
+// LINEAR_FILTER_BIT filters linearly; no other flag is handled yet).
+void CommandBufferCopyTextureToTexture(Nvn& nvn, Address buffer, Address source, Address source_view,
+                                       Address source_region, Address destination, Address destination_view,
+                                       Address destination_region, std::int32_t flags) {
+    constexpr std::string_view kFunction = "nvnCommandBufferCopyTextureToTexture";
+    constexpr std::int32_t kLinearFilter = 1;
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    gpu::CommandList& list = Recording(state, buffer, kFunction);
+    if ((flags & ~kLinearFilter) != 0) {
+        Stop(std::format("{}: copy flags {:#x} are not handled yet", kFunction, flags));
+    }
+    const Texture& from = state.Get<Texture>(Kind::kTexture, source, kFunction);
+    const Texture& to = state.Get<Texture>(Kind::kTexture, destination, kFunction);
+    RequireWholeTexture(from.settings, source_view, kFunction);
+    RequireWholeTexture(to.settings, destination_view, kFunction);
+    if (FormatOf(from.settings.format, kFunction).block != 1 || FormatOf(to.settings.format, kFunction).block != 1) {
+        Stop(std::format("{}: copies of compressed textures are not handled yet", kFunction));
+    }
+    list.commands.emplace_back(gpu::BlitTexture{.source = from.gpu,
+                                                .from = RegionRect(from.settings, source_region, kFunction),
+                                                .destination = to.gpu,
+                                                .to = RegionRect(to.settings, destination_region, kFunction),
+                                                .linear = (flags & kLinearFilter) != 0});
+}
 void CommandBufferCopyTextureToBuffer(Nvn& nvn, Address buffer, Address texture, Address view, Address region,
                                       Address destination, std::int32_t flags) {
     constexpr std::string_view kFunction = "nvnCommandBufferCopyTextureToBuffer";
@@ -1442,22 +1557,14 @@ void CommandBufferCopyTextureToBuffer(Nvn& nvn, Address buffer, Address texture,
     if (format.block != 1) {
         Stop(std::format("{}: copies of compressed textures are not handled yet", kFunction));
     }
-    const auto copy = Load<CopyRegion>(region);
-    const auto width = static_cast<std::int64_t>(source.settings.width);
-    const auto height = static_cast<std::int64_t>(source.settings.height);
-    if (copy.x < 0 || copy.y < 0 || copy.z != 0 || copy.width <= 0 || copy.height <= 0 || copy.depth != 1 ||
-        copy.x + std::int64_t{copy.width} > width || copy.y + std::int64_t{copy.height} > height) {
-        Stop(std::format("{}: a region of {} x {} x {} at ({}, {}, {}) of a texture of {} x {}", kFunction, copy.width,
-                         copy.height, copy.depth, copy.x, copy.y, copy.z, width, height));
-    }
-    const std::uint64_t size = std::uint64_t{format.bytes} * static_cast<std::uint64_t>(copy.width) *
-                               static_cast<std::uint64_t>(copy.height);  // rows packed
+    const gpu::Rect rect = RegionRect(source.settings, region, kFunction);
+    const std::uint64_t size = std::uint64_t{format.bytes} * rect.width * rect.height;  // rows packed
     State::PoolOffset target = state.PoolAt(destination, size, kFunction);
     list.commands.emplace_back(gpu::CopyTextureToBuffer{.texture = source.gpu,
-                                                        .x = static_cast<std::uint32_t>(copy.x),
-                                                        .y = static_cast<std::uint32_t>(copy.y),
-                                                        .width = static_cast<std::uint32_t>(copy.width),
-                                                        .height = static_cast<std::uint32_t>(copy.height),
+                                                        .x = rect.x,
+                                                        .y = rect.y,
+                                                        .width = rect.width,
+                                                        .height = rect.height,
                                                         .pool = std::move(target.pool),
                                                         .offset = target.offset});
 }
@@ -1889,6 +1996,8 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnTextureGetWidth", TextureGetWidth),
     BIWA_NVN("nvnTextureGetHeight", TextureGetHeight),
     BIWA_NVN("nvnTextureGetFormat", TextureGetFormat),
+    BIWA_NVN("nvnTextureGetDepth", TextureGetDepth),
+    BIWA_NVN("nvnTextureGetTarget", TextureGetTarget),
     BIWA_NVN("nvnSamplerBuilderSetDevice", BuilderSetDevice),
     BIWA_NVN("nvnSamplerBuilderSetDefaults", SamplerBuilderSetDefaults),
     BIWA_NVN("nvnSamplerBuilderSetMinMagFilter", SamplerBuilderSetMinMagFilter),
@@ -1926,6 +2035,8 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnWindowBuilderSetTextures", WindowBuilderSetTextures),
     BIWA_NVN("nvnWindowBuilderSetNativeWindow", WindowBuilderSetNativeWindow),
     BIWA_NVN("nvnWindowBuilderSetPresentInterval", WindowBuilderSetPresentInterval),
+    BIWA_NVN("nvnWindowSetPresentInterval", WindowSetPresentInterval),
+    BIWA_NVN("nvnWindowGetPresentInterval", WindowGetPresentInterval),
     BIWA_NVN("nvnWindowInitialize", WindowInitialize),
     BIWA_NVN("nvnWindowFinalize", WindowFinalize),
     BIWA_NVN("nvnWindowAcquireTexture", WindowAcquireTexture),
@@ -1951,6 +2062,14 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnCommandBufferCopyTextureToBuffer", CommandBufferCopyTextureToBuffer),
     BIWA_NVN("nvnCommandBufferBarrier", CommandBufferBarrier),
     BIWA_NVN("nvnCommandBufferBindProgram", CommandBufferBindProgram),
+    BIWA_NVN("nvnCommandBufferSetShaderScratchMemory", CommandBufferSetShaderScratchMemory),
+    BIWA_NVN("nvnCommandBufferSetTexturePool",
+             (CommandBufferSetPool<Kind::kTexturePool, &CommandBuffer::texture_pool, kSetTexturePool>)),
+    BIWA_NVN("nvnCommandBufferSetSamplerPool",
+             (CommandBufferSetPool<Kind::kSamplerPool, &CommandBuffer::sampler_pool, kSetSamplerPool>)),
+    BIWA_NVN("nvnCommandBufferReportCounter", CommandBufferReportCounter),
+    BIWA_NVN("nvnCommandBufferClearTexture", CommandBufferClearTexture),
+    BIWA_NVN("nvnCommandBufferCopyTextureToTexture", CommandBufferCopyTextureToTexture),
     BIWA_NVN("nvnCommandBufferBindUniformBuffer", CommandBufferBindUniformBuffer),
     BIWA_NVN("nvnCommandBufferSetViewport", CommandBufferSetViewport),
     BIWA_NVN("nvnCommandBufferSetScissor", CommandBufferSetScissor),

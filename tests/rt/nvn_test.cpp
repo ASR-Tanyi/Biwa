@@ -893,6 +893,70 @@ TEST_F(NvnTest, RecordingCopiesWhatTheCallerGives) {
 
 // Retail games finalise transient objects after recording commands that name them and before
 // submitting: the lists keep them.
+// Clears and copies of textures, counters' reports, and what draws will read from.
+TEST_F(NvnTest, RecordsTextureClearsCopiesAndCounters) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t first = Texture(device, pool, At(0xA00), 0);
+    const std::uint64_t second = Texture(device, pool, At(0xB00), 0x200);
+    const std::uint64_t textures = At(0x600 + 0x100);
+    ASSERT_EQ(Call("nvnTexturePoolInitialize", {textures, pool, 0x1000, 8}), 1U);
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    Call("nvnCommandBufferSetShaderScratchMemory", {commands, pool, 0x2000, 0x1000});
+    Call("nvnCommandBufferSetTexturePool", {commands, textures});
+    EXPECT_EQ(nvn_->state().Get<nvn::CommandBuffer>(nvn::Kind::kCommandBuffer, commands, "test").texture_pool,
+              textures);
+    Call("nvnCommandBufferReportCounter", {commands, 1, kPoolStorage + 0x40});  // SAMPLES_PASSED
+
+    const std::uint64_t region = At(0x300);  // x, y, z, width, height, depth
+    const auto set_region = [&](std::int32_t x, std::int32_t y, std::int32_t width, std::int32_t height) {
+        const std::array<std::int32_t, 6> fields = {x, y, 0, width, height, 1};
+        std::memcpy(sem_host(region), fields.data(), sizeof fields);
+    };
+    set_region(0, 0, 16, 8);
+    const std::uint64_t color = At(0x320);
+    const std::array<float, 4> rgba = {0.25F, 0.5F, 0.75F, 1.0F};
+    std::memcpy(sem_host(color), rgba.data(), sizeof rgba);
+    Call("nvnCommandBufferClearTexture", {commands, first, 0, region, color, 0xF});
+    const std::uint64_t to = At(0x340);
+    std::memcpy(sem_host(to), sem_host(region), 24);
+    set_region(4, 2, 8, 4);
+    Call("nvnCommandBufferCopyTextureToTexture", {commands, first, 0, region, second, 0, to, 1});  // LINEAR_FILTER
+    const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
+
+    const std::vector<biwa::gpu::Command>& list = nvn_->state().lists.at(handle)->commands;
+    ASSERT_EQ(list.size(), 3U);
+    const auto& report = std::get<biwa::gpu::UpdateBuffer>(list[0]);
+    EXPECT_EQ(report.offset, 0x40U);
+    EXPECT_EQ(report.data, std::vector<std::byte>(16));
+    const auto& clear = std::get<biwa::gpu::ClearTexture>(list[1]);
+    EXPECT_EQ(clear.texture, GpuTexture(first));
+    EXPECT_EQ(clear.color, rgba);
+    const auto& blit = std::get<biwa::gpu::BlitTexture>(list[2]);
+    EXPECT_EQ(blit.source, GpuTexture(first));
+    EXPECT_EQ(blit.destination, GpuTexture(second));
+    EXPECT_EQ(blit.from.x, 4U);
+    EXPECT_EQ(blit.from.height, 4U);
+    EXPECT_EQ(blit.to.width, 16U);
+    EXPECT_TRUE(blit.linear);
+
+    Call("nvnCommandBufferBeginRecording", {commands});
+    EXPECT_EQ(Stops("nvnCommandBufferClearTexture", {commands, first, 0, region, color, 0xF}),
+              "[nvn] nvnCommandBufferClearTexture: clears of part of a texture are not handled yet (8 x 4 at (4, 2) "
+              "of 16 x 8, mask 0xf)");
+    EXPECT_EQ(Stops("nvnCommandBufferCopyTextureToTexture", {commands, first, 0, region, second, 0, to, 4}),
+              "[nvn] nvnCommandBufferCopyTextureToTexture: copy flags 0x4 are not handled yet");
+    EXPECT_EQ(Stops("nvnCommandBufferReportCounter", {commands, 2, kPoolStorage}),
+              "[nvn] nvnCommandBufferReportCounter: counter 2 is not handled yet");
+    EXPECT_EQ(
+        Stops("nvnCommandBufferSetSamplerPool", {commands, textures}),
+        std::format("[nvn] nvnCommandBufferSetSamplerPool: {:#x} is not an initialized NVNsamplerPool", textures));
+    EXPECT_EQ(Call("nvnTextureGetDepth", {first}), 1U);
+    EXPECT_EQ(Call("nvnTextureGetTarget", {first}), 1U);
+}
+
 TEST_F(NvnTest, RecordedCommandsKeepWhatTheyName) {
     const std::uint64_t device = Device();
     const std::uint64_t pool = MemoryPool(device);
@@ -1193,6 +1257,8 @@ TEST_F(NvnTest, GivesAWindowsTexturesInTurn) {
     EXPECT_EQ(made.native_window, 0x1234'5000U);
     EXPECT_EQ(made.present_interval, 1);  // SetDefaults' interval
     EXPECT_EQ(made.presented.at(2), GpuTexture(textures[2]));
+    Call("nvnWindowSetPresentInterval", {window, 2});
+    EXPECT_EQ(Call("nvnWindowGetPresentInterval", {window}), 2U);
 
     const std::uint64_t sync = At(0x80);
     ASSERT_EQ(Call("nvnSyncInitialize", {sync, device}), 1U);

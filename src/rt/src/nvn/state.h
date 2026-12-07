@@ -141,6 +141,9 @@ struct CommandBuffer {
     // its own, never into that memory, so the callback is never called.
     std::uint64_t memory_callback = 0;
     std::uint64_t memory_callback_data = 0;
+    // The texture and sampler pools the draws recorded next read their descriptors from.
+    std::uint64_t texture_pool = 0;
+    std::uint64_t sampler_pool = 0;
 };
 struct Program {
     std::shared_ptr<gpu::Program> gpu{};  // none until nvnProgramSetShaders
