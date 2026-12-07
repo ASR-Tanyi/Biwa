@@ -132,8 +132,8 @@ Confirmed against NVN:
 
 - `nvnDeviceGetInteger`: descriptor sizes (32 bytes each), reserved texture and sampler
   descriptors (256 each).
-- `NVN_FORMAT_RGBA8` = 37, `NVN_FORMAT_RGBA8_SRGB` = 56, `NVN_TEXTURE_TARGET_2D` = 1, `NVN_DEPTH_FUNC_LESS` = 2 (a depth-stencil
-  state's default).
+- `NVN_FORMAT_RGBA8` = 37, `NVN_FORMAT_RGBA8_SRGB` = 56, `NVN_TEXTURE_TARGET_2D` = 1,
+  `NVN_DEPTH_FUNC_LESS` = 2 (a depth-stencil state's default).
 
 Pending confirmation, each checked against the first game that relies on it:
 
@@ -150,6 +150,10 @@ Pending confirmation, each checked against the first game that relies on it:
   mode, `UNCORRELATED` overlap, premultiplied source and normalized destination on (GL's
   defaults); `NVNblendFunc` `ZERO` = 1, `ONE` = 2, `NVNblendEquation` `ADD` = 1 (from the SDK's
   enums).
+- `NVNdepthStencilState`'s defaults: depth test off, depth write on, `LESS`, stencil test off,
+  `ALWAYS` for both faces, `KEEP` for every op (GL's defaults); `NVNstencilFunc` `ALWAYS` = 8,
+  `NVNstencilOp` `KEEP` = 1, `NVNface` `FRONT` = 1, `BACK` = 2, `FRONT_AND_BACK` = 3 (from the
+  SDK's enums).
 - `NVNsyncCondition`: `ALL_GPU_COMMANDS_COMPLETE` = 0, `GRAPHICS_WORLD_SPACE_COMPLETE` = 1 (Biwa waits
   for the whole submission for both). `NVNsyncWaitResult`: `ALREADY_SIGNALED` = 0,
   `CONDITION_SATISFIED` = 1, `TIMEOUT_EXPIRED` = 2, `FAILED` = 3.

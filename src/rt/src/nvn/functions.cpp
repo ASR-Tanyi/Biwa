@@ -1292,12 +1292,47 @@ void ChannelMaskStateGetChannelMask(Nvn& /*nvn*/, Address state, std::int32_t in
     Store(a, static_cast<std::int32_t>((mask >> 3) & 1));
 }
 
-// NVNdepthStencilState (8 bytes): 0x0 depth test, 0x1 depth write, 0x4 the depth function.
-constexpr std::int32_t kDepthFuncLess = 2;  // NVNdepthFunc (pending confirmation)
+// NVNdepthStencilState (8 bytes): 0x0 depth test, 0x1 depth write, 0x2 the depth function, 0x3
+// stencil test; then nibbles, low first: 0x4 the front and back stencil functions, 0x5 the front
+// fail and depth-fail ops, 0x6 the front depth-pass and back fail ops, 0x7 the back depth-fail and
+// depth-pass ops. NVNdepthFunc, NVNstencilFunc and NVNstencilOp all lie in 1..8.
+constexpr std::uint8_t kDepthFuncLess = 2;
+constexpr std::uint8_t kStencilFuncAlways = 8;
+constexpr std::uint8_t kStencilOpKeep = 1;
+constexpr std::int32_t kFaceFront = 1;
+constexpr std::int32_t kFaceBack = 2;
+
+// A stencil setting as a nibble: 1..8, else a stop.
+std::uint8_t StencilNibble(std::int32_t value, std::string_view function) {
+    if (value < 1 || value > 8) {
+        Stop(std::format("{}: value {} is not an NVN stencil function or op", function, value));
+    }
+    return static_cast<std::uint8_t>(value);
+}
+// The faces a setter changes: front, back or both; a getter's face must be one of them.
+std::int32_t StencilFaces(std::int32_t face, std::string_view function) {
+    if (face < kFaceFront || face > (kFaceFront | kFaceBack)) {
+        Stop(std::format("{}: face {}", function, face));
+    }
+    return face;
+}
+// Nibble `index` (0 = 0x4's low, 7 = 0x7's high) of the state.
+std::uint8_t StencilGet(Address state, unsigned index) {
+    return static_cast<std::uint8_t>((Load<std::uint32_t>(state + 0x4) >> (4 * index)) & 0xF);
+}
+void StencilSet(Address state, unsigned index, std::uint8_t value) {
+    const std::uint32_t shift = 4 * index;
+    Store(state + 0x4, (Load<std::uint32_t>(state + 0x4) & ~(0xFU << shift)) | (std::uint32_t{value} << shift));
+}
+
 void DepthStencilStateSetDefaults(Nvn& /*nvn*/, Address state) {
-    Store(state, std::uint64_t{0});
-    Store(state + 0x1, std::uint8_t{1});
-    Store(state + 0x4, kDepthFuncLess);
+    Store(state, std::array<std::uint8_t, 4>{0, 1, kDepthFuncLess, 0});
+    for (unsigned index = 0; index < 2; ++index) {
+        StencilSet(state, index, kStencilFuncAlways);
+    }
+    for (unsigned index = 2; index < 8; ++index) {
+        StencilSet(state, index, kStencilOpKeep);
+    }
 }
 void DepthStencilStateSetDepthTestEnable(Nvn& /*nvn*/, Address state, std::int32_t enable) {
     Store(state, static_cast<std::uint8_t>(enable != 0 ? 1 : 0));
@@ -1309,8 +1344,52 @@ void DepthStencilStateSetDepthWriteEnable(Nvn& /*nvn*/, Address state, std::int3
 std::int32_t DepthStencilStateGetDepthWriteEnable(Nvn& /*nvn*/, Address state) {
     return Load<std::uint8_t>(state + 0x1);
 }
-void DepthStencilStateSetDepthFunc(Nvn& /*nvn*/, Address state, std::int32_t function) { Store(state + 0x4, function); }
-std::int32_t DepthStencilStateGetDepthFunc(Nvn& /*nvn*/, Address state) { return Load<std::int32_t>(state + 0x4); }
+void DepthStencilStateSetDepthFunc(Nvn& /*nvn*/, Address state, std::int32_t function) {
+    Store(state + 0x2, StencilNibble(function, "nvnDepthStencilStateSetDepthFunc"));
+}
+std::int32_t DepthStencilStateGetDepthFunc(Nvn& /*nvn*/, Address state) { return Load<std::uint8_t>(state + 0x2); }
+void DepthStencilStateSetStencilTestEnable(Nvn& /*nvn*/, Address state, std::int32_t enable) {
+    Store(state + 0x3, static_cast<std::uint8_t>(enable != 0 ? 1 : 0));
+}
+std::int32_t DepthStencilStateGetStencilTestEnable(Nvn& /*nvn*/, Address state) {
+    return Load<std::uint8_t>(state + 0x3);
+}
+void DepthStencilStateSetStencilFunc(Nvn& /*nvn*/, Address state, std::int32_t face, std::int32_t function) {
+    constexpr std::string_view kFunction = "nvnDepthStencilStateSetStencilFunc";
+    const std::int32_t faces = StencilFaces(face, kFunction);
+    const std::uint8_t value = StencilNibble(function, kFunction);
+    if ((faces & kFaceFront) != 0) {
+        StencilSet(state, 0, value);
+    }
+    if ((faces & kFaceBack) != 0) {
+        StencilSet(state, 1, value);
+    }
+}
+std::int32_t DepthStencilStateGetStencilFunc(Nvn& /*nvn*/, Address state, std::int32_t face) {
+    return StencilGet(state, StencilFaces(face, "nvnDepthStencilStateGetStencilFunc") == kFaceBack ? 1 : 0);
+}
+void DepthStencilStateSetStencilOp(Nvn& /*nvn*/, Address state, std::int32_t face, std::int32_t fail,
+                                   std::int32_t depth_fail, std::int32_t depth_pass) {
+    constexpr std::string_view kFunction = "nvnDepthStencilStateSetStencilOp";
+    const std::int32_t faces = StencilFaces(face, kFunction);
+    const std::array<std::uint8_t, 3> ops = {StencilNibble(fail, kFunction), StencilNibble(depth_fail, kFunction),
+                                             StencilNibble(depth_pass, kFunction)};
+    for (unsigned i = 0; i < 3; ++i) {
+        if ((faces & kFaceFront) != 0) {
+            StencilSet(state, 2 + i, ops[i]);
+        }
+        if ((faces & kFaceBack) != 0) {
+            StencilSet(state, 5 + i, ops[i]);
+        }
+    }
+}
+void DepthStencilStateGetStencilOp(Nvn& /*nvn*/, Address state, std::int32_t face, Address fail, Address depth_fail,
+                                   Address depth_pass) {
+    const unsigned first = StencilFaces(face, "nvnDepthStencilStateGetStencilOp") == kFaceBack ? 5 : 2;
+    Store(fail, std::int32_t{StencilGet(state, first)});
+    Store(depth_fail, std::int32_t{StencilGet(state, first + 1)});
+    Store(depth_pass, std::int32_t{StencilGet(state, first + 2)});
+}
 
 // NVNvertexAttribState (4 bytes): format in bits 0-11, stream in 12-16, relative offset in 17-31.
 void VertexAttribStateSetDefaults(Nvn& /*nvn*/, Address state) { Store(state, std::uint32_t{0}); }
@@ -1492,6 +1571,12 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnBlendStateSetAdvancedNormalizedDst", BlendStateSetAdvancedFlag<kBlendNormalizedDestination>),
     BIWA_NVN("nvnBlendStateGetAdvancedNormalizedDst", BlendStateGetAdvancedFlag<kBlendNormalizedDestination>),
     BIWA_NVN("nvnDepthStencilStateSetDefaults", DepthStencilStateSetDefaults),
+    BIWA_NVN("nvnDepthStencilStateSetStencilTestEnable", DepthStencilStateSetStencilTestEnable),
+    BIWA_NVN("nvnDepthStencilStateGetStencilTestEnable", DepthStencilStateGetStencilTestEnable),
+    BIWA_NVN("nvnDepthStencilStateSetStencilFunc", DepthStencilStateSetStencilFunc),
+    BIWA_NVN("nvnDepthStencilStateGetStencilFunc", DepthStencilStateGetStencilFunc),
+    BIWA_NVN("nvnDepthStencilStateSetStencilOp", DepthStencilStateSetStencilOp),
+    BIWA_NVN("nvnDepthStencilStateGetStencilOp", DepthStencilStateGetStencilOp),
     BIWA_NVN("nvnDepthStencilStateSetDepthTestEnable", DepthStencilStateSetDepthTestEnable),
     BIWA_NVN("nvnDepthStencilStateGetDepthTestEnable", DepthStencilStateGetDepthTestEnable),
     BIWA_NVN("nvnDepthStencilStateSetDepthWriteEnable", DepthStencilStateSetDepthWriteEnable),

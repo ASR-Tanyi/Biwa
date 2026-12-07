@@ -558,6 +558,40 @@ TEST_F(NvnTest, KeepsABlendStatesSettingsInItsEightBytes) {
     EXPECT_EQ(sem_read(state + 8, 8), 0xAAAA'AAAA'AAAA'AAAAU);
 }
 
+TEST_F(NvnTest, KeepsADepthStencilStatesSettingsPerFace) {
+    const std::uint64_t state = At(0x400);
+    const auto out = [&](std::uint64_t at) { return static_cast<std::int32_t>(sem_read(At(0x500 + at), 4)); };
+    const auto ops = [&](std::uint64_t face) {
+        Call("nvnDepthStencilStateGetStencilOp", {state, face, At(0x500), At(0x504), At(0x508)});
+        return std::array<std::int32_t, 3>{out(0), out(4), out(8)};
+    };
+    sem_write(state + 8, 8, 0xAAAA'AAAA'AAAA'AAAA);  // past it: untouched
+    Call("nvnDepthStencilStateSetDefaults", {state});
+    EXPECT_EQ(Call("nvnDepthStencilStateGetDepthFunc", {state}), 2U);  // LESS
+    EXPECT_EQ(Call("nvnDepthStencilStateGetStencilTestEnable", {state}), 0U);
+    EXPECT_EQ(Call("nvnDepthStencilStateGetStencilFunc", {state, 1}), 8U);  // ALWAYS
+    EXPECT_EQ(Call("nvnDepthStencilStateGetStencilFunc", {state, 2}), 8U);
+    EXPECT_EQ(ops(1), (std::array<std::int32_t, 3>{1, 1, 1}));  // KEEP
+    Call("nvnDepthStencilStateSetStencilTestEnable", {state, 1});
+    Call("nvnDepthStencilStateSetDepthFunc", {state, 7});           // GEQUAL
+    Call("nvnDepthStencilStateSetStencilFunc", {state, 3, 3});      // both faces EQUAL
+    Call("nvnDepthStencilStateSetStencilFunc", {state, 2, 6});      // back NOTEQUAL
+    Call("nvnDepthStencilStateSetStencilOp", {state, 1, 2, 3, 4});  // front ZERO, REPLACE, INCR
+    Call("nvnDepthStencilStateSetStencilOp", {state, 2, 8, 7, 6});  // back DECR_WRAP, INCR_WRAP, INVERT
+    EXPECT_EQ(Call("nvnDepthStencilStateGetStencilTestEnable", {state}), 1U);
+    EXPECT_EQ(Call("nvnDepthStencilStateGetDepthFunc", {state}), 7U);
+    EXPECT_EQ(Call("nvnDepthStencilStateGetDepthWriteEnable", {state}), 1U);
+    EXPECT_EQ(Call("nvnDepthStencilStateGetStencilFunc", {state, 1}), 3U);
+    EXPECT_EQ(Call("nvnDepthStencilStateGetStencilFunc", {state, 2}), 6U);
+    EXPECT_EQ(ops(1), (std::array<std::int32_t, 3>{2, 3, 4}));
+    EXPECT_EQ(ops(2), (std::array<std::int32_t, 3>{8, 7, 6}));
+    EXPECT_EQ(sem_read(state + 8, 8), 0xAAAA'AAAA'AAAA'AAAAU);
+    EXPECT_EQ(Stops("nvnDepthStencilStateSetStencilOp", {state, 1, 9, 1, 1}),
+              "[nvn] nvnDepthStencilStateSetStencilOp: value 9 is not an NVN stencil function or op");
+    EXPECT_EQ(Stops("nvnDepthStencilStateSetStencilFunc", {state, 0, 1}),
+              "[nvn] nvnDepthStencilStateSetStencilFunc: face 0");
+}
+
 TEST_F(NvnTest, MakesRgba8SrgbTexturesOfFourBytesATexel) {
     const std::uint64_t builder = At(0x800);
     Call("nvnTextureBuilderSetDefaults", {builder});
