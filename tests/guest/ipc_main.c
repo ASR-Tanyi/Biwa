@@ -279,6 +279,22 @@ int main(void) {
     sized.out_sizes[1] = 4;
     reply = CallDomainWith(test2, &sized, 1, 14, &none, 1, 4);
     CHECK(67, reply.svc == kSuccess && Get32(reply.out) == (2u | (4u << 16)) && Same((uint64_t)out + 16, "wxyz", 4));
+    // A clone of a domain's session is another session of the same domain (the SDK's session pools
+    // clone with CloneCurrentObjectEx): objects made through either are the other's too, and the
+    // domain outlives the clone's closing.
+    reply = Control(test2, 4, 0, 0);
+    const uint32_t twin = reply.moves[0];
+    const int cloned = reply.result == kSuccess && reply.nmoves == 1;
+    reply = CallDomain(twin, 1, 5, 0, 0, 0);
+    const uint32_t shared = reply.object;
+    const int made = reply.result == kSuccess && reply.objects == 1 && shared > second;
+    reply = CallDomain(test2, shared, 0, 0, 0, 4);
+    const int seen = reply.result == kSuccess && U32(&reply) == 1;
+    reply = CallDomain(twin, shared, 0, 0, 0, 4);
+    CHECK(68, cloned && made && seen && reply.result == kSuccess && U32(&reply) == 2);
+    CHECK(69, CloseHandle(twin) == kSuccess);
+    reply = CallDomain(test2, shared, 0, 0, 0, 4);
+    CHECK(73, reply.result == kSuccess && U32(&reply) == 3);
 
     // The guest's own buffer: whole pages.
     Cmif((uint32_t*)user_buffer, &plain, 0, numbers, 8, 0, 0);

@@ -91,17 +91,18 @@ bool BuffersUsable(const Kernel& kernel, const hipc::Message& request) {
 
 // The reply's handles in the client's table: copies, then moves (the objects given as sessions
 // first, as clients read them).
-hipc::Message ReplyHeader(Kernel& kernel, std::uint16_t tag, IpcContext::Reply& reply, bool domain,
-                          std::vector<std::uint32_t>& object_ids, Session& session) {
+hipc::Message ReplyHeader(Kernel& kernel, std::uint16_t tag, IpcContext::Reply& reply, Domain* domain,
+                          std::vector<std::uint32_t>& object_ids) {
     hipc::Message header;
     header.tag = tag;
     for (std::shared_ptr<KernelObject>& object : reply.copies) {
         header.copy_handles.push_back(AddHandle(kernel, std::move(object)));
     }
     for (std::shared_ptr<ServiceObject>& object : reply.objects) {
-        if (domain) {
-            const std::uint32_t id = session.next_object++;
-            session.objects.emplace(id, std::move(object));
+        if (domain != nullptr) {
+            const std::scoped_lock lock(domain->mutex);
+            const std::uint32_t id = domain->next_object++;
+            domain->objects.emplace(id, std::move(object));
             object_ids.push_back(id);
         } else {
             header.move_handles.push_back(AddHandle(kernel, std::make_shared<Session>(std::move(object))));
@@ -169,21 +170,21 @@ std::optional<std::vector<hipc::Pointer>> SendPointers(const IpcContext::Reply& 
 
 // A CMIF reply: padding to the first 16-byte boundary, the domain's header, "SFCO" with the
 // result, the outputs, the domain's new object IDs. Returns svcSendSyncRequest's result.
-std::uint32_t WriteCmifReply(Kernel& kernel, Session& session, IpcContext::Reply reply, bool domain,
-                             const ReplyTo& to) {
-    const std::size_t raw_offset = ReplyRawOffset(reply, domain);
+std::uint32_t WriteCmifReply(Kernel& kernel, IpcContext::Reply reply, Domain* domain, const ReplyTo& to) {
+    const bool in_domain = domain != nullptr;
+    const std::size_t raw_offset = ReplyRawOffset(reply, in_domain);
     const std::size_t padding = Align16(raw_offset) - raw_offset;
-    const std::size_t raw_size = padding + (domain ? kDomainHeader : 0) + kCmifHeader + reply.out.size() +
-                                 (domain ? 4 * reply.objects.size() : 0);
+    const std::size_t raw_size = padding + (in_domain ? kDomainHeader : 0) + kCmifHeader + reply.out.size() +
+                                 (in_domain ? 4 * reply.objects.size() : 0);
     std::optional<std::vector<hipc::Pointer>> pointers = SendPointers(reply, to, raw_offset, raw_size);
     if (!pointers) {
         return kResultOutOfResource;
     }
     std::vector<std::uint32_t> object_ids;
-    hipc::Message header = ReplyHeader(kernel, 0, reply, domain, object_ids, session);
+    hipc::Message header = ReplyHeader(kernel, 0, reply, domain, object_ids);
     header.pointers = std::move(*pointers);
     std::vector<std::byte> raw(padding);
-    if (domain) {
+    if (in_domain) {
         Append(raw, static_cast<std::uint32_t>(object_ids.size()));
         raw.resize(raw.size() + kDomainHeader - 4);
     }
@@ -240,7 +241,8 @@ std::uint32_t ServeCmif(Kernel& kernel, Session& session, const ReplyTo& to, std
     std::vector<std::shared_ptr<ServiceObject>> in_objects;
     std::size_t sizes_base = kSizesBase;
     std::size_t end = raw_end;
-    if (session.domain) {
+    if (session.domain != nullptr) {
+        Domain& domain = *session.domain;
         if (at + kDomainHeader > raw_end) {
             StopRequest("a domain request without its domain header");
         }
@@ -250,14 +252,18 @@ std::uint32_t ServeCmif(Kernel& kernel, Session& session, const ReplyTo& to, std
         const auto id = Load<std::uint32_t>(bytes, at + 4);
         at += kDomainHeader;
         if (type == kDomainClose) {
-            session.objects.erase(id);
-            return WriteCmifReply(kernel, session, {}, true, to);
+            {
+                const std::scoped_lock lock(domain.mutex);
+                domain.objects.erase(id);
+            }
+            return WriteCmifReply(kernel, {}, &domain, to);
         }
         if (type != kDomainSend) {
             StopRequest(std::format("domain request type {}", type));
         }
-        const auto found = session.objects.find(id);
-        if (found == session.objects.end()) {
+        const std::scoped_lock lock(domain.mutex);
+        const auto found = domain.objects.find(id);
+        if (found == domain.objects.end()) {
             StopRequest(std::format("a request to object {} of a {} domain, which has no such object", id,
                                     session.object->Name()));
         }
@@ -270,8 +276,8 @@ std::uint32_t ServeCmif(Kernel& kernel, Session& session, const ReplyTo& to, std
         }
         for (std::size_t i = 0; i < in_count; ++i) {
             const auto in_id = Load<std::uint32_t>(bytes, end + (4 * i));
-            const auto in_object = session.objects.find(in_id);
-            if (in_object == session.objects.end()) {
+            const auto in_object = domain.objects.find(in_id);
+            if (in_object == domain.objects.end()) {
                 StopRequest(std::format("in-object {} of a request to a {} domain, which has no such object", in_id,
                                         session.object->Name()));
             }
@@ -288,7 +294,7 @@ std::uint32_t ServeCmif(Kernel& kernel, Session& session, const ReplyTo& to, std
     IpcContext ctx(kernel, request, bytes.subspan(at, end - at), command, pid, std::move(handles.copied),
                    std::move(handles.moved), std::move(in_objects), bytes.subspan(sizes_at, raw_end - sizes_at));
     target->Invoke(ctx);
-    return WriteCmifReply(kernel, session, ctx.TakeReply(), session.domain, to);
+    return WriteCmifReply(kernel, ctx.TakeReply(), session.domain.get(), to);
 }
 
 std::uint32_t ServeControl(Kernel& kernel, Session& session, const ReplyTo& to) {
@@ -303,30 +309,36 @@ std::uint32_t ServeControl(Kernel& kernel, Session& session, const ReplyTo& to) 
     IpcContext::Reply reply;
     const auto out = [&](const auto& value) { Append(reply.out, value); };
     switch (command) {
-        case kConvertCurrentObjectToDomain:
-            if (session.domain) {
+        case kConvertCurrentObjectToDomain: {
+            if (session.domain != nullptr) {
                 StopRequest(std::format("converting a {} session that is a domain already", session.object->Name()));
             }
-            session.domain = true;
-            session.objects.emplace(session.next_object, session.object);
-            out(session.next_object++);
+            auto domain = std::make_shared<Domain>();
+            domain->objects.emplace(domain->next_object, session.object);
+            out(domain->next_object++);
+            session.domain = std::move(domain);
             break;
+        }
         case kCopyFromCurrentDomain: {
             const auto id = Load<std::uint32_t>(parameters, 0);
-            const auto found = session.objects.find(id);
-            if (!session.domain || found == session.objects.end()) {
+            std::shared_ptr<ServiceObject> object;
+            if (session.domain != nullptr) {
+                const std::scoped_lock lock(session.domain->mutex);
+                const auto found = session.domain->objects.find(id);
+                if (found != session.domain->objects.end()) {
+                    object = found->second;
+                }
+            }
+            if (object == nullptr) {
                 StopRequest(std::format("copying object {} out of a {} session, which has no such object", id,
                                         session.object->Name()));
             }
-            reply.moves.push_back(std::make_shared<Session>(found->second));
+            reply.moves.push_back(std::make_shared<Session>(std::move(object)));
             break;
         }
         case kCloneCurrentObject:
-        case kCloneCurrentObjectEx:
-            if (session.domain) {
-                StopRequest(std::format("cloning a {} session that is a domain", session.object->Name()));
-            }
-            reply.moves.push_back(std::make_shared<Session>(session.object));
+        case kCloneCurrentObjectEx:  // a domain's clone is another session of the same domain
+            reply.moves.push_back(std::make_shared<Session>(session.object, session.domain));
             break;
         case kQueryPointerBufferSize:
             out(session.object->PointerBufferSize());
@@ -334,7 +346,7 @@ std::uint32_t ServeControl(Kernel& kernel, Session& session, const ReplyTo& to) 
         default:
             StopRequest(std::format("CMIF control command {} (to {})", command, session.object->Name()));
     }
-    return WriteCmifReply(kernel, session, std::move(reply), false, to);
+    return WriteCmifReply(kernel, std::move(reply), nullptr, to);
 }
 
 std::uint32_t ServeTipc(Kernel& kernel, Session& session, const ReplyTo& to, std::uint64_t pid, Translated handles) {
@@ -355,7 +367,7 @@ std::uint32_t ServeTipc(Kernel& kernel, Session& session, const ReplyTo& to, std
         return kResultOutOfResource;
     }
     std::vector<std::uint32_t> unused;
-    hipc::Message header = ReplyHeader(kernel, request.tag, reply, false, unused, session);
+    hipc::Message header = ReplyHeader(kernel, request.tag, reply, nullptr, unused);
     header.pointers = std::move(*pointers);
     std::vector<std::byte> raw;
     Append(raw, reply.result);

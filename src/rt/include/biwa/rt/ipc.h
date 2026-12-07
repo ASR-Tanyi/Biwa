@@ -59,18 +59,26 @@ class ServiceObject {
     [[nodiscard]] virtual bool SpeaksTipc() const { return false; }
 };
 
+// A domain: the objects its sessions name by ID, the converted session's own object first.
+// ConvertCurrentObjectToDomain makes one; a clone of one of its sessions (CloneCurrentObject) is
+// another session of the same domain, as the SDK's client session pools expect.
+struct Domain {
+    std::mutex mutex;  // guards the fields below; taken while a session's mutex is held, never the other way
+    std::map<std::uint32_t, std::shared_ptr<ServiceObject>> objects;
+    std::uint32_t next_object = 1;
+};
+
 // A session to a service object (Horizon's client and server session in one), named by the
-// client's handle. Once a domain, its objects by ID, the session's own object first.
+// client's handle; once a domain's, the domain's objects are what its requests name.
 class Session : public KernelObject {
    public:
-    explicit Session(std::shared_ptr<ServiceObject> service) : object(std::move(service)) {}
+    explicit Session(std::shared_ptr<ServiceObject> service, std::shared_ptr<Domain> domain_of = nullptr)
+        : object(std::move(service)), domain(std::move(domain_of)) {}
 
     std::mutex mutex;  // one request at a time, as a server takes them; guards the fields below
     std::shared_ptr<ServiceObject> object;
     bool closed = false;
-    bool domain = false;
-    std::map<std::uint32_t, std::shared_ptr<ServiceObject>> objects;
-    std::uint32_t next_object = 1;
+    std::shared_ptr<Domain> domain;  // null: not a domain
 };
 
 // Guest memory a buffer descriptor names.
