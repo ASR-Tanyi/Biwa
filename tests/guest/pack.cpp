@@ -205,7 +205,7 @@ void Pack(const std::vector<std::pair<std::string, fs::path>>& modules, const fs
                           "\"lowest\": 59}}, \"cores\": {{\"min\": 0, \"max\": 2}}, \"handle_table_size\": null, "
                           "\"program_type\": null, \"system_resource_size\": 1048576, \"services\": [\"acc:u0\", "
                           "\"aoc:u\", \"apm\", \"appletOE\", \"biwa*\", \"ectx:aw\", \"fsp-srv\", \"hid\", "
-                          "\"lm\", \"pctl\", \"set\", \"time:u\"]}}\n",
+                          "\"lm\", \"pctl\", \"set\", \"time:u\", \"vi:m\", \"vi:u\"]}}\n",
                           kTitleId));
 
     const std::vector<std::byte> template_bytes = ReadFile(templates / "port.json.in");

@@ -18,6 +18,7 @@
 
 namespace biwa::rt {
 
+class Event;
 class SharedMemory;
 
 // apm's performance modes: Normal is handheld, Boost docked.
@@ -37,6 +38,17 @@ inline constexpr std::int32_t kRegionCode = 1;  // RegionCode USA
 // apm:sys GetCurrentPerformanceConfiguration): CPU 1020 MHz, GPU 307.2 MHz, memory 1331.2 MHz.
 inline constexpr std::uint32_t kDefaultPerformanceConfiguration = 0x0002'0003;
 
+// The display (vi) and its layers, which am makes too (the application's); NVN's presents signal
+// its vsync event. Layer IDs count from 1; an open layer's binder in the relay service has its ID.
+struct DisplayState {
+    std::mutex mutex;
+    std::uint64_t next_layer = 1;
+    std::set<std::uint64_t> layers;
+    std::set<std::uint64_t> open_layers;
+    std::shared_ptr<Event> vsync;        // made when a client first asks for it
+    std::shared_ptr<Event> buffer_free;  // the binders' native handle, always signaled
+};
+
 struct SystemState {
     // Docked by default, as on a desktop.
     std::atomic<bool> docked{true};
@@ -53,6 +65,7 @@ struct SystemState {
     // hid's shared memory (the input), made when a client first asks for it.
     std::mutex hid_mutex;
     std::shared_ptr<SharedMemory> hid_memory;
+    DisplayState display;
 
     [[nodiscard]] std::uint32_t PerformanceMode() const {
         return docked ? kPerformanceModeBoost : kPerformanceModeNormal;

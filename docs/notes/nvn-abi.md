@@ -97,6 +97,17 @@ recording and before submitting lives on until the last list that names it is go
 a list points into the game's NVN objects. A name that resolves to nothing stops the call that
 gives it (`[nvn] <function>: ... which no memory pool holds`, `... is not a recorded command list`).
 
+## Windows
+
+A game's window starts in `vi` (docs/design/05): the application's layer (appletOE's
+`CreateManagedDisplayLayer`), opened with `OpenLayer` into a native window, which the game gives
+`nvnWindowBuilderSetNativeWindow`. The native window is the parcel Horizon's vi writes (from yuzu's
+and Ryujinx's, pending confirmation from a game): data size 0x28 at 0x10, objects 4 bytes at 0x38;
+the data a flat binder object (`s32` type 2, `u32` flags 0, `u64` binder, `u64` cookie 0, the
+service `"dispdrv"`, padding), the objects its offset, 0. 0x3C bytes in all. Biwa's binder IDs are
+the layers' IDs. Biwa's NVN draws the window itself and never transacts on the binder; a game that
+does stops (`vi: binder <n>: transaction <code> (TransactParcel) is not implemented`).
+
 ## Biwa's own shaders
 
 Until the game's shaders are translated, a program can only hold Biwa's own shaders

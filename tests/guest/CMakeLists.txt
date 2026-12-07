@@ -157,7 +157,7 @@ function(biwa_guest_game name)
             set(object ${dir}/obj/${module}/${file}.o)
             add_custom_command(OUTPUT ${object}
                 COMMAND ${CMAKE_C_COMPILER} ${guest_c_flags} -fPIC -c ${CMAKE_CURRENT_SOURCE_DIR}/${file} -o ${object}
-                DEPENDS ${file} ipc.h nv.h nvn.h
+                DEPENDS ${file} ipc.h nv.h nvn.h vi.h
                 COMMENT "Building guest object ${name}/${module}/${file}"
                 VERBATIM)
             list(APPEND objects ${object})
@@ -233,7 +233,9 @@ biwa_guest_game(services MAIN services_main.c)
 biwa_guest_game(fs MAIN fs_main.c ROMFS 1572864)
 biwa_guest_game(hid MAIN hid_main.c)
 biwa_guest_game(nvn MAIN nvn_main.c)
+biwa_guest_game(vi MAIN vi_main.c)
 biwa_guest_game(gfx MAIN gfx_main.c GPU)
 biwa_guest_game(stops MAIN stops_main.c
     STOPS lent no_access read_only break svc info thread panic port service command shared_twice transferred
-          in_object shared_write nvn_unimplemented nvn_uninitialized)
+          in_object shared_write nvn_unimplemented nvn_uninitialized vi_transact
+          vi_binder)

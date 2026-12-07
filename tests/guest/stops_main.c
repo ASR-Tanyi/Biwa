@@ -10,6 +10,7 @@
 
 #include "ipc.h"
 #include "nvn.h"
+#include "vi.h"
 
 enum { kPage = 0x1000, kMiB = 0x100000, kStack = 0x10000, kGuard = 0x4000 };
 enum { kStateFree = 0 };
@@ -31,6 +32,8 @@ enum {
     kSharedWrite = 15,       // a write to hid's shared memory, read-only for the process, after hid wrote it
     kNvnUnimplemented = 16,  // a call of an NVN function Biwa does not implement
     kNvnUninitialized = 17,  // nvnQueueInitialize with a builder whose device is not initialised
+    kViTransact = 18,        // a transaction on an open layer's binder (vi's relay service)
+    kViBinder = 19,          // AdjustRefcount of a binder no open layer has
 };
 enum { kHeapRegion = 4, kStackRegion = 14, kStackRegionSize = 15, kProgramId = 18, kResourceLimit = 9 };
 
@@ -180,6 +183,30 @@ __attribute__((noinline)) static void InitializeQueue(void) {
     sink = (uint64_t)nvnQueueInitialize(&queue, &builder);
 }
 
+__attribute__((noinline)) static void Transact(void) {
+    static uint8_t window[0x100];
+    static uint8_t parcel[0x40];
+    static uint8_t parcel_reply[0x40];
+    const uint32_t sm = ConnectToNamedPort("sm:").value;
+    const uint32_t service = ViDisplayService(sm, "vi:u", 0);
+    const uint32_t relay = ViObject(service, 100, 0, 0);
+    const uint64_t layer = ViApplicationLayer(sm);
+    ViOpenLayer(service, layer, window);
+    Req r = {.type = kCmifRequest, .na = 1, .nb = 1};
+    r.a[0] = (Buf){(uint64_t)parcel, sizeof parcel};
+    r.b[0] = (Buf){(uint64_t)parcel_reply, sizeof parcel_reply};
+    const uint32_t in[3] = {(uint32_t)ViWindowBinder(window), 1, 0};  // binder, code 1 (RequestBuffer), flags
+    sink = CallCmif(relay, &r, 0, in, sizeof in, 0).result;
+}
+
+__attribute__((noinline)) static void AdjustRefcount(void) {
+    const uint32_t sm = ConnectToNamedPort("sm:").value;
+    const uint32_t relay = ViObject(ViDisplayService(sm, "vi:u", 0), 100, 0, 0);
+    const Req plain = {.type = kCmifRequest};
+    const int32_t in[3] = {99, 1, 0};  // binder 99: no layer has it
+    sink = CallCmif(relay, &plain, 1, in, sizeof in, 0).result;
+}
+
 __attribute__((noinline)) static void Stop(int which) {
     switch (which) {
         case kLent: {
@@ -275,6 +302,12 @@ __attribute__((noinline)) static void Stop(int which) {
             break;
         case kNvnUninitialized:
             InitializeQueue();
+            break;
+        case kViTransact:
+            Transact();
+            break;
+        case kViBinder:
+            AdjustRefcount();
             break;
         case kThread:
             Join(CreateAndStart(ReadOnThread, Info(kHeapRegion) + (64 * kMiB),

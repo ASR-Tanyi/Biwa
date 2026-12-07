@@ -96,6 +96,9 @@ class SelfController final : public ServiceObject {
             case 14:  // SetRestartMessageEnabled(b8): nothing restarts it
             case 16:  // SetOutOfFocusSuspendingEnabled(u8): nor suspends it
                 return;
+            case 40:  // CreateManagedDisplayLayer -> u64 the application's layer of the display (vi)
+                ctx.Out(0, CreateManagedLayer(ctx.kernel()));
+                return;
             case 91:  // GetAccumulatedSuspendedTickChangedEvent: never signaled, as nothing suspends it
                 ctx.OutCopyHandle(suspended_tick_changed_->readable);
                 return;

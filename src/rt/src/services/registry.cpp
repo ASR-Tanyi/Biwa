@@ -24,6 +24,9 @@ constexpr std::array kServices = {
     std::pair<std::string_view, Factory>{"pctl", services::MakeParentalControlServiceFactory},
     std::pair<std::string_view, Factory>{"set", services::MakeSettingsServer},
     std::pair<std::string_view, Factory>{"time:u", services::MakeTimeService},
+    std::pair<std::string_view, Factory>{"vi:m", services::MakeManagerDisplayRoot},
+    std::pair<std::string_view, Factory>{"vi:s", services::MakeSystemDisplayRoot},
+    std::pair<std::string_view, Factory>{"vi:u", services::MakeApplicationDisplayRoot},
 };
 
 }  // namespace

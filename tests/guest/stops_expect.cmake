@@ -64,3 +64,7 @@ set(stop_nvn_unimplemented
     "biwa: thread 1: \\[nvn\\] nvnNoSuchFunction is not implemented at main\\+0x")
 set(stop_nvn_uninitialized
     "biwa: thread 1: \\[nvn\\] nvnQueueInitialize: 0x[0-9a-f]+ is not an initialized NVNdevice at main\\+0x")
+set(stop_vi_transact
+    "biwa: thread 1: vi: binder 1: transaction 1 \\(TransactParcel\\) is not implemented at main\\+0x")
+set(stop_vi_binder
+    "biwa: thread 1: vi: binder 99 is no open layer's \\(1\\) at main\\+0x")
