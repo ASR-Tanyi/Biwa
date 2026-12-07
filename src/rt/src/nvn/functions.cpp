@@ -152,6 +152,36 @@ Address BuilderDevice(State& state, Address builder, std::string_view function) 
 
 // ---- Queue and sync
 
+// NVNqueueBuilder's settings (Biwa's layout after the device): flags, the command, compute and
+// control memory sizes, the game's queue memory and its size, the command flush threshold. Biwa's
+// queues keep none of that memory (lists run on the device at once); the settings are kept as
+// given, 0 meaning NVN's default.
+constexpr Address kQueueFlags = 0x8;
+constexpr Address kQueueCommandMemorySize = 0x10;
+constexpr Address kQueueComputeMemorySize = 0x18;
+constexpr Address kQueueControlMemorySize = 0x20;
+constexpr Address kQueueMemory = 0x28;
+constexpr Address kQueueMemorySize = 0x30;
+constexpr Address kQueueFlushThreshold = 0x38;
+
+void QueueBuilderSetFlags(Nvn& /*nvn*/, Address builder, std::int32_t flags) { Store(builder + kQueueFlags, flags); }
+void QueueBuilderSetCommandMemorySize(Nvn& /*nvn*/, Address builder, std::uint64_t size) {
+    Store(builder + kQueueCommandMemorySize, size);
+}
+void QueueBuilderSetComputeMemorySize(Nvn& /*nvn*/, Address builder, std::uint64_t size) {
+    Store(builder + kQueueComputeMemorySize, size);
+}
+void QueueBuilderSetControlMemorySize(Nvn& /*nvn*/, Address builder, std::uint64_t size) {
+    Store(builder + kQueueControlMemorySize, size);
+}
+void QueueBuilderSetQueueMemory(Nvn& /*nvn*/, Address builder, Address memory, std::uint64_t size) {
+    Store(builder + kQueueMemory, memory);
+    Store(builder + kQueueMemorySize, size);
+}
+void QueueBuilderSetCommandFlushThreshold(Nvn& /*nvn*/, Address builder, std::uint64_t threshold) {
+    Store(builder + kQueueFlushThreshold, threshold);
+}
+
 std::int32_t QueueInitialize(Nvn& nvn, Address queue, Address builder) {
     const Lock lock(StateOf(nvn).mutex);
     const Address device = BuilderDevice(StateOf(nvn), builder, "nvnQueueInitialize");
@@ -321,6 +351,11 @@ Address MemoryPoolMap(Nvn& nvn, Address pool) {
 Address MemoryPoolGetBufferAddress(Nvn& nvn, Address pool) {
     const Lock lock(StateOf(nvn).mutex);
     return StateOf(nvn).Get<MemoryPool>(Kind::kMemoryPool, pool, "nvnMemoryPoolGetBufferAddress").storage;
+}
+// A label for debuggers and captures: nothing in Biwa shows it, so the pool only has to exist.
+void MemoryPoolSetDebugLabel(Nvn& nvn, Address pool, Address /*label*/) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Get<MemoryPool>(Kind::kMemoryPool, pool, "nvnMemoryPoolSetDebugLabel");
 }
 std::uint64_t MemoryPoolGetSize(Nvn& nvn, Address pool) {
     const Lock lock(StateOf(nvn).mutex);
@@ -1012,6 +1047,12 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnDeviceGetTextureHandle", DeviceGetTextureHandle),
     BIWA_NVN("nvnQueueBuilderSetDevice", BuilderSetDevice),
     BIWA_NVN("nvnQueueBuilderSetDefaults", BuilderSetDefaults<kBuilderSize>),
+    BIWA_NVN("nvnQueueBuilderSetFlags", QueueBuilderSetFlags),
+    BIWA_NVN("nvnQueueBuilderSetCommandMemorySize", QueueBuilderSetCommandMemorySize),
+    BIWA_NVN("nvnQueueBuilderSetComputeMemorySize", QueueBuilderSetComputeMemorySize),
+    BIWA_NVN("nvnQueueBuilderSetControlMemorySize", QueueBuilderSetControlMemorySize),
+    BIWA_NVN("nvnQueueBuilderSetQueueMemory", QueueBuilderSetQueueMemory),
+    BIWA_NVN("nvnQueueBuilderSetCommandFlushThreshold", QueueBuilderSetCommandFlushThreshold),
     BIWA_NVN("nvnQueueInitialize", QueueInitialize),
     BIWA_NVN("nvnQueueFinalize", QueueFinalize),
     BIWA_NVN("nvnQueueSubmitCommands", QueueSubmitCommands),
@@ -1033,6 +1074,7 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnMemoryPoolMap", MemoryPoolMap),
     BIWA_NVN("nvnMemoryPoolGetBufferAddress", MemoryPoolGetBufferAddress),
     BIWA_NVN("nvnMemoryPoolGetSize", MemoryPoolGetSize),
+    BIWA_NVN("nvnMemoryPoolSetDebugLabel", MemoryPoolSetDebugLabel),
     BIWA_NVN("nvnMemoryPoolGetFlags", MemoryPoolGetFlags),
     BIWA_NVN("nvnBufferBuilderSetDevice", BuilderSetDevice),
     BIWA_NVN("nvnBufferBuilderSetDefaults", BuilderSetDefaults<kBuilderSize>),

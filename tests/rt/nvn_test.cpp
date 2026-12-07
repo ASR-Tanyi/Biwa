@@ -389,6 +389,39 @@ TEST_F(NvnTest, AnswersTheConsolesCapabilities) {
               "[nvn] nvnDeviceGetInteger: device info 43 is not known yet");  // L2_SIZE
 }
 
+TEST_F(NvnTest, KeepsAQueueBuildersMemorySettingsAndDefaultsClearThem) {
+    const std::uint64_t device = Device();
+    const std::uint64_t builder = At(0x800);
+    Call("nvnQueueBuilderSetDevice", {builder, device});
+    Call("nvnQueueBuilderSetDefaults", {builder});
+    Call("nvnQueueBuilderSetFlags", {builder, 1});
+    Call("nvnQueueBuilderSetCommandMemorySize", {builder, 0x10000});
+    Call("nvnQueueBuilderSetComputeMemorySize", {builder, 0});
+    Call("nvnQueueBuilderSetControlMemorySize", {builder, 0x4000});
+    Call("nvnQueueBuilderSetQueueMemory", {builder, At(0x2000), 0x14000});
+    Call("nvnQueueBuilderSetCommandFlushThreshold", {builder, 0x8000});
+    EXPECT_EQ(sem_read(builder + 0x8, 4), 1U);
+    EXPECT_EQ(sem_read(builder + 0x10, 8), 0x10000U);
+    EXPECT_EQ(sem_read(builder + 0x20, 8), 0x4000U);
+    EXPECT_EQ(sem_read(builder + 0x28, 8), At(0x2000));
+    EXPECT_EQ(sem_read(builder + 0x30, 8), 0x14000U);
+    EXPECT_EQ(sem_read(builder + 0x38, 8), 0x8000U);
+    ASSERT_EQ(Call("nvnQueueInitialize", {At(0x40), builder}), 1U);
+    Call("nvnQueueFinalize", {At(0x40)});
+    Call("nvnQueueBuilderSetDefaults", {builder});  // the device stays, the settings go
+    EXPECT_EQ(sem_read(builder, 8), device);
+    EXPECT_EQ(sem_read(builder + 0x10, 8), 0U);
+    EXPECT_EQ(sem_read(builder + 0x38, 8), 0U);
+}
+
+TEST_F(NvnTest, TakesAPoolsDebugLabelOnlyForAPool) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    Call("nvnMemoryPoolSetDebugLabel", {pool, At(0x100)});
+    EXPECT_EQ(Stops("nvnMemoryPoolSetDebugLabel", {device, At(0x100)}),
+              std::format("[nvn] nvnMemoryPoolSetDebugLabel: {:#x} is not an initialized NVNmemoryPool", device));
+}
+
 TEST_F(NvnTest, StopsAtWhatItDoesNotKnowYet) {
     const std::uint64_t device = Device();
     EXPECT_EQ(Stops("nvnDeviceGetInteger", {device, 999, At(0x100)}),
