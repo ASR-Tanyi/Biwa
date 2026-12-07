@@ -1186,8 +1186,20 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
     sem_write(stages + 16, 8, kPoolStorage + 0x1100);
     sem_write(kPoolStorage + 0x1030, 4, 0x0206'0461);
     sem_write(kPoolStorage + 0x1130, 4, 0x0006'5462);
-    EXPECT_EQ(Stops("nvnProgramSetShaders", {program, 2, stages}),
-              "[nvn] nvnProgramSetShaders: the game's own shaders are not translated yet (vertex, fragment)");
+    // Their code, from 0x80: a scheduling word, EXIT, then NOPs.
+    for (const std::uint64_t code : {kPoolStorage + 0x1080, kPoolStorage + 0x1180}) {
+        sem_write(code, 8, 0x001F'8000'FC00'07E0);
+        sem_write(code + 8, 8, 0xE300'0000'0007'000F);
+        sem_write(code + 16, 8, 0x50B0'0000'0007'0F00);
+        sem_write(code + 24, 8, 0x50B0'0000'0007'0F00);
+    }
+    const auto translates = [](const std::string& stop, std::string_view function) {
+        const std::string prefix = std::format("[nvn] {}: the game's shaders translate to SPIR-V (vertex ", function);
+        EXPECT_TRUE(stop.starts_with(prefix)) << stop;
+        EXPECT_NE(stop.find(" words, fragment "), std::string::npos) << stop;
+        EXPECT_TRUE(stop.ends_with(" words) but are not drawn with yet")) << stop;
+    };
+    translates(Stops("nvnProgramSetShaders", {program, 2, stages}), "nvnProgramSetShaders");
     // NVNshaderDataExt: 24 bytes a stage.
     const std::uint64_t ext = At(0x480);
     for (std::uint64_t i = 0; i < 2; ++i) {
@@ -1195,8 +1207,13 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
         sem_write(ext + (24 * i) + 8, 8, controls + 16);
         sem_write(ext + (24 * i) + 16, 8, 0);
     }
+    translates(Stops("nvnProgramSetShadersExt", {program, 2, ext}), "nvnProgramSetShadersExt");
+    // An instruction the recompiler does not handle stops there.
+    sem_write(kPoolStorage + 0x1188, 8, 0xF0B8'0000'0007'0000);  // B2R, then EXIT
+    sem_write(kPoolStorage + 0x1190, 8, 0xE300'0000'0007'000F);
     EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 2, ext}),
-              "[nvn] nvnProgramSetShadersExt: the game's own shaders are not translated yet (vertex, fragment)");
+              "[nvn] nvnProgramSetShadersExt: fragment, at 0x88: 0xf0b8000000070000 (B2R): Translate B2R: "
+              "Instruction B2R is not implemented is not implemented");
     sem_write(ext + 24, 8, 0x10);
     EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 2, ext}),
               "[nvn] nvnProgramSetShadersExt: 0x80 bytes at GPU address 0x10, which no memory pool holds");

@@ -129,8 +129,10 @@ Until the game's shaders are translated, a program can only hold Biwa's own shad
 (`src/gpu/shaders/`), which test programs name in `NVNshaderData`'s control: `"BIWASHDR"`, then the
 stage (`u32`, 0 vertex, 1 fragment) and the shader (`u32`: 1, the triangle with corners (-1, -1),
 (1, -1), (-1, 1); 2, the colour in the uniform buffer at fragment index 0). `nvnProgramSetShaders`
-and `nvnProgramSetShadersExt` with any other control data stop, naming the stages from the
-shaders' headers (`... the game's own shaders are not translated yet (vertex, fragment)`).
+and `nvnProgramSetShadersExt` with any other control data translate the game's vertex and fragment
+shaders (`biwa::shader::Translate`, docs/design/07-shaders.md), then stop: `... the game's shaders
+translate to SPIR-V (vertex N words, fragment M words) but are not drawn with yet`, or where the
+recompiler stops; other stages stop.
 
 A retail game sets its shaders with `nvnProgramSetShadersExt`, whose `NVNshaderDataExt` is 24
 bytes: an `NVNshaderData`, then 8 bytes (0 in that game's). Each stage's data in GPU memory is 0x30

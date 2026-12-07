@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "adapter.h"
+#include "biwa/shader/translate.h"
 #include "services/services.h"
 #include "state.h"
 
@@ -1207,10 +1208,8 @@ struct ShaderControl {
 constexpr std::array<char, 8> kShaderMagic = {'B', 'I', 'W', 'A', 'S', 'H', 'D', 'R'};
 constexpr std::uint64_t kShaderDataSize = 16;     // NVNshaderData: the code's GPU address, the control's address
 constexpr std::uint64_t kShaderDataExtSize = 24;  // NVNshaderDataExt: an NVNshaderData, then 8 bytes Biwa skips
-// A game's compiled shader in GPU memory (docs/notes/nvn-abi.md): 0x30 bytes, the Maxwell shader
-// program header of 0x50 bytes, then the code. Bits 10-13 of the header's first word are the stage.
-constexpr std::uint64_t kShaderHeaderOffset = 0x30;
-constexpr std::uint64_t kShaderHeaderSize = 0x50;
+// A game's compiled shader in GPU memory is laid out as biwa::shader::StageCode says; bits 10-13 of
+// its program header's first word are the stage.
 
 std::string StageName(std::uint32_t type) {
     switch (type) {
@@ -1229,19 +1228,34 @@ std::string StageName(std::uint32_t type) {
     }
 }
 
-// Stops at the game's own shaders, naming their stages from their headers.
+// Translates the game's own shaders, then stops: what was translated is not drawn with yet. A
+// stage the recompiler cannot translate stops there, saying where.
 [[noreturn]] void StopAtGameShaders(State& state, std::int32_t count, Address stages, std::uint64_t stride,
                                     std::string_view function) {
-    std::string names;
+    std::string translated;
     for (std::int32_t i = 0; i < count; ++i) {
         const auto data = Load<Address>(stages + (stride * static_cast<std::uint64_t>(i)));
-        state.PoolAt(data, kShaderHeaderOffset + kShaderHeaderSize, function);
+        const State::PoolOffset code = state.PoolAt(data, shader::kCodeOffset, function);
         constexpr std::uint32_t kStageShift = 10;
         constexpr std::uint32_t kStageMask = 0xF;
-        names += (names.empty() ? "" : ", ") +
-                 StageName((Load<std::uint32_t>(data + kShaderHeaderOffset) >> kStageShift) & kStageMask);
+        constexpr std::uint32_t kVertexType = 1;
+        constexpr std::uint32_t kFragmentType = 5;
+        const std::uint32_t type =
+            (Load<std::uint32_t>(data + shader::kProgramHeaderOffset) >> kStageShift) & kStageMask;
+        if (type != kVertexType && type != kFragmentType) {
+            Stop(std::format("{}: {} shaders are not translated yet", function, StageName(type)));
+        }
+        const Result<shader::Translated> spirv =
+            shader::Translate({.stage = type == kVertexType ? shader::Stage::kVertex : shader::Stage::kFragment,
+                               .bytes = code.pool->storage().subspan(code.offset)});
+        if (!spirv) {
+            Stop(std::format("{}: {}", function, spirv.error().message()));
+        }
+        translated +=
+            std::format("{}{} {} words", translated.empty() ? "" : ", ", StageName(type), spirv->spirv.size());
     }
-    Stop(std::format("{}: the game's own shaders are not translated yet ({})", function, names));
+    Stop(std::format("{}: the game's shaders translate to SPIR-V ({}) but are not drawn with yet", function,
+                     translated));
 }
 
 // nvnProgramSetShaders and SetShadersExt: `count` stages, each `stride` bytes.
