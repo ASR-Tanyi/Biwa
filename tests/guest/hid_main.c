@@ -92,6 +92,10 @@ int main(void) {
         uint64_t aruid;
     } styles = {3, 0, aruid};
     CHECK(32, CallCmif(hid, &with_pid, 100, &styles, sizeof styles, 0).result == kSuccess);
+    // The SDK sends the IDs as pointer data only when the server's pointer buffer holds them.
+    const Req control = {.type = kCmifControl};
+    reply = CallCmif(hid, &control, 3, 0, 0, 4);
+    CHECK(36, reply.result == kSuccess && (Get32(reply.out) & 0xFFFF) >= 0x100);
     static const uint32_t ids[2] = {0, 0x20};
     Req with_ids = {.type = kCmifRequest, .send_pid = 1, .nx = 1};
     with_ids.x[0] = (Buf){(uint64_t)ids, sizeof ids};

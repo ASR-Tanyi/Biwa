@@ -53,8 +53,11 @@ class ServiceObject {
     [[nodiscard]] virtual std::string_view Name() const = 0;
     // Serves ctx.command(); a command it does not know: ctx.NotImplemented().
     virtual void Invoke(IpcContext& ctx) = 0;
-    // The server's buffer for pointer (X) data, which QueryPointerBufferSize reports.
-    [[nodiscard]] virtual std::uint16_t PointerBufferSize() const { return 0; }
+    // The server's buffer for pointer (X) data, which QueryPointerBufferSize reports. The SDK's
+    // clients check it before they send pointer data (a list too large fails with 2011-0141,
+    // PointerBufferTooSmall, before any request). Real servers' sizes vary; 4 KiB fits what the
+    // SDK sends the runtime's services (other emulators report it for every service too).
+    [[nodiscard]] virtual std::uint16_t PointerBufferSize() const { return 0x1000; }
     // Whether it also speaks TIPC (every service speaks CMIF): sm: does.
     [[nodiscard]] virtual bool SpeaksTipc() const { return false; }
 };
