@@ -145,7 +145,15 @@ Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& pr
 }
 
 VkFormat VulkanFormat(Format format) {
-    return format == Format::kRgba8Srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+    switch (format) {
+        case Format::kRgba8Srgb:
+            return VK_FORMAT_R8G8B8A8_SRGB;
+        case Format::kR11G11B10Float:
+            return VK_FORMAT_B10G11R11_UFLOAT_PACK32;  // Vulkan names the bits from the top
+        case Format::kRgba8Unorm:
+            break;
+    }
+    return VK_FORMAT_R8G8B8A8_UNORM;
 }
 
 Result<VkPipeline> PipelineFor(ProgramBacking& program, const std::vector<VkFormat>& formats) {

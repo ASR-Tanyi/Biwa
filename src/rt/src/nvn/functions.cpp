@@ -41,6 +41,7 @@ constexpr Address kBuilderSettings = 0x8;
 // NVN values Biwa reads (pending confirmation, docs/notes/nvn-abi.md).
 constexpr std::uint32_t kFormatRgba8 = 37;
 constexpr std::uint32_t kFormatRgba8Srgb = 56;
+constexpr std::uint32_t kFormatR11G11B10F = 63;
 constexpr std::uint32_t kTarget2D = 1;
 constexpr std::uint64_t kPoolAlignment = 0x1000;
 constexpr std::uint64_t kTextureAlignment = 0x200;
@@ -560,6 +561,8 @@ gpu::Format TextureFormat(std::uint32_t format, std::string_view function) {
             return gpu::Format::kRgba8Unorm;
         case kFormatRgba8Srgb:
             return gpu::Format::kRgba8Srgb;
+        case kFormatR11G11B10F:
+            return gpu::Format::kR11G11B10Float;
         default:
             Stop(std::format("{}: texture format {} is not known yet", function, format));
     }

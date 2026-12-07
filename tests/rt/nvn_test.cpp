@@ -634,11 +634,13 @@ TEST_F(NvnTest, KeepsPolygonAndMultisampleStatesInTheirSizes) {
     EXPECT_EQ(sem_read(multisample + 0x18, 8), 0xAAAA'AAAA'AAAA'AAAAU);
 }
 
-TEST_F(NvnTest, MakesRgba8SrgbTexturesOfFourBytesATexel) {
+TEST_F(NvnTest, MakesFourByteTexturesOfEachFormatItKnows) {
     const std::uint64_t builder = At(0x800);
     Call("nvnTextureBuilderSetDefaults", {builder});
     Call("nvnTextureBuilderSetFormat", {builder, 56});  // RGBA8_SRGB
     Call("nvnTextureBuilderSetSize2D", {builder, 16, 8});
+    EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), 16U * 8 * 4);
+    Call("nvnTextureBuilderSetFormat", {builder, 63});  // R11G11B10F
     EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), 16U * 8 * 4);
 }
 

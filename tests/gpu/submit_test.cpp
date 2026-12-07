@@ -109,6 +109,20 @@ TEST_F(SubmitTest, ClearsAndReadsBackExactly) {
     EXPECT_EQ(Texel(0x200 + 24), 0U);
 }
 
+// R11G11B10F: 1.0, 0.5 and 0.25 are exact in its small floats (exponent bias 15; R and G have 6
+// mantissa bits, B 5), packed R low.
+TEST_F(SubmitTest, ClearsAPackedFloatTexture) {
+    auto packed = std::make_shared<Texture>(
+        biwa::gpu::TextureDesc{.width = 4, .height = 4, .format = biwa::gpu::Format::kR11G11B10Float});
+    Finish(Submit({List({SetRenderTargets{.colors = {packed}},
+                         ClearColor{.color = {1.0F, 0.5F, 0.25F, 1.0F}, .mask = 0xF}, ReadBack(packed)})}));
+    constexpr std::uint32_t kExpected = (15U << 6) | ((14U << 6) << 11) | ((13U << 5) << 22);
+    static_assert(kExpected == 0x681C'03C0);
+    for (std::uint64_t i = 0; i < 16; ++i) {
+        EXPECT_EQ(Texel(kReadback + (4 * i)), kExpected) << i;
+    }
+}
+
 TEST_F(SubmitTest, CopiesBackOnlyWhatTheGpuWrote) {
     const std::vector<std::byte> data = {std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4},
                                          std::byte{5}, std::byte{6}, std::byte{7}, std::byte{8}};
