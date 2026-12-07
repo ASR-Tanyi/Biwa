@@ -74,52 +74,112 @@ void DeviceFinalize(Nvn& nvn, Address device) {
 
 Address DeviceGetProcAddress(Nvn& nvn, Address /*device*/, Address name) { return nvn.ProcAddress(LoadString(name)); }
 
-// NVNdeviceInfo, as far as Biwa answers it. The SUPPORTS_* flags are the console's: every hardware
-// feature, no debug layer (docs/notes/nvn-abi.md); using a feature Biwa does not do yet still stops.
-constexpr std::array<std::pair<std::int32_t, std::int32_t>, 42> kDeviceInfo = {{
-    {0, 53},                           // API_MAJOR_VERSION
-    {1, 312},                          // API_MINOR_VERSION
-    {2, 14},                           // UNIFORM_BUFFER_BINDINGS_PER_STAGE
-    {3, 65536},                        // MAX_UNIFORM_BUFFER_SIZE
-    {4, 256},                          // UNIFORM_BUFFER_ALIGNMENT
-    {5, 8},                            // COLOR_BUFFER_BINDINGS
-    {6, 16},                           // VERTEX_BUFFER_BINDINGS
-    {7, 4},                            // TRANSFORM_FEEDBACK_BUFFER_BINDINGS
-    {8, 16},                           // SHADER_STORAGE_BUFFER_BINDINGS_PER_STAGE
-    {9, 32},                           // TEXTURE_BINDINGS_PER_STAGE
-    {10, 16},                          // COUNTER_ALIGNMENT
-    {11, 4},                           // TRANSFORM_FEEDBACK_BUFFER_ALIGNMENT
-    {12, 4},                           // TRANSFORM_FEEDBACK_CONTROL_ALIGNMENT
-    {13, 4},                           // INDIRECT_DRAW_ALIGNMENT
-    {14, 16},                          // VERTEX_ATTRIBUTES
-    {15, 32},                          // TEXTURE_DESCRIPTOR_SIZE
-    {16, 32},                          // SAMPLER_DESCRIPTOR_SIZE
-    {17, 256},                         // RESERVED_TEXTURE_DESCRIPTORS
-    {18, 256},                         // RESERVED_SAMPLER_DESCRIPTORS
-    {19, 4},                           // COMMAND_BUFFER_COMMAND_ALIGNMENT
-    {20, 8},                           // COMMAND_BUFFER_CONTROL_ALIGNMENT
-    {21, 0x200},                       // COMMAND_BUFFER_MIN_COMMAND_SIZE
-    {22, 0x100},                       // COMMAND_BUFFER_MIN_CONTROL_SIZE
-    {36, 1 << kTextureIdBits},         // MAX_TEXTURE_POOL_SIZE: what a handle's texture ID can name
-    {37, 1 << (32 - kTextureIdBits)},  // MAX_SAMPLER_POOL_SIZE: what its sampler ID can name
-    {40, 1},                           // SUPPORTS_MIN_MAX_FILTERING
-    {41, 1},                           // SUPPORTS_STENCIL8_FORMAT
-    {42, 1},                           // SUPPORTS_ASTC_FORMATS
-    {50, 1},                           // SUPPORTS_CONSERVATIVE_RASTER
-    {59, 1},                           // SUPPORTS_ZERO_FROM_UNMAPPED_VIRTUAL_POOL_PAGES
-    {66, 1},                           // SUPPORTS_PASSTHROUGH_GEOMETRY_SHADERS
-    {67, 1},                           // SUPPORTS_VIEWPORT_SWIZZLE
-    {68, 1},                           // SUPPORTS_SPARSE_TILED_PACKAGED_TEXTURES
-    {69, 1},                           // SUPPORTS_ADVANCED_BLEND_MODES
-    {71, 1},                           // SUPPORTS_DRAW_TEXTURE
-    {72, 1},                           // SUPPORTS_TARGET_INDEPENDENT_RASTERIZATION
-    {73, 1},                           // SUPPORTS_FRAGMENT_COVERAGE_TO_COLOR
-    {74, 1},                           // SUPPORTS_POST_DEPTH_COVERAGE
-    {75, 1},                           // SUPPORTS_IMAGES_USING_TEXTURE_HANDLES
-    {76, 1},                           // SUPPORTS_SAMPLE_LOCATIONS
-    {87, 1},                           // SUPPORTS_FRAGMENT_SHADER_INTERLOCK
-    {90, 0},                           // SUPPORTS_DEBUG_LAYER
+// NVNdeviceInfo: what a retail console answers (docs/notes/nvn-abi.md); the API version is Biwa's
+// choice, SUPPORTS_DEBUG_LAYER pending confirmation. Using a feature Biwa does not implement still
+// stops where it is used.
+constexpr std::array<std::pair<std::int32_t, std::int32_t>, 96> kDeviceInfo = {{
+    {0, 53},          // API_MAJOR_VERSION
+    {1, 312},         // API_MINOR_VERSION
+    {2, 14},          // UNIFORM_BUFFER_BINDINGS_PER_STAGE
+    {3, 0x10000},     // MAX_UNIFORM_BUFFER_SIZE
+    {4, 256},         // UNIFORM_BUFFER_ALIGNMENT
+    {5, 8},           // COLOR_BUFFER_BINDINGS
+    {6, 16},          // VERTEX_BUFFER_BINDINGS
+    {7, 4},           // TRANSFORM_FEEDBACK_BUFFER_BINDINGS
+    {8, 16},          // SHADER_STORAGE_BUFFER_BINDINGS_PER_STAGE
+    {9, 32},          // TEXTURE_BINDINGS_PER_STAGE
+    {10, 16},         // COUNTER_ALIGNMENT
+    {11, 4},          // TRANSFORM_FEEDBACK_BUFFER_ALIGNMENT
+    {12, 4},          // TRANSFORM_FEEDBACK_CONTROL_ALIGNMENT
+    {13, 4},          // INDIRECT_DRAW_ALIGNMENT
+    {14, 16},         // VERTEX_ATTRIBUTES
+    {15, 32},         // TEXTURE_DESCRIPTOR_SIZE
+    {16, 32},         // SAMPLER_DESCRIPTOR_SIZE
+    {17, 256},        // RESERVED_TEXTURE_DESCRIPTORS
+    {18, 256},        // RESERVED_SAMPLER_DESCRIPTORS
+    {19, 4},          // COMMAND_BUFFER_COMMAND_ALIGNMENT
+    {20, 8},          // COMMAND_BUFFER_CONTROL_ALIGNMENT
+    {21, 512},        // COMMAND_BUFFER_MIN_COMMAND_SIZE
+    {22, 256},        // COMMAND_BUFFER_MIN_CONTROL_SIZE
+    {23, 2},          // SHADER_SCRATCH_MEMORY_SCALE_FACTOR_MINIMUM
+    {24, 256},        // SHADER_SCRATCH_MEMORY_SCALE_FACTOR_RECOMMENDED
+    {25, 0x1000},     // SHADER_SCRATCH_MEMORY_ALIGNMENT
+    {26, 0x20000},    // SHADER_SCRATCH_MEMORY_GRANULARITY
+    {27, 16},         // MAX_TEXTURE_ANISOTROPY
+    {28, 1536},       // MAX_COMPUTE_WORK_GROUP_SIZE_X
+    {29, 1024},       // MAX_COMPUTE_WORK_GROUP_SIZE_Y
+    {30, 64},         // MAX_COMPUTE_WORK_GROUP_SIZE_Z
+    {31, 1536},       // MAX_COMPUTE_WORK_GROUP_SIZE_THREADS
+    {32, 65535},      // MAX_COMPUTE_DISPATCH_WORK_GROUPS_X
+    {33, 65535},      // MAX_COMPUTE_DISPATCH_WORK_GROUPS_Y
+    {34, 65535},      // MAX_COMPUTE_DISPATCH_WORK_GROUPS_Z
+    {35, 8},          // IMAGE_BINDINGS_PER_STAGE
+    {36, 0x100000},   // MAX_TEXTURE_POOL_SIZE
+    {37, 0x1000},     // MAX_SAMPLER_POOL_SIZE
+    {38, 16},         // MAX_VIEWPORTS
+    {39, 0x1000},     // MEMPOOL_TEXTURE_OBJECT_PAGE_ALIGNMENT
+    {40, 1},          // SUPPORTS_MIN_MAX_FILTERING
+    {41, 1},          // SUPPORTS_STENCIL8_FORMAT
+    {42, 1},          // SUPPORTS_ASTC_FORMATS
+    {43, 0x40000},    // L2_SIZE
+    {44, 15},         // MAX_TEXTURE_LEVELS
+    {45, 2048},       // MAX_TEXTURE_LAYERS
+    {46, 1},          // GLSLC_MAX_SUPPORTED_GPU_CODE_MAJOR_VERSION
+    {47, 1},          // GLSLC_MIN_SUPPORTED_GPU_CODE_MAJOR_VERSION
+    {48, 14},         // GLSLC_MAX_SUPPORTED_GPU_CODE_MINOR_VERSION
+    {49, 5},          // GLSLC_MIN_SUPPORTED_GPU_CODE_MINOR_VERSION
+    {50, 1},          // SUPPORTS_CONSERVATIVE_RASTER
+    {51, 8},          // SUBPIXEL_BITS
+    {52, 8},          // MAX_SUBPIXEL_BIAS_BITS
+    {53, 4},          // INDIRECT_DISPATCH_ALIGNMENT
+    {54, 32},         // ZCULL_SAVE_RESTORE_ALIGNMENT
+    {55, 128},        // SHADER_SCRATCH_MEMORY_COMPUTE_SCALE_FACTOR_MINIMUM
+    {56, 32},         // LINEAR_TEXTURE_STRIDE_ALIGNMENT
+    {57, 128},        // LINEAR_RENDER_TARGET_STRIDE_ALIGNMENT
+    {58, 0x10000},    // MEMORY_POOL_PAGE_SIZE
+    {59, 1},          // SUPPORTS_ZERO_FROM_UNMAPPED_VIRTUAL_POOL_PAGES
+    {60, 4},          // UNIFORM_BUFFER_UPDATE_ALIGNMENT
+    {61, 0x4000},     // MAX_TEXTURE_SIZE
+    {62, 0x8000000},  // MAX_BUFFER_TEXTURE_SIZE
+    {63, 2048},       // MAX_3D_TEXTURE_SIZE
+    {64, 0x4000},     // MAX_CUBE_MAP_TEXTURE_SIZE
+    {65, 0x4000},     // MAX_RECTANGLE_TEXTURE_SIZE
+    {66, 1},          // SUPPORTS_PASSTHROUGH_GEOMETRY_SHADERS
+    {67, 1},          // SUPPORTS_VIEWPORT_SWIZZLE
+    {68, 1},          // SUPPORTS_SPARSE_TILED_PACKAGED_TEXTURES
+    {69, 1},          // SUPPORTS_ADVANCED_BLEND_MODES
+    {70, 5},          // MAX_PRESENT_INTERVAL
+    {71, 1},          // SUPPORTS_DRAW_TEXTURE
+    {72, 1},          // SUPPORTS_TARGET_INDEPENDENT_RASTERIZATION
+    {73, 1},          // SUPPORTS_FRAGMENT_COVERAGE_TO_COLOR
+    {74, 1},          // SUPPORTS_POST_DEPTH_COVERAGE
+    {75, 1},          // SUPPORTS_IMAGES_USING_TEXTURE_HANDLES
+    {76, 1},          // SUPPORTS_SAMPLE_LOCATIONS
+    {77, 16},         // MAX_SAMPLE_LOCATION_TABLE_ENTRIES
+    {78, 1024},       // SHADER_CODE_MEMORY_POOL_PADDING_SIZE
+    {79, 32},         // MAX_PATCH_SIZE
+    {80, 0x1000},     // QUEUE_COMMAND_MEMORY_GRANULARITY
+    {81, 0x10000},    // QUEUE_COMMAND_MEMORY_MIN_SIZE
+    {82, 0x10000},    // QUEUE_COMMAND_MEMORY_DEFAULT_SIZE
+    {83, 256},        // QUEUE_COMPUTE_MEMORY_GRANULARITY
+    {84, 0x4000},     // QUEUE_COMPUTE_MEMORY_MIN_SIZE
+    {85, 0x40000},    // QUEUE_COMPUTE_MEMORY_DEFAULT_SIZE
+    {86, 0x1000},     // QUEUE_COMMAND_MEMORY_MIN_FLUSH_THRESHOLD
+    {87, 1},          // SUPPORTS_FRAGMENT_SHADER_INTERLOCK
+    {88, 4},          // MAX_TEXTURES_PER_WINDOW
+    {89, 2},          // MIN_TEXTURES_PER_WINDOW
+    {90, 0},          // SUPPORTS_DEBUG_LAYER
+    {91, 0x1000},     // QUEUE_CONTROL_MEMORY_MIN_SIZE
+    {92, 0x4000},     // QUEUE_CONTROL_MEMORY_DEFAULT_SIZE
+    {93, 0x1000},     // QUEUE_CONTROL_MEMORY_GRANULARITY
+    {94, 128},        // SEPARATE_TEXTURE_BINDINGS_PER_STAGE
+    {95, 32},         // SEPARATE_SAMPLER_BINDINGS_PER_STAGE
 }};
+// A texture handle's IDs can name every descriptor the pools may hold.
+static_assert(std::ranges::find(kDeviceInfo, 36, &std::pair<std::int32_t, std::int32_t>::first)->second ==
+              1 << kTextureIdBits);  // MAX_TEXTURE_POOL_SIZE
+static_assert(std::ranges::find(kDeviceInfo, 37, &std::pair<std::int32_t, std::int32_t>::first)->second ==
+              1 << (32 - kTextureIdBits));  // MAX_SAMPLER_POOL_SIZE
 
 void DeviceGetInteger(Nvn& nvn, Address device, std::int32_t info, Address value) {
     {

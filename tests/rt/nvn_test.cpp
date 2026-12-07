@@ -388,8 +388,11 @@ TEST_F(NvnTest, AnswersTheConsolesCapabilities) {
     // The pools' limits follow from a texture handle's layout: a 20-bit texture ID, a 12-bit sampler ID.
     EXPECT_EQ(info(36), 0x100000U);  // MAX_TEXTURE_POOL_SIZE
     EXPECT_EQ(info(37), 0x1000U);    // MAX_SAMPLER_POOL_SIZE
-    EXPECT_EQ(Stops("nvnDeviceGetInteger", {device, 43, At(0x100)}),
-              "[nvn] nvnDeviceGetInteger: device info 43 is not known yet");  // L2_SIZE
+    EXPECT_EQ(info(26), 0x20000U);   // SHADER_SCRATCH_MEMORY_GRANULARITY
+    EXPECT_EQ(info(43), 0x40000U);   // L2_SIZE
+    EXPECT_EQ(info(95), 32U);        // SEPARATE_SAMPLER_BINDINGS_PER_STAGE
+    EXPECT_EQ(Stops("nvnDeviceGetInteger", {device, 96, At(0x100)}),
+              "[nvn] nvnDeviceGetInteger: device info 96 is not known yet");
 }
 
 TEST_F(NvnTest, KeepsAQueueBuildersMemorySettingsAndDefaultsClearThem) {
