@@ -26,7 +26,6 @@
 namespace biwa::gpu {
 namespace {
 
-constexpr std::uint64_t kBytesPerTexel = 4;
 constexpr std::uint64_t kLargestUpdate = 65536;  // vkCmdUpdateBuffer's limit
 constexpr int kDeepestCall = 64;
 constexpr VkImageSubresourceRange kColor{.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1};
@@ -74,6 +73,7 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
         case Format::kRgba8Unorm:
         case Format::kRgba8Srgb:
         case Format::kR11G11B10Float:
+        case Format::kR8Unorm:
             break;
     }
     const VolkDeviceTable& vk = core->vk;
@@ -285,9 +285,13 @@ class Translator {
                         std::format("a copy of {} x {} texels at ({}, {}) of a texture of {} x {}", copy.width,
                                     copy.height, copy.x, copy.y, desc.width, desc.height));
         }
-        const std::uint64_t size = std::uint64_t{copy.width} * copy.height * kBytesPerTexel;
+        const std::uint64_t texel = TexelBytes(desc.format);
+        if (texel == 0) {
+            return Fail(Errc::kUnsupported, "compressed textures are not handled yet");
+        }
+        const std::uint64_t size = std::uint64_t{copy.width} * copy.height * texel;
         const std::uint64_t pool_size = copy.pool->storage().size();
-        if (copy.offset % kBytesPerTexel != 0 || copy.offset > pool_size || size > pool_size - copy.offset) {
+        if (copy.offset % texel != 0 || copy.offset > pool_size || size > pool_size - copy.offset) {
             return Fail(Errc::kInvalidArgument,
                         std::format("a copy of {:#x} bytes to {:#x} of a pool of {:#x}", size, copy.offset, pool_size));
         }
@@ -639,7 +643,7 @@ Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const Comma
 
 Result<std::uint64_t> Device::Present(const std::shared_ptr<Texture>& texture) {
     const TextureDesc& desc = texture->desc();
-    const std::uint64_t size = std::uint64_t{desc.width} * desc.height * kBytesPerTexel;
+    const std::uint64_t size = std::uint64_t{desc.width} * desc.height * TexelBytes(desc.format);
     std::shared_ptr<Pool> frame;
     {
         const std::scoped_lock lock(impl_->mutex);

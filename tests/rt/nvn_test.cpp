@@ -728,6 +728,10 @@ TEST_F(NvnTest, SizesTexturesInWholeBlocksOfGobs) {
     EXPECT_EQ(storage(), 0x4000U);  // blocks of 8 GOBs, which 64 rows fill
     Call("nvnTextureBuilderSetSize2D", {builder, 10, 3});
     EXPECT_EQ(storage(), 64U * 8);  // one GOB
+    Call("nvnTextureBuilderSetFormat", {builder, 1});  // R8, a byte a texel
+    Call("nvnTextureBuilderSetSize2D", {builder, 128, 16});
+    EXPECT_EQ(storage(), 128U * 16);
+    Call("nvnTextureBuilderSetFormat", {builder, 56});
 
     // Each smaller level fits its own block height: 0x4000, then 32 rows of 128 bytes, 16 of 64,
     // and a GOB for each of the last four.

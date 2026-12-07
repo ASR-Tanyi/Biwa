@@ -141,8 +141,9 @@ Confirmed against NVN:
 
 - `nvnDeviceGetInteger`: descriptor sizes (32 bytes each), reserved texture and sampler
   descriptors (256 each).
-- `NVN_FORMAT_RGBA8` = 37, `NVN_FORMAT_RGBA8_SRGB` = 56, `NVN_FORMAT_R11G11B10F` = 63,
-  `NVN_FORMAT_DEPTH24_STENCIL8` = 53 (made, not yet drawn with), `NVN_FORMAT_RGBA_DXT1_SRGB` = 70,
+- `NVN_FORMAT_R8` = 1, `NVN_FORMAT_RGBA8` = 37, `NVN_FORMAT_RGBA8_SRGB` = 56,
+  `NVN_FORMAT_R11G11B10F` = 63, `NVN_FORMAT_DEPTH24_STENCIL8` = 53 (made, not yet drawn with),
+  `NVN_FORMAT_RGBA_DXT1_SRGB` = 70,
   `NVN_FORMAT_RGTC1_UNORM` = 73, `NVN_FORMAT_RGTC2_SNORM` = 76 (BC1, BC4 and BC5: made, not yet
   sampled; their sizes match a retail game's packages),
   `NVN_TEXTURE_TARGET_2D` = 1,

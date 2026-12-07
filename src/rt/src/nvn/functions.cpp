@@ -590,6 +590,7 @@ struct FormatInfo {
     std::uint32_t bytes = 4;
 };
 constexpr auto kFormats = std::to_array<FormatInfo>({
+    {.nvn = 1, .gpu = gpu::Format::kR8Unorm, .bytes = 1},                   // R8
     {.nvn = 37, .gpu = gpu::Format::kRgba8Unorm},                           // RGBA8
     {.nvn = 53, .gpu = gpu::Format::kDepth24Stencil8},                      // DEPTH24_STENCIL8
     {.nvn = 56, .gpu = gpu::Format::kRgba8Srgb},                            // RGBA8_SRGB
@@ -1383,6 +1384,10 @@ void CommandBufferCopyTextureToBuffer(Nvn& nvn, Address buffer, Address texture,
         Stop(std::format("{}: texture views and copy flags ({:#x}) are not handled yet", kFunction, flags));
     }
     const Texture& source = state.Get<Texture>(Kind::kTexture, texture, kFunction);
+    const FormatInfo& format = FormatOf(source.settings.format, kFunction);
+    if (format.block != 1) {
+        Stop(std::format("{}: copies of compressed textures are not handled yet", kFunction));
+    }
     const auto copy = Load<CopyRegion>(region);
     const auto width = static_cast<std::int64_t>(source.settings.width);
     const auto height = static_cast<std::int64_t>(source.settings.height);
@@ -1391,8 +1396,8 @@ void CommandBufferCopyTextureToBuffer(Nvn& nvn, Address buffer, Address texture,
         Stop(std::format("{}: a region of {} x {} x {} at ({}, {}, {}) of a texture of {} x {}", kFunction, copy.width,
                          copy.height, copy.depth, copy.x, copy.y, copy.z, width, height));
     }
-    const std::uint64_t size = std::uint64_t{4} * static_cast<std::uint64_t>(copy.width) *
-                               static_cast<std::uint64_t>(copy.height);  // RGBA8, rows packed
+    const std::uint64_t size = std::uint64_t{format.bytes} * static_cast<std::uint64_t>(copy.width) *
+                               static_cast<std::uint64_t>(copy.height);  // rows packed
     State::PoolOffset target = state.PoolAt(destination, size, kFunction);
     list.commands.emplace_back(gpu::CopyTextureToBuffer{.texture = source.gpu,
                                                         .x = static_cast<std::uint32_t>(copy.x),

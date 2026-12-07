@@ -35,8 +35,9 @@ class Backing {
 // A texture's format. 4 bytes a texel: R, G, B, A in memory order (sRGB-encoded colour in
 // kRgba8Srgb; shaders read and write linear values), kR11G11B10Float's unsigned floats packed in
 // one 32-bit word, R in the low 11 bits, G in the next 11, B in the top 10, or depth and stencil
-// (kDepth24Stencil8). Or blocks of 4 x 4 texels, compressed as BC1 (RGBA, sRGB-encoded), BC4
-// (R) and BC5 (RG, signed). No submission handles depth-stencil or compressed textures yet.
+// (kDepth24Stencil8). 1 byte a texel: R (kR8Unorm). Or blocks of 4 x 4 texels, compressed as BC1
+// (RGBA, sRGB-encoded), BC4 (R) and BC5 (RG, signed). No submission handles depth-stencil or
+// compressed textures yet.
 enum class Format : std::uint8_t {
     kRgba8Unorm,
     kRgba8Srgb,
@@ -45,7 +46,26 @@ enum class Format : std::uint8_t {
     kBc1RgbaSrgb,
     kBc4Unorm,
     kBc5Snorm,
+    kR8Unorm,
 };
+
+// A texel's bytes in a format of single texels; 0 for a compressed format.
+constexpr std::uint32_t TexelBytes(Format format) {
+    switch (format) {
+        case Format::kR8Unorm:
+            return 1;
+        case Format::kBc1RgbaSrgb:
+        case Format::kBc4Unorm:
+        case Format::kBc5Snorm:
+            return 0;
+        case Format::kRgba8Unorm:
+        case Format::kRgba8Srgb:
+        case Format::kR11G11B10Float:
+        case Format::kDepth24Stencil8:
+            break;
+    }
+    return 4;
+}
 
 struct TextureDesc {
     std::uint32_t width = 0;

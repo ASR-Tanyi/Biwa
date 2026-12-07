@@ -123,6 +123,18 @@ TEST_F(SubmitTest, ClearsAPackedFloatTexture) {
     }
 }
 
+// R8: a byte a texel, copied out rows packed.
+TEST_F(SubmitTest, ClearsAndCopiesAByteTexture) {
+    auto red = std::make_shared<Texture>(
+        biwa::gpu::TextureDesc{.width = 4, .height = 4, .format = biwa::gpu::Format::kR8Unorm});
+    Finish(Submit({List({SetRenderTargets{.colors = {red}}, ClearColor{.color = {1.0F, 0.0F, 0.0F, 1.0F}, .mask = 0xF},
+                         ReadBack(red)})}));
+    for (std::uint64_t i = 0; i < 16; ++i) {
+        EXPECT_EQ(std::to_integer<int>(storage_[kReadback + i]), 0xFF) << i;
+    }
+    EXPECT_EQ(std::to_integer<int>(storage_[kReadback + 16]), 0);  // past the copy
+}
+
 // A depth-stencil texture exists, but a submission that uses it fails, saying so.
 TEST_F(SubmitTest, RefusesDepthStencilTexturesItCannotRunYet) {
     auto depth = std::make_shared<Texture>(
