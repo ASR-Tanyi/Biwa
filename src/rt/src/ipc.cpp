@@ -108,8 +108,8 @@ hipc::Message ReplyHeader(Kernel& kernel, std::uint16_t tag, IpcContext::Reply& 
             header.move_handles.push_back(AddHandle(kernel, std::make_shared<Session>(std::move(object))));
         }
     }
-    for (std::shared_ptr<KernelObject>& object : reply.moves) {
-        header.move_handles.push_back(AddHandle(kernel, std::move(object)));
+    for (std::shared_ptr<KernelObject>& object : reply.moves) {  // a null one is handle 0 (a refused TIPC command's)
+        header.move_handles.push_back(object == nullptr ? 0 : AddHandle(kernel, std::move(object)));
     }
     return header;
 }

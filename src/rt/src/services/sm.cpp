@@ -55,22 +55,30 @@ class ServiceManager final : public ServiceObject {
     [[nodiscard]] bool SpeaksTipc() const override { return true; }
 
     void Invoke(IpcContext& ctx) override {
+        // The SDK reads a TIPC reply at the offsets its command's shape gives, so a refused
+        // GetServiceHandle still carries its move handle, 0 (its result would be read past it).
+        const auto refuse = [&](std::uint32_t result) {
+            ctx.SetResult(result);
+            if (ctx.protocol == "TIPC") {
+                ctx.OutMoveHandle(nullptr);
+            }
+        };
         switch (ctx.command()) {
             case kRegisterClient:  // the client's process ID, and a u64 the kernel's PID replaces
                 registered_ = true;
                 return;
             case kGetServiceHandle: {
                 if (!registered_) {
-                    ctx.SetResult(kResultInvalidClient);
+                    refuse(kResultInvalidClient);
                     return;
                 }
                 const std::optional<std::string> name = ServiceName(ctx.In<std::uint64_t>(0));
                 if (!name) {
-                    ctx.SetResult(kResultInvalidServiceName);
+                    refuse(kResultInvalidServiceName);
                     return;
                 }
                 if (!Allowed(ctx.kernel().process().services, *name)) {
-                    ctx.SetResult(kResultNotAllowed);
+                    refuse(kResultNotAllowed);
                     return;
                 }
                 std::shared_ptr<ServiceObject> service = OpenService(*name);

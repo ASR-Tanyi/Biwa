@@ -121,7 +121,8 @@ int main(void) {
     Req get = {0};
     const uint64_t privileged = ServiceName("pctl:s");
     Reply denied = CallTipc(sm.value, &get, 1, &privileged, 8);
-    CHECK(3, denied.svc == kSuccess && denied.result == kSmNotAllowed && denied.nmoves == 0);
+    // A refused TIPC GetServiceHandle keeps its move handle, 0: the SDK reads the result after it.
+    CHECK(3, denied.svc == kSuccess && denied.result == kSmNotAllowed && denied.nmoves == 1 && denied.moves[0] == 0);
     const uint64_t unlisted = ServiceName("time:a");
     denied = CallTipc(sm.value, &get, 1, &unlisted, 8);
     CHECK(4, denied.result == kSmNotAllowed);

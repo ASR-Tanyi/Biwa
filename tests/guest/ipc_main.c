@@ -92,7 +92,7 @@ int main(void) {
     Req get = {0};
     const uint64_t test_name = ServiceName("biwatest");
     reply = CallTipc(sm.value, &get, 1, &test_name, 8);
-    CHECK(3, reply.svc == kSuccess && reply.result == kSmInvalidClient && reply.nmoves == 0);
+    CHECK(3, reply.svc == kSuccess && reply.result == kSmInvalidClient && reply.nmoves == 1 && reply.moves[0] == 0);
     Req registration = {.send_pid = 1};
     const uint64_t zero = 0;
     reply = CallTipc(sm.value, &registration, 0, &zero, 8);
