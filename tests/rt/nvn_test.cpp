@@ -420,10 +420,13 @@ TEST_F(NvnTest, KeepsAQueueBuildersMemorySettingsAndDefaultsClearThem) {
     EXPECT_EQ(sem_read(builder + 0x38, 8), 0U);
 }
 
-TEST_F(NvnTest, TakesAPoolsDebugLabelOnlyForAPool) {
+TEST_F(NvnTest, TakesDebugLabelsOnlyForObjectsOfTheirKind) {
     const std::uint64_t device = Device();
     const std::uint64_t pool = MemoryPool(device);
     Call("nvnMemoryPoolSetDebugLabel", {pool, At(0x100)});
+    Call("nvnDeviceSetDebugLabel", {device, At(0x100)});
+    EXPECT_EQ(Stops("nvnBufferSetDebugLabel", {pool, At(0x100)}),
+              std::format("[nvn] nvnBufferSetDebugLabel: {:#x} is not an initialized NVNbuffer", pool));
     EXPECT_EQ(Stops("nvnMemoryPoolSetDebugLabel", {device, At(0x100)}),
               std::format("[nvn] nvnMemoryPoolSetDebugLabel: {:#x} is not an initialized NVNmemoryPool", device));
 }

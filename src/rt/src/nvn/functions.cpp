@@ -52,6 +52,27 @@ void Zero(Address object, std::size_t size) { std::memset(sem_host(object), 0, s
 
 State& StateOf(Nvn& nvn) { return nvn.state(); }
 
+// ---- Debug labels: for debuggers and captures; nothing in Biwa shows them, so the object only
+// has to exist. kName is the function's name, as a stop names it.
+
+template <class T, Kind kKind, const char* kName>
+void SetDebugLabel(Nvn& nvn, Address object, Address /*label*/) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Get<T>(kKind, object, kName);
+}
+constexpr char kDeviceLabel[] = "nvnDeviceSetDebugLabel";
+constexpr char kQueueLabel[] = "nvnQueueSetDebugLabel";
+constexpr char kWindowLabel[] = "nvnWindowSetDebugLabel";
+constexpr char kProgramLabel[] = "nvnProgramSetDebugLabel";
+constexpr char kMemoryPoolLabel[] = "nvnMemoryPoolSetDebugLabel";
+constexpr char kTexturePoolLabel[] = "nvnTexturePoolSetDebugLabel";
+constexpr char kSamplerPoolLabel[] = "nvnSamplerPoolSetDebugLabel";
+constexpr char kBufferLabel[] = "nvnBufferSetDebugLabel";
+constexpr char kTextureLabel[] = "nvnTextureSetDebugLabel";
+constexpr char kSamplerLabel[] = "nvnSamplerSetDebugLabel";
+constexpr char kCommandBufferLabel[] = "nvnCommandBufferSetDebugLabel";
+constexpr char kSyncLabel[] = "nvnSyncSetDebugLabel";
+
 // ---- Device
 
 void DeviceBuilderSetDefaults(Nvn& /*nvn*/, Address builder) { Zero(builder, kBuilderSize); }
@@ -414,11 +435,6 @@ Address MemoryPoolMap(Nvn& nvn, Address pool) {
 Address MemoryPoolGetBufferAddress(Nvn& nvn, Address pool) {
     const Lock lock(StateOf(nvn).mutex);
     return StateOf(nvn).Get<MemoryPool>(Kind::kMemoryPool, pool, "nvnMemoryPoolGetBufferAddress").storage;
-}
-// A label for debuggers and captures: nothing in Biwa shows it, so the pool only has to exist.
-void MemoryPoolSetDebugLabel(Nvn& nvn, Address pool, Address /*label*/) {
-    const Lock lock(StateOf(nvn).mutex);
-    StateOf(nvn).Get<MemoryPool>(Kind::kMemoryPool, pool, "nvnMemoryPoolSetDebugLabel");
 }
 std::uint64_t MemoryPoolGetSize(Nvn& nvn, Address pool) {
     const Lock lock(StateOf(nvn).mutex);
@@ -1528,7 +1544,19 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnMemoryPoolMap", MemoryPoolMap),
     BIWA_NVN("nvnMemoryPoolGetBufferAddress", MemoryPoolGetBufferAddress),
     BIWA_NVN("nvnMemoryPoolGetSize", MemoryPoolGetSize),
-    BIWA_NVN("nvnMemoryPoolSetDebugLabel", MemoryPoolSetDebugLabel),
+    BIWA_NVN("nvnDeviceSetDebugLabel", (SetDebugLabel<Device, Kind::kDevice, kDeviceLabel>)),
+    BIWA_NVN("nvnQueueSetDebugLabel", (SetDebugLabel<Queue, Kind::kQueue, kQueueLabel>)),
+    BIWA_NVN("nvnWindowSetDebugLabel", (SetDebugLabel<Window, Kind::kWindow, kWindowLabel>)),
+    BIWA_NVN("nvnProgramSetDebugLabel", (SetDebugLabel<Program, Kind::kProgram, kProgramLabel>)),
+    BIWA_NVN("nvnMemoryPoolSetDebugLabel", (SetDebugLabel<MemoryPool, Kind::kMemoryPool, kMemoryPoolLabel>)),
+    BIWA_NVN("nvnTexturePoolSetDebugLabel", (SetDebugLabel<DescriptorPool, Kind::kTexturePool, kTexturePoolLabel>)),
+    BIWA_NVN("nvnSamplerPoolSetDebugLabel", (SetDebugLabel<DescriptorPool, Kind::kSamplerPool, kSamplerPoolLabel>)),
+    BIWA_NVN("nvnBufferSetDebugLabel", (SetDebugLabel<Buffer, Kind::kBuffer, kBufferLabel>)),
+    BIWA_NVN("nvnTextureSetDebugLabel", (SetDebugLabel<Texture, Kind::kTexture, kTextureLabel>)),
+    BIWA_NVN("nvnSamplerSetDebugLabel", (SetDebugLabel<Sampler, Kind::kSampler, kSamplerLabel>)),
+    BIWA_NVN("nvnCommandBufferSetDebugLabel",
+             (SetDebugLabel<CommandBuffer, Kind::kCommandBuffer, kCommandBufferLabel>)),
+    BIWA_NVN("nvnSyncSetDebugLabel", (SetDebugLabel<Sync, Kind::kSync, kSyncLabel>)),
     BIWA_NVN("nvnMemoryPoolGetFlags", MemoryPoolGetFlags),
     BIWA_NVN("nvnBufferBuilderSetDevice", BuilderSetDevice),
     BIWA_NVN("nvnBufferBuilderSetDefaults", BuilderSetDefaults<kBuilderSize>),
