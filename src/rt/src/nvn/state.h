@@ -91,6 +91,7 @@ struct SamplerSettings {  // its enums in a byte each: a retail game's builder i
 
 struct Device {
     std::uint32_t flags = 0;
+    std::uint32_t depth_mode = 0;  // NVNdepthMode: NEAR_IS_MINUS_W (0) or NEAR_IS_ZERO (1)
 };
 struct Queue {
     std::uint64_t device = 0;

@@ -171,6 +171,8 @@ Pending confirmation, each checked against the first game that relies on it:
 - `NVNpolygonState`'s defaults: no face culled, `CCW` front face (1), `FILL` (2), no polygon
   offset. `NVNmultisampleState`'s: multisampling on, 0 samples, alpha to coverage off with its
   dither on, everything else off or 0 (GL's defaults where GL has the setting).
+- `NVNdepthMode`: `NEAR_IS_MINUS_W` = 0 (a device's default), `NEAR_IS_ZERO` = 1, kept per device
+  for the draws that will read it.
 - `NVNsamplerBuilder`'s defaults: `NEAREST_MIPMAP_LINEAR` (4) and `LINEAR` (1) filters, `REPEAT`
   (1) for every axis, LOD clamp -1000 to 1000, no bias, no compare with `LEQUAL` (4), a 0 border,
   anisotropy 1, `AVERAGE` reduction, no LOD snap (GL's defaults where GL has the setting); the

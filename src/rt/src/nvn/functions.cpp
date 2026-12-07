@@ -97,6 +97,23 @@ void DeviceFinalize(Nvn& nvn, Address device) {
     StateOf(nvn).Remove(Kind::kDevice, device, "nvnDeviceFinalize");
 }
 
+// The depth range clip space maps to: OpenGL's, near at -w (0), or near at 0 (1). Kept for the
+// draws that will read it.
+void DeviceSetDepthMode(Nvn& nvn, Address device, std::int32_t mode) {
+    constexpr std::string_view kFunction = "nvnDeviceSetDepthMode";
+    const Lock lock(StateOf(nvn).mutex);
+    Device& found = StateOf(nvn).Get<Device>(Kind::kDevice, device, kFunction);
+    if (mode != 0 && mode != 1) {
+        Stop(std::format("{}: depth mode {} is not one NVN has", kFunction, mode));
+    }
+    found.depth_mode = static_cast<std::uint32_t>(mode);
+}
+std::int32_t DeviceGetDepthMode(Nvn& nvn, Address device) {
+    const Lock lock(StateOf(nvn).mutex);
+    return static_cast<std::int32_t>(
+        StateOf(nvn).Get<Device>(Kind::kDevice, device, "nvnDeviceGetDepthMode").depth_mode);
+}
+
 Address DeviceGetProcAddress(Nvn& nvn, Address /*device*/, Address name) { return nvn.ProcAddress(LoadString(name)); }
 
 // NVNdeviceInfo: what a retail console answers (docs/notes/nvn-abi.md); the API version is Biwa's
@@ -1735,6 +1752,8 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnDeviceFinalize", DeviceFinalize),
     BIWA_NVN("nvnDeviceGetProcAddress", DeviceGetProcAddress),
     BIWA_NVN("nvnDeviceGetInteger", DeviceGetInteger),
+    BIWA_NVN("nvnDeviceSetDepthMode", DeviceSetDepthMode),
+    BIWA_NVN("nvnDeviceGetDepthMode", DeviceGetDepthMode),
     BIWA_NVN("nvnDeviceGetTextureHandle", DeviceGetTextureHandle),
     BIWA_NVN("nvnQueueBuilderSetDevice", BuilderSetDevice),
     BIWA_NVN("nvnQueueBuilderSetDefaults", BuilderSetDefaults<kBuilderSize>),

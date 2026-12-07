@@ -411,6 +411,15 @@ TEST_F(NvnTest, AnswersTheConsolesCapabilities) {
               "[nvn] nvnDeviceGetInteger: device info 96 is not known yet");
 }
 
+TEST_F(NvnTest, KeepsTheDevicesDepthMode) {
+    const std::uint64_t device = Device();
+    EXPECT_EQ(Call("nvnDeviceGetDepthMode", {device}), 0U);  // NEAR_IS_MINUS_W
+    Call("nvnDeviceSetDepthMode", {device, 1});              // NEAR_IS_ZERO
+    EXPECT_EQ(Call("nvnDeviceGetDepthMode", {device}), 1U);
+    EXPECT_EQ(Stops("nvnDeviceSetDepthMode", {device, 2}),
+              "[nvn] nvnDeviceSetDepthMode: depth mode 2 is not one NVN has");
+}
+
 TEST_F(NvnTest, KeepsAQueueBuildersMemorySettingsAndDefaultsClearThem) {
     const std::uint64_t device = Device();
     const std::uint64_t builder = At(0x800);
@@ -727,7 +736,7 @@ TEST_F(NvnTest, SizesTexturesInWholeBlocksOfGobs) {
     Call("nvnTextureBuilderSetSize2D", {builder, 64, 64});
     EXPECT_EQ(storage(), 0x4000U);  // blocks of 8 GOBs, which 64 rows fill
     Call("nvnTextureBuilderSetSize2D", {builder, 10, 3});
-    EXPECT_EQ(storage(), 64U * 8);  // one GOB
+    EXPECT_EQ(storage(), 64U * 8);                     // one GOB
     Call("nvnTextureBuilderSetFormat", {builder, 1});  // R8, a byte a texel
     Call("nvnTextureBuilderSetSize2D", {builder, 128, 16});
     EXPECT_EQ(storage(), 128U * 16);
