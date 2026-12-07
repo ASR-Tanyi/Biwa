@@ -224,7 +224,11 @@ taken, before any change listed below.
 - `format()` of the fmt formatters is `const`, as fmt 12 calls them (yuzu built with fmt 10, which
   Clang 23 cannot build): `common/logging/formatter.h` and, in `shader_recompiler/frontend/`,
   `ir/attribute.h`, `ir/condition.h`, `ir/flow_test.h`, `ir/opcodes.h`, `ir/pred.h`, `ir/reg.h`,
-  `ir/type.h`, `maxwell/location.h`, `maxwell/opcodes.h`. Nothing else in a file taken changes.
+  `ir/type.h`, `maxwell/location.h`, `maxwell/opcodes.h`.
+- `shader_recompiler/object_pool.h`: a chunk's `Release()` destroys the objects it made. Upstream it
+  destroys only their `Storage` unions, whose destructor is empty, so every block and instruction a
+  translation made leaked what it allocated (LeakSanitizer finds it). Their destructors only free
+  their own containers. Nothing else in a file taken changes.
 - Biwa's own files, in `biwa/` (GPL-3.0-or-later), stand in for the yuzu files not taken:
   `common/logging/log.h` (the `LOG_*` macros, written to a sink Biwa sets; the log class is
   dropped), `common/settings.h` (the four values the recompiler reads, at yuzu's defaults: no

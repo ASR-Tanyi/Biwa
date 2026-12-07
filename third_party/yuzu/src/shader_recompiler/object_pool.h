@@ -76,7 +76,10 @@ private:
         }
 
         void Release() {
-            std::destroy_n(storage.get(), used_objects);
+            // Biwa: destroy the objects themselves; Storage's destructor does not (UPSTREAM.md).
+            for (size_t i = 0; i < used_objects; ++i) {
+                std::destroy_at(&storage[i].object);
+            }
             used_objects = 0;
         }
 
