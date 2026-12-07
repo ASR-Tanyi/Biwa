@@ -75,6 +75,12 @@ game's allocations as its traces show.
   guest address.
 - Render targets and textures the GPU writes or reads often are `VkImage`s in `DEVICE_LOCAL` memory;
   their guest storage is read back only where the game reads what the GPU wrote.
+- A texture's storage size is its block-linear size, as the GPU lays it out: rows of GOBs (64 bytes
+  by 8 rows) stacked into blocks of 1 to 16 GOBs. Level 0's block height is the packaged texture
+  layout's (its first byte, log2 GOBs) or the largest halving of 16 that the rows more than half
+  fill; each smaller level fits its own from level 0's. A level is whole blocks; layers are whole
+  blocks of level 0 apart; the total is a multiple of 0x200. A retail game's texture packages place
+  their single-level textures exactly these sizes apart.
 
 ## Handles
 
@@ -169,5 +175,8 @@ Pending confirmation, each checked against the first game that relies on it:
 - `NVNshaderStage`: `VERTEX` = 0, `FRAGMENT` = 1 (the stage bits 1 and 2); `NVNdrawPrimitive`:
   `TRIANGLES` = 4, as GL's. `NVNshaderData`: the code's GPU address (`u64`), then the control's
   address.
+- Block-linear sizes of mipmapped, array and 1D textures (computed by the same rules, not yet
+  checked against a package that has them); 3D textures' storage, whose blocks also have a depth,
+  stops. The packaged layout's other bytes are not read.
 - `NVNcopyRegion`: x, y, z offsets, then width, height, depth, as `int`s; a copy to a buffer packs
   rows (width × 4 bytes for RGBA8) when the game set no row stride.

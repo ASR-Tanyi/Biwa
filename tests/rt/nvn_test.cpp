@@ -462,7 +462,7 @@ TEST_F(NvnTest, SizesATextureOneDimensionAtATime) {
     Call("nvnTextureBuilderSetSize3D", {builder, 16, 16, 4});
     EXPECT_EQ(storage(), 16U * 16 * 4 * 4);
     Call("nvnTextureBuilderSetSize1D", {builder, 256});
-    EXPECT_EQ(storage(), 256U * 4);
+    EXPECT_EQ(storage(), 256U * 4 * 8);  // a GOB's 8 rows, though one is used
 
     // Its getters give the settings back.
     Call("nvnTextureBuilderSetSize3D", {builder, 16, 8, 2});
@@ -714,6 +714,51 @@ TEST_F(NvnTest, KeepsASamplerBuildersSettings) {
     EXPECT_EQ(Stops("nvnSamplerBuilderSetWrapMode", {builder, 1, 256, 1}),
               "[nvn] nvnSamplerBuilderSetWrapMode: value 256 is not an NVN sampler setting");
     EXPECT_EQ(sem_read(builder + 0x40, 8), 0xAAAA'AAAA'AAAA'AAAAU);  // a retail game's builder is 0x40 bytes
+}
+
+TEST_F(NvnTest, SizesTexturesInWholeBlocksOfGobs) {
+    const std::uint64_t builder = At(0x800);
+    const std::uint64_t layout = At(0x900);
+    const auto storage = [&] { return Call("nvnTextureBuilderGetStorageSize", {builder}); };
+    Call("nvnTextureBuilderSetDefaults", {builder});
+    Call("nvnTextureBuilderSetFormat", {builder, 56});  // RGBA8_SRGB
+    Call("nvnTextureBuilderSetSize2D", {builder, 1920, 1080});
+    EXPECT_EQ(storage(), 1920U * 4 * 1152);  // 1080 rows in blocks of 16 GOBs (128 rows)
+    Call("nvnTextureBuilderSetSize2D", {builder, 64, 64});
+    EXPECT_EQ(storage(), 0x4000U);  // blocks of 8 GOBs, which 64 rows fill
+    Call("nvnTextureBuilderSetSize2D", {builder, 10, 3});
+    EXPECT_EQ(storage(), 64U * 8);  // one GOB
+
+    // Each smaller level fits its own block height: 0x4000, then 32 rows of 128 bytes, 16 of 64,
+    // and a GOB for each of the last four.
+    Call("nvnTextureBuilderSetSize2D", {builder, 64, 64});
+    Call("nvnTextureBuilderSetLevels", {builder, 7});
+    EXPECT_EQ(storage(), 0x4000U + 0x1000 + 0x400 + (4 * 0x200));
+    // Layers are whole blocks of level 0 apart. 16 x 24 is 24 rows of 64 bytes in a block of 4
+    // GOBs (0x800); with a 16 x 4 level after it, 0xA00 rounds up to two blocks.
+    Call("nvnTextureBuilderSetLevels", {builder, 1});
+    Call("nvnTextureBuilderSetSize3D", {builder, 16, 24, 3});  // a 2D target: 3 layers
+    EXPECT_EQ(storage(), 3U * 0x800);
+    Call("nvnTextureBuilderSetLevels", {builder, 2});
+    EXPECT_EQ(storage(), 3U * 0x1000);
+
+    // A package's layout sets level 0's block height: 16 GOBs here, where 8 rows need 1.
+    sem_write(layout, 8, 0x0001'0007'0000'0004);
+    Call("nvnTextureBuilderSetLevels", {builder, 1});
+    Call("nvnTextureBuilderSetSize2D", {builder, 16, 8});
+    Call("nvnTextureBuilderSetPackagedTextureLayout", {builder, layout});
+    EXPECT_EQ(storage(), 64U * 128);
+    sem_write(layout, 1, 5);
+    EXPECT_EQ(Stops("nvnTextureBuilderSetPackagedTextureLayout", {builder, layout}),
+              "[nvn] nvnTextureBuilderSetPackagedTextureLayout: block height 5 is not one a GPU uses");
+    Call("nvnTextureBuilderSetDefaults", {builder});  // which forgets the layout
+    Call("nvnTextureBuilderSetFormat", {builder, 56});
+    Call("nvnTextureBuilderSetSize2D", {builder, 16, 8});
+    EXPECT_EQ(storage(), 0x200U);
+    Call("nvnTextureBuilderSetTarget", {builder, 2});  // 3D
+    Call("nvnTextureBuilderSetDepth", {builder, 2});
+    EXPECT_EQ(Stops("nvnTextureBuilderGetStorageSize", {builder}),
+              "[nvn] nvnTextureBuilderGetStorageSize: 3D textures' storage is not known yet");
 }
 
 TEST_F(NvnTest, MakesFourByteTexturesOfEachFormatItKnows) {

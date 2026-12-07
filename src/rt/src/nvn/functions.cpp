@@ -45,6 +45,11 @@ constexpr std::uint32_t kFormatRgba8Srgb = 56;
 constexpr std::uint32_t kFormatR11G11B10F = 63;
 constexpr std::uint32_t kFormatDepth24Stencil8 = 53;
 constexpr std::uint32_t kTarget2D = 1;
+constexpr std::uint32_t kTarget3D = 2;
+// Block-linear layout: GOBs of 64 bytes by 8 rows, stacked into blocks up to 16 GOBs (log2 4) high.
+constexpr std::uint64_t kGobWidth = 64;
+constexpr std::uint64_t kGobHeight = 8;
+constexpr std::uint8_t kMaxBlockHeight = 4;
 constexpr std::uint64_t kPoolAlignment = 0x1000;
 constexpr std::uint64_t kTextureAlignment = 0x200;
 constexpr int kTextureIdBits = 20;
@@ -530,6 +535,18 @@ void TextureBuilderSetSize3D(Nvn& /*nvn*/, Address builder, std::int32_t width, 
     settings.depth = static_cast<std::uint32_t>(depth);
     StoreTexture(builder, settings);
 }
+// The layout a texture package lays its texture's data out in: its first byte is the block height
+// of level 0, log2 GOBs (docs/notes/nvn-abi.md); Biwa does not read the others.
+void TextureBuilderSetPackagedTextureLayout(Nvn& /*nvn*/, Address builder, Address layout) {
+    const auto block_height = Load<std::uint8_t>(layout);
+    if (block_height > kMaxBlockHeight) {
+        Stop(std::format("nvnTextureBuilderSetPackagedTextureLayout: block height {} is not one a GPU uses",
+                         block_height));
+    }
+    TextureSettings settings = LoadTexture(builder);
+    settings.packaged_block_height = static_cast<std::uint8_t>(block_height + 1);
+    StoreTexture(builder, settings);
+}
 // nvnTextureBuilderSetWidth, SetHeight and SetDepth: one dimension, the others as they are.
 template <std::uint32_t TextureSettings::* kDimension>
 void TextureBuilderSetDimension(Nvn& /*nvn*/, Address builder, std::int32_t value) {
@@ -568,8 +585,6 @@ void TextureBuilderSetStorage(Nvn& /*nvn*/, Address builder, Address pool, std::
     StoreTexture(builder, settings);
 }
 
-// A texture's bytes in its pool: each level's texels, the whole a multiple of the alignment. (NVN's
-// block-linear sizes differ; the storage holds the texture's bytes only when the game reads them.)
 // The GPU's format of an NVN format Biwa knows; stops at any other.
 gpu::Format TextureFormat(std::uint32_t format, std::string_view function) {
     switch (format) {
@@ -586,18 +601,45 @@ gpu::Format TextureFormat(std::uint32_t format, std::string_view function) {
     }
 }
 
+std::uint64_t AlignUp(std::uint64_t value, std::uint64_t alignment) {
+    return (value + alignment - 1) / alignment * alignment;
+}
+// The block height (log2 GOBs) for `gobs` GOBs of rows: the largest of `start`'s halvings that the
+// rows more than half fill.
+std::uint8_t FittedBlockHeight(std::uint8_t start, std::uint64_t gobs) {
+    std::uint8_t height = start;
+    while (height > 0 && gobs <= (std::uint64_t{1} << (height - 1))) {
+        --height;
+    }
+    return height;
+}
+
+// A texture's bytes in its pool, laid out block-linear as the GPU reads it (docs/notes/nvn-abi.md):
+// each layer is its levels in turn, each level whole blocks of GOBs; level 0's block height is the
+// package's, or the fitted one, and each smaller level fits its own from it. Layers are a whole
+// number of level 0's blocks apart.
 std::uint64_t TextureStorageSize(const TextureSettings& settings, std::string_view function) {
     TextureFormat(settings.format, function);  // 4 bytes a texel, as every format Biwa knows
     constexpr std::uint64_t kBytesPerTexel = 4;
-    std::uint64_t size = 0;
-    std::uint64_t width = settings.width;
-    std::uint64_t height = settings.height;
-    for (std::uint32_t level = 0; level < std::max(settings.levels, 1U); ++level) {
-        size += width * height * std::max(settings.depth, 1U) * kBytesPerTexel;
-        width = std::max<std::uint64_t>(width / 2, 1);
-        height = std::max<std::uint64_t>(height / 2, 1);
+    if (settings.target == kTarget3D && settings.depth > 1) {
+        Stop(std::format("{}: 3D textures' storage is not known yet", function));
     }
-    return (size + kTextureAlignment - 1) / kTextureAlignment * kTextureAlignment;
+    const auto row_gobs = [](std::uint64_t height) { return (height + kGobHeight - 1) / kGobHeight; };
+    const std::uint8_t base = settings.packaged_block_height != 0
+                                  ? static_cast<std::uint8_t>(settings.packaged_block_height - 1)
+                                  : FittedBlockHeight(kMaxBlockHeight, row_gobs(settings.height));
+    std::uint64_t layer = 0;
+    for (std::uint32_t level = 0; level < std::max(settings.levels, 1U); ++level) {
+        const std::uint64_t width = std::max<std::uint64_t>(settings.width >> level, 1);
+        const std::uint64_t height = std::max<std::uint64_t>(settings.height >> level, 1);
+        const std::uint8_t block_height = level == 0 ? base : FittedBlockHeight(base, row_gobs(height));
+        layer += AlignUp(width * kBytesPerTexel, kGobWidth) * AlignUp(height, kGobHeight << block_height);
+    }
+    const std::uint64_t layers = std::max(settings.depth, 1U);
+    if (layers > 1) {
+        layer = AlignUp(layer, kGobWidth * kGobHeight << base);
+    }
+    return AlignUp(layer * layers, kTextureAlignment);
 }
 
 std::uint64_t TextureBuilderGetStorageSize(Nvn& /*nvn*/, Address builder) {
@@ -1756,6 +1798,7 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnTextureBuilderSetDepth", TextureBuilderSetDimension<&TextureSettings::depth>),
     BIWA_NVN("nvnTextureBuilderSetLevels", TextureBuilderSetLevels),
     BIWA_NVN("nvnTextureBuilderSetFlags", TextureBuilderSetFlags),
+    BIWA_NVN("nvnTextureBuilderSetPackagedTextureLayout", TextureBuilderSetPackagedTextureLayout),
     BIWA_NVN("nvnTextureBuilderSetStorage", TextureBuilderSetStorage),
     BIWA_NVN("nvnTextureBuilderGetStorageSize", TextureBuilderGetStorageSize),
     BIWA_NVN("nvnTextureBuilderGetStorageAlignment", TextureBuilderGetStorageAlignment),

@@ -71,6 +71,7 @@ struct TextureSettings {
     std::uint32_t flags = 0;
     std::uint64_t pool = 0;  // the NVNmemoryPool's guest address
     std::uint64_t offset = 0;
+    std::uint8_t packaged_block_height = 0;  // a texture package's block height (log2 GOBs) + 1; 0: none
 };
 static_assert(sizeof(TextureSettings) <= 0x80 - 8);
 struct SamplerSettings {  // its enums in a byte each: a retail game's builder is 0x40 bytes
