@@ -50,6 +50,7 @@ game's allocations as its traces show.
 | `NVNdeviceBuilder`, `NVNqueueBuilder`, `NVNmemoryPoolBuilder`, `NVNbufferBuilder`, `NVNwindowBuilder` | 0x40 | its settings |
 | `NVNtextureBuilder` | 0x80 | its settings |
 | `NVNsamplerBuilder` | 0x60 | its settings |
+| `NVNtextureView` | 0x28 | its settings, and which of them are set |
 | `NVNblendState`, `NVNdepthStencilState`, `NVNvertexStreamState` | 0x8 | its settings |
 | `NVNcolorState`, `NVNchannelMaskState`, `NVNpolygonState`, `NVNvertexAttribState` | 0x4 | its settings |
 | `NVNmultisampleState` | 0x18 | its settings |
@@ -145,6 +146,10 @@ Pending confirmation, each checked against the first game that relies on it:
   handle's 20-bit texture ID and 12-bit sampler ID can name), queue memory sizes, and 1 for every
   `SUPPORTS_*` hardware feature. `SUPPORTS_DEBUG_LAYER` (90), which that measurement lacks, is 0
   as on a retail console (unmeasured). 96 and 97 are not answered yet.
+- `NVNblendState`'s defaults: `ONE`, `ZERO` for colour and alpha, `ADD` for both, no advanced
+  mode, `UNCORRELATED` overlap, premultiplied source and normalized destination on (GL's
+  defaults); `NVNblendFunc` `ZERO` = 1, `ONE` = 2, `NVNblendEquation` `ADD` = 1 (from the SDK's
+  enums).
 - `NVNsyncCondition`: `ALL_GPU_COMMANDS_COMPLETE` = 0, `GRAPHICS_WORLD_SPACE_COMPLETE` = 1 (Biwa waits
   for the whole submission for both). `NVNsyncWaitResult`: `ALREADY_SIGNALED` = 0,
   `CONDITION_SATISFIED` = 1, `TIMEOUT_EXPIRED` = 2, `FAILED` = 3.

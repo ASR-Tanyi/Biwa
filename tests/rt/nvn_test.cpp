@@ -522,6 +522,42 @@ TEST_F(NvnTest, KeepsATextureViewsSettingsAndComparesThem) {
     EXPECT_EQ(Call("nvnTextureViewCompare", {view, other}), 0U);
 }
 
+TEST_F(NvnTest, KeepsABlendStatesSettingsInItsEightBytes) {
+    const std::uint64_t state = At(0x400);
+    const auto out = [&](std::uint64_t at) { return static_cast<std::int32_t>(sem_read(At(0x500 + at), 4)); };
+    sem_write(state + 8, 8, 0xAAAA'AAAA'AAAA'AAAA);  // past it: untouched
+    Call("nvnBlendStateSetDefaults", {state});
+    Call("nvnBlendStateGetBlendFunc", {state, At(0x500), At(0x504), At(0x508), At(0x50C)});
+    EXPECT_EQ(out(0), 2);    // ONE
+    EXPECT_EQ(out(4), 1);    // ZERO
+    EXPECT_EQ(out(0xC), 1);  // ZERO
+    Call("nvnBlendStateGetBlendEquation", {state, At(0x500), At(0x504)});
+    EXPECT_EQ(out(0), 1);  // ADD
+    EXPECT_EQ(out(4), 1);
+    EXPECT_EQ(Call("nvnBlendStateGetAdvancedPremultipliedSrc", {state}), 1U);
+    EXPECT_EQ(Call("nvnBlendStateGetAdvancedNormalizedDst", {state}), 1U);
+    Call("nvnBlendStateSetBlendTarget", {state, 7});
+    Call("nvnBlendStateSetBlendFunc", {state, 5, 6, 0x63, 0x64});  // SRC_ALPHA, ONE_MINUS_SRC_ALPHA, constants
+    Call("nvnBlendStateSetBlendEquation", {state, 3, 5});          // REVERSE_SUB, MAX
+    Call("nvnBlendStateSetAdvancedMode", {state, 0x32});
+    Call("nvnBlendStateSetAdvancedOverlap", {state, 2});
+    Call("nvnBlendStateSetAdvancedPremultipliedSrc", {state, 0});
+    EXPECT_EQ(Call("nvnBlendStateGetBlendTarget", {state}), 7U);
+    Call("nvnBlendStateGetBlendFunc", {state, At(0x500), At(0x504), At(0x508), At(0x50C)});
+    EXPECT_EQ(out(0), 5);
+    EXPECT_EQ(out(4), 6);
+    EXPECT_EQ(out(8), 0x63);
+    EXPECT_EQ(out(0xC), 0x64);
+    Call("nvnBlendStateGetBlendEquation", {state, At(0x500), At(0x504)});
+    EXPECT_EQ(out(0), 3);
+    EXPECT_EQ(out(4), 5);
+    EXPECT_EQ(Call("nvnBlendStateGetAdvancedMode", {state}), 0x32U);
+    EXPECT_EQ(Call("nvnBlendStateGetAdvancedOverlap", {state}), 2U);
+    EXPECT_EQ(Call("nvnBlendStateGetAdvancedPremultipliedSrc", {state}), 0U);
+    EXPECT_EQ(Call("nvnBlendStateGetAdvancedNormalizedDst", {state}), 1U);
+    EXPECT_EQ(sem_read(state + 8, 8), 0xAAAA'AAAA'AAAA'AAAAU);
+}
+
 TEST_F(NvnTest, MakesRgba8SrgbTexturesOfFourBytesATexel) {
     const std::uint64_t builder = At(0x800);
     Call("nvnTextureBuilderSetDefaults", {builder});

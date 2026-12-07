@@ -1191,6 +1191,79 @@ void CommandBufferCallCommands(Nvn& nvn, Address buffer, std::int32_t count, Add
 
 // ---- State objects: plain data in the game's memory (layouts Biwa's, docs/notes/nvn-abi.md)
 
+// NVNblendState (8 bytes): 0x0 the colour target, 0x1-0x4 the source and destination functions of
+// colour, then of alpha, 0x5 the colour equation (low 4 bits) and the alpha equation, 0x6 the
+// advanced mode, 0x7 the advanced overlap (bits 0-1), premultiplied source (bit 2) and normalized
+// destination (bit 3). Every NVNblendFunc, equation and mode fits a byte.
+constexpr std::uint8_t kBlendFuncOne = 2;
+constexpr std::uint8_t kBlendFuncZero = 1;
+constexpr std::uint8_t kBlendEquationAdd = 1;
+constexpr std::uint8_t kBlendPremultipliedSource = 4;
+constexpr std::uint8_t kBlendNormalizedDestination = 8;
+
+std::uint8_t BlendByte(std::int32_t value, std::string_view function) {
+    if (value < 0 || value > 0xFF) {
+        Stop(std::format("{}: value {} is not an NVN blend setting", function, value));
+    }
+    return static_cast<std::uint8_t>(value);
+}
+void BlendStateSetDefaults(Nvn& /*nvn*/, Address state) {
+    Store(state, std::array<std::uint8_t, 8>{0, kBlendFuncOne, kBlendFuncZero, kBlendFuncOne, kBlendFuncZero,
+                                             kBlendEquationAdd | (kBlendEquationAdd << 4), 0,
+                                             kBlendPremultipliedSource | kBlendNormalizedDestination});
+}
+void BlendStateSetBlendTarget(Nvn& /*nvn*/, Address state, std::int32_t target) {
+    Store(state, BlendByte(target, "nvnBlendStateSetBlendTarget"));
+}
+std::int32_t BlendStateGetBlendTarget(Nvn& /*nvn*/, Address state) { return Load<std::uint8_t>(state); }
+void BlendStateSetBlendFunc(Nvn& /*nvn*/, Address state, std::int32_t source, std::int32_t destination,
+                            std::int32_t source_alpha, std::int32_t destination_alpha) {
+    constexpr std::string_view kFunction = "nvnBlendStateSetBlendFunc";
+    Store(state + 0x1,
+          std::array<std::uint8_t, 4>{BlendByte(source, kFunction), BlendByte(destination, kFunction),
+                                      BlendByte(source_alpha, kFunction), BlendByte(destination_alpha, kFunction)});
+}
+void BlendStateGetBlendFunc(Nvn& /*nvn*/, Address state, Address source, Address destination, Address source_alpha,
+                            Address destination_alpha) {
+    const auto functions = Load<std::array<std::uint8_t, 4>>(state + 0x1);
+    Store(source, std::int32_t{functions[0]});
+    Store(destination, std::int32_t{functions[1]});
+    Store(source_alpha, std::int32_t{functions[2]});
+    Store(destination_alpha, std::int32_t{functions[3]});
+}
+void BlendStateSetBlendEquation(Nvn& /*nvn*/, Address state, std::int32_t color, std::int32_t alpha) {
+    if (color < 0 || color > 0xF || alpha < 0 || alpha > 0xF) {
+        Stop(std::format("nvnBlendStateSetBlendEquation: equations {} and {}", color, alpha));
+    }
+    Store(state + 0x5, static_cast<std::uint8_t>(color | (alpha << 4)));
+}
+void BlendStateGetBlendEquation(Nvn& /*nvn*/, Address state, Address color, Address alpha) {
+    const auto equations = Load<std::uint8_t>(state + 0x5);
+    Store(color, static_cast<std::int32_t>(equations & 0xF));
+    Store(alpha, static_cast<std::int32_t>(equations >> 4));
+}
+void BlendStateSetAdvancedMode(Nvn& /*nvn*/, Address state, std::int32_t mode) {
+    Store(state + 0x6, BlendByte(mode, "nvnBlendStateSetAdvancedMode"));
+}
+std::int32_t BlendStateGetAdvancedMode(Nvn& /*nvn*/, Address state) { return Load<std::uint8_t>(state + 0x6); }
+void BlendStateSetAdvancedOverlap(Nvn& /*nvn*/, Address state, std::int32_t overlap) {
+    if (overlap < 0 || overlap > 3) {
+        Stop(std::format("nvnBlendStateSetAdvancedOverlap: overlap {}", overlap));
+    }
+    Store(state + 0x7,
+          static_cast<std::uint8_t>((Load<std::uint8_t>(state + 0x7) & ~3U) | static_cast<unsigned>(overlap)));
+}
+std::int32_t BlendStateGetAdvancedOverlap(Nvn& /*nvn*/, Address state) { return Load<std::uint8_t>(state + 0x7) & 3; }
+template <std::uint8_t kBit>
+void BlendStateSetAdvancedFlag(Nvn& /*nvn*/, Address state, std::int32_t enable) {
+    const auto flags = Load<std::uint8_t>(state + 0x7);
+    Store(state + 0x7, static_cast<std::uint8_t>(enable != 0 ? flags | kBit : flags & ~kBit));
+}
+template <std::uint8_t kBit>
+std::int32_t BlendStateGetAdvancedFlag(Nvn& /*nvn*/, Address state) {
+    return (Load<std::uint8_t>(state + 0x7) & kBit) != 0 ? 1 : 0;
+}
+
 // NVNcolorState (4 bytes): bit i, blending of colour target i.
 void ColorStateSetDefaults(Nvn& /*nvn*/, Address state) { Store(state, std::uint32_t{0}); }
 void ColorStateSetBlendEnable(Nvn& /*nvn*/, Address state, std::int32_t index, std::int32_t enable) {
@@ -1403,6 +1476,21 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnChannelMaskStateSetDefaults", ChannelMaskStateSetDefaults),
     BIWA_NVN("nvnChannelMaskStateSetChannelMask", ChannelMaskStateSetChannelMask),
     BIWA_NVN("nvnChannelMaskStateGetChannelMask", ChannelMaskStateGetChannelMask),
+    BIWA_NVN("nvnBlendStateSetDefaults", BlendStateSetDefaults),
+    BIWA_NVN("nvnBlendStateSetBlendTarget", BlendStateSetBlendTarget),
+    BIWA_NVN("nvnBlendStateGetBlendTarget", BlendStateGetBlendTarget),
+    BIWA_NVN("nvnBlendStateSetBlendFunc", BlendStateSetBlendFunc),
+    BIWA_NVN("nvnBlendStateGetBlendFunc", BlendStateGetBlendFunc),
+    BIWA_NVN("nvnBlendStateSetBlendEquation", BlendStateSetBlendEquation),
+    BIWA_NVN("nvnBlendStateGetBlendEquation", BlendStateGetBlendEquation),
+    BIWA_NVN("nvnBlendStateSetAdvancedMode", BlendStateSetAdvancedMode),
+    BIWA_NVN("nvnBlendStateGetAdvancedMode", BlendStateGetAdvancedMode),
+    BIWA_NVN("nvnBlendStateSetAdvancedOverlap", BlendStateSetAdvancedOverlap),
+    BIWA_NVN("nvnBlendStateGetAdvancedOverlap", BlendStateGetAdvancedOverlap),
+    BIWA_NVN("nvnBlendStateSetAdvancedPremultipliedSrc", BlendStateSetAdvancedFlag<kBlendPremultipliedSource>),
+    BIWA_NVN("nvnBlendStateGetAdvancedPremultipliedSrc", BlendStateGetAdvancedFlag<kBlendPremultipliedSource>),
+    BIWA_NVN("nvnBlendStateSetAdvancedNormalizedDst", BlendStateSetAdvancedFlag<kBlendNormalizedDestination>),
+    BIWA_NVN("nvnBlendStateGetAdvancedNormalizedDst", BlendStateGetAdvancedFlag<kBlendNormalizedDestination>),
     BIWA_NVN("nvnDepthStencilStateSetDefaults", DepthStencilStateSetDefaults),
     BIWA_NVN("nvnDepthStencilStateSetDepthTestEnable", DepthStencilStateSetDepthTestEnable),
     BIWA_NVN("nvnDepthStencilStateGetDepthTestEnable", DepthStencilStateGetDepthTestEnable),
