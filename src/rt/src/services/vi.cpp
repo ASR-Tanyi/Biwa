@@ -255,15 +255,17 @@ class DisplayService final : public ServiceObject {
     }
 };
 
-// vi:u, vi:s and vi:m: GetDisplayService(u32 policy), command 0, 1 and 2.
+// vi:u, vi:s and vi:m: GetDisplayService(u32 policy), command 0, 1 and 2, and
+// GetDisplayServiceWithProxyNameExchange of 9.0.0 on (the SDK's choice once it has set a relay proxy
+// name), command 1, 3 and 3, both giving the display service.
 class RootService final : public ServiceObject {
    public:
-    RootService(std::string_view name, std::uint32_t get_display_service)
-        : name_(name), get_display_service_(get_display_service) {}
+    RootService(std::string_view name, std::uint32_t get_display_service, std::uint32_t with_proxy_name_exchange)
+        : name_(name), get_display_service_(get_display_service), with_proxy_name_exchange_(with_proxy_name_exchange) {}
     [[nodiscard]] std::string_view Name() const override { return name_; }
 
     void Invoke(IpcContext& ctx) override {
-        if (ctx.command() != get_display_service_) {
+        if (ctx.command() != get_display_service_ && ctx.command() != with_proxy_name_exchange_) {
             ctx.NotImplemented(Name());
             return;
         }
@@ -273,13 +275,14 @@ class RootService final : public ServiceObject {
    private:
     std::string_view name_;
     std::uint32_t get_display_service_;
+    std::uint32_t with_proxy_name_exchange_;
 };
 
 }  // namespace
 
-std::shared_ptr<ServiceObject> MakeApplicationDisplayRoot() { return std::make_shared<RootService>("vi:u", 0); }
-std::shared_ptr<ServiceObject> MakeSystemDisplayRoot() { return std::make_shared<RootService>("vi:s", 1); }
-std::shared_ptr<ServiceObject> MakeManagerDisplayRoot() { return std::make_shared<RootService>("vi:m", 2); }
+std::shared_ptr<ServiceObject> MakeApplicationDisplayRoot() { return std::make_shared<RootService>("vi:u", 0, 1); }
+std::shared_ptr<ServiceObject> MakeSystemDisplayRoot() { return std::make_shared<RootService>("vi:s", 1, 3); }
+std::shared_ptr<ServiceObject> MakeManagerDisplayRoot() { return std::make_shared<RootService>("vi:m", 2, 3); }
 
 std::uint64_t CreateManagedLayer(Kernel& kernel) {
     DisplayState& display = kernel.system().display;

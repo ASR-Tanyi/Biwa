@@ -30,6 +30,9 @@ int main(void) {
     const uint32_t service = ViDisplayService(sm.value, "vi:u", 0);
     const uint32_t manager = ViDisplayService(sm.value, "vi:m", 2);
     CHECK(2, service != 0 && manager != 0);
+    // GetDisplayServiceWithProxyNameExchange, as newer SDKs ask: a display service too.
+    const uint32_t exchanged = ViDisplayService(sm.value, "vi:u", 1);
+    CHECK(4, exchanged != 0 && CloseHandle(exchanged) == 0);
     const uint32_t relay = ViObject(service, 100, 0, 0);
     CHECK(3, relay != 0 && ViObject(service, 101, 0, 0) != 0 && ViObject(service, 102, 0, 0) != 0);
 
@@ -54,6 +57,14 @@ int main(void) {
         uint64_t layer;
     } scaling = {2, layer};
     CHECK(25, CallCmif(service, &plain, 2101, &scaling, sizeof scaling, 0).result == kSuccess);
+    // A separable layer (what newer SDKs create): the application's layer, which opens, and its
+    // recording layer, each new.
+    uint64_t separable[2] = {0, 0};
+    CHECK(26, ViSelfControllerLayers(sm.value, 44, separable) && separable[0] > layer && separable[1] > layer &&
+                  separable[0] != separable[1]);
+    static uint8_t separable_window[0x100];
+    CHECK(27, ViOpenLayer(service, separable[0], separable_window) == kViNativeWindowSize &&
+                  ViWindowBinder(separable_window) == separable[0]);
 
     // The binder in the relay service.
     const int32_t adjust[3] = {(int32_t)layer, 1, 0};

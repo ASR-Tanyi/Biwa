@@ -176,6 +176,10 @@ class SelfController final : public ServiceObject {
             case 40:  // CreateManagedDisplayLayer -> u64 the application's layer of the display (vi)
                 ctx.Out(0, CreateManagedLayer(ctx.kernel()));
                 return;
+            case 44:  // CreateManagedDisplaySeparableLayer -> u64 that layer, u64 its recording layer
+                ctx.Out(0, CreateManagedLayer(ctx.kernel()));
+                ctx.Out(8, CreateManagedLayer(ctx.kernel()));
+                return;
             case 91:  // GetAccumulatedSuspendedTickChangedEvent: never signaled, as nothing suspends it
                 ctx.OutCopyHandle(suspended_tick_changed_->readable);
                 return;

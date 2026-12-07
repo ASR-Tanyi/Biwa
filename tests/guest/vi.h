@@ -54,29 +54,38 @@ static inline uint64_t ViOpenDisplay(uint32_t service, const char* text) {
     return reply.svc == 0 && reply.result == 0 ? ViU64(&reply, 0) : 0;
 }
 
-// The application's layer, from appletOE's ISelfController (CreateManagedDisplayLayer); 0 on
-// failure. Closes the sessions it opens.
-static inline uint64_t ViApplicationLayer(uint32_t sm) {
+// Layers from appletOE's ISelfController: `command` 40 (CreateManagedDisplayLayer: the application's
+// layer) or 44 (CreateManagedDisplaySeparableLayer: that and its recording layer) into `layers`;
+// whether it worked. Closes the sessions it opens.
+static inline int ViSelfControllerLayers(uint32_t sm, uint32_t command, uint64_t layers[2]) {
     const uint32_t applet = GetService(sm, "appletOE");
     if (applet == 0) return 0;
     Req open = {.type = kCmifRequest, .send_pid = 1, .ncopies = 1};
     open.copies[0] = 0xFFFF8001;  // the process
     const uint64_t reserved = 0;
     Reply reply = CallCmif(applet, &open, 0, &reserved, 8, 0);
-    uint64_t layer = 0;
+    int worked = 0;
     if (reply.svc == 0 && reply.result == 0 && reply.nmoves == 1) {
         const uint32_t proxy = reply.moves[0];
         const uint32_t self = ViObject(proxy, 1, 0, 0);  // GetSelfController
         if (self != 0) {
             const Req plain = {.type = kCmifRequest};
-            reply = CallCmif(self, &plain, 40, 0, 0, 8);
-            layer = reply.svc == 0 && reply.result == 0 ? ViU64(&reply, 0) : 0;
+            reply = CallCmif(self, &plain, command, 0, 0, command == 44 ? 16 : 8);
+            worked = reply.svc == 0 && reply.result == 0;
+            layers[0] = worked ? ViU64(&reply, 0) : 0;
+            layers[1] = worked && command == 44 ? ViU64(&reply, 8) : 0;
             CloseHandle(self);
         }
         CloseHandle(proxy);
     }
     CloseHandle(applet);
-    return layer;
+    return worked;
+}
+
+// The application's layer (CreateManagedDisplayLayer); 0 on failure.
+static inline uint64_t ViApplicationLayer(uint32_t sm) {
+    uint64_t layers[2] = {0, 0};
+    return ViSelfControllerLayers(sm, 40, layers) ? layers[0] : 0;
 }
 
 // OpenLayer("Default", layer, the process's ID): the native window into `window` (0x100 bytes),
