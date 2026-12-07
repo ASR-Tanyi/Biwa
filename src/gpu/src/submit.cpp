@@ -277,6 +277,60 @@ class Translator {
         return {};
     }
 
+    Status Do(const ClearTexture& clear, int /*depth*/) {
+        Result<TextureBacking*> image = ImageOf(impl_.core, *clear.texture);
+        if (!image) {
+            return std::unexpected(std::move(image).error());
+        }
+        EndRendering();
+        Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkClearColorValue color{};
+        std::ranges::copy(clear.color, std::begin(color.float32));
+        vk_.vkCmdClearColorImage(commands_, (*image)->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &kColor);
+        return {};
+    }
+
+    Status Do(const BlitTexture& blit, int /*depth*/) {
+        const auto inside = [](const Rect& rect, const TextureDesc& desc) {
+            return rect.width != 0 && rect.height != 0 && rect.x <= desc.width && rect.width <= desc.width - rect.x &&
+                   rect.y <= desc.height && rect.height <= desc.height - rect.y;
+        };
+        if (!inside(blit.from, blit.source->desc()) || !inside(blit.to, blit.destination->desc())) {
+            return Fail(Errc::kInvalidArgument,
+                        std::format("a blit of {} x {} at ({}, {}) to {} x {} at ({}, {}) outside its textures",
+                                    blit.from.width, blit.from.height, blit.from.x, blit.from.y, blit.to.width,
+                                    blit.to.height, blit.to.x, blit.to.y));
+        }
+        if (blit.source == blit.destination) {
+            return Fail(Errc::kUnsupported, "a blit within one texture");
+        }
+        Result<TextureBacking*> source = ImageOf(impl_.core, *blit.source);
+        if (!source) {
+            return std::unexpected(std::move(source).error());
+        }
+        Result<TextureBacking*> destination = ImageOf(impl_.core, *blit.destination);
+        if (!destination) {
+            return std::unexpected(std::move(destination).error());
+        }
+        EndRendering();
+        Transition(**source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        Transition(**destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        const auto corners = [](const Rect& rect) {
+            return std::array<VkOffset3D, 2>{
+                VkOffset3D{static_cast<std::int32_t>(rect.x), static_cast<std::int32_t>(rect.y), 0},
+                VkOffset3D{static_cast<std::int32_t>(rect.x + rect.width),
+                           static_cast<std::int32_t>(rect.y + rect.height), 1}};
+        };
+        const VkImageSubresourceLayers layers{.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1};
+        VkImageBlit region{.srcSubresource = layers, .dstSubresource = layers};
+        std::ranges::copy(corners(blit.from), std::begin(region.srcOffsets));
+        std::ranges::copy(corners(blit.to), std::begin(region.dstOffsets));
+        vk_.vkCmdBlitImage(commands_, (*source)->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (*destination)->image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
+                           blit.linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        return {};
+    }
+
     Status Do(const CopyTextureToBuffer& copy, int /*depth*/) {
         const TextureDesc& desc = copy.texture->desc();
         if (copy.width == 0 || copy.height == 0 || copy.x > desc.width || copy.width > desc.width - copy.x ||

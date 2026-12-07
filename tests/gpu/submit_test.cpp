@@ -23,8 +23,10 @@
 namespace {
 
 using biwa::Errc;
+using biwa::gpu::BlitTexture;
 using biwa::gpu::Call;
 using biwa::gpu::ClearColor;
+using biwa::gpu::ClearTexture;
 using biwa::gpu::CommandList;
 using biwa::gpu::CopyTextureToBuffer;
 using biwa::gpu::Device;
@@ -133,6 +135,40 @@ TEST_F(SubmitTest, ClearsAndCopiesAByteTexture) {
         EXPECT_EQ(std::to_integer<int>(storage_[kReadback + i]), 0xFF) << i;
     }
     EXPECT_EQ(std::to_integer<int>(storage_[kReadback + 16]), 0);  // past the copy
+}
+
+// A whole texture cleared outside rendering, then blitted into an sRGB texture of half its size:
+// the nearest texels, encoded (0.5 is 0xBC, 0.25 is 0x89).
+TEST_F(SubmitTest, ClearsATextureAndBlitsItBetweenFormats) {
+    auto packed = std::make_shared<Texture>(
+        biwa::gpu::TextureDesc{.width = 8, .height = 8, .format = biwa::gpu::Format::kR11G11B10Float});
+    auto srgb = std::make_shared<Texture>(
+        biwa::gpu::TextureDesc{.width = 4, .height = 4, .format = biwa::gpu::Format::kRgba8Srgb});
+    Finish(Submit({List({ClearTexture{.texture = packed, .color = {1.0F, 0.5F, 0.25F, 1.0F}},
+                         ClearTexture{.texture = srgb, .color = {0.0F, 0.0F, 0.0F, 0.0F}},
+                         BlitTexture{.source = packed,
+                                     .from = {.width = 8, .height = 8},
+                                     .destination = srgb,
+                                     .to = {.x = 2, .y = 2, .width = 2, .height = 2}},
+                         ReadBack(srgb)})}));
+    for (std::uint32_t y = 0; y < 4; ++y) {
+        for (std::uint32_t x = 0; x < 4; ++x) {
+            const std::uint32_t texel = Texel(kReadback + (4 * ((y * 4) + x)));
+            if (x < 2 || y < 2) {
+                EXPECT_EQ(texel, 0U) << x << "," << y;
+                continue;
+            }
+            EXPECT_EQ(texel & 0xFF, 0xFFU);
+            EXPECT_NEAR(static_cast<int>((texel >> 8) & 0xFF), 0xBC, 1);
+            EXPECT_NEAR(static_cast<int>((texel >> 16) & 0xFF), 0x89, 1);
+            EXPECT_EQ(texel >> 24, 0xFFU);
+        }
+    }
+    const std::vector<std::shared_ptr<const CommandList>> outside = {List({BlitTexture{
+        .source = packed, .from = {.width = 9, .height = 8}, .destination = srgb, .to = {.width = 4, .height = 4}}})};
+    const biwa::Result<std::uint64_t> refused = device_->Submit(outside);
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().code(), Errc::kInvalidArgument);
 }
 
 // A depth-stencil texture exists, but a submission that uses it fails, saying so.

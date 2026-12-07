@@ -161,6 +161,27 @@ struct CopyTextureToBuffer {
     std::shared_ptr<Pool> pool{};
     std::uint64_t offset = 0;
 };
+// Sets every texel of a texture to a colour, whatever the render targets are.
+struct ClearTexture {
+    std::shared_ptr<Texture> texture{};
+    std::array<float, 4> color{};
+};
+// A rectangle of a texture, in texels from its first.
+struct Rect {
+    std::uint32_t x = 0;
+    std::uint32_t y = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+// Copies a rectangle of one texture into a rectangle of another, scaling it (sampling the
+// nearest texel, or filtering linearly) and converting between their formats.
+struct BlitTexture {
+    std::shared_ptr<Texture> source{};
+    Rect from{};
+    std::shared_ptr<Texture> destination{};
+    Rect to{};
+    bool linear = false;
+};
 // Orders everything before it before everything after it.
 struct Barrier {};
 // The program later draws use.
@@ -203,8 +224,8 @@ struct Call {
     std::shared_ptr<const CommandList> list{};
 };
 
-using Command = std::variant<SetRenderTargets, ClearColor, UpdateBuffer, CopyTextureToBuffer, Barrier, BindProgram,
-                             BindUniformBuffer, SetViewport, SetScissor, Draw, Call>;
+using Command = std::variant<SetRenderTargets, ClearColor, UpdateBuffer, CopyTextureToBuffer, ClearTexture, BlitTexture,
+                             Barrier, BindProgram, BindUniformBuffer, SetViewport, SetScissor, Draw, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};
