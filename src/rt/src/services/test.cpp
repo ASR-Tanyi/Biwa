@@ -6,17 +6,23 @@
 // ways, the client's process ID, and objects (sessions or a domain's); and, for the services test
 // (tests/guest/services_main.c), the host's time to check time:u's clocks against and an object
 // that keeps a transfer memory; out pointers sized by the client's table, and in-objects; and, for
-// the input test (tests/guest/hid_main.c), samples of hid's player 1.
+// the input test (tests/guest/hid_main.c), samples of hid's player 1; and, for the GPU test
+// (tests/guest/gfx_main.c), the last frame NVN presented.
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <format>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <utility>
 #include <vector>
 
+#include "biwa/gpu/device.h"
 #include "biwa/rt/kernel.h"
+#include "biwa/rt/nvn.h"
+#include "nvn/state.h"
 #include "services.h"
 
 namespace biwa::rt::services {
@@ -183,6 +189,26 @@ class TestService final : public ServiceObject {
                                              .stick_r_x = ctx.In<std::int32_t>(16),
                                              .stick_r_y = ctx.In<std::int32_t>(20)});
                 return;
+            case 17: {  // (B texels) -> u32 width, u32 height, u64 presents: the GPU's last frame presented
+                gpu::Device* device = nullptr;
+                if (nvn::Nvn* const graphics = nvn::InstalledNvn(); graphics != nullptr) {
+                    const std::scoped_lock lock(graphics->state().mutex);
+                    device = graphics->state().gpu.get();
+                }
+                gpu::Device::Frame frame;
+                if (device != nullptr) {
+                    Result<gpu::Device::Frame> last = device->LastFrame();
+                    if (!last) {
+                        StopRequest(std::format("biwatest: the last frame: {}", last.error().message()));
+                    }
+                    frame = std::move(*last);
+                }
+                IpcContext::Write(ctx.Receive(0), frame.texels);
+                ctx.Out(0, frame.width);
+                ctx.Out(4, frame.height);
+                ctx.Out(8, frame.presents);
+                return;
+            }
             case 15: {  // (in-objects: counters of the domain) -> u32 the sum of their counts
                 std::uint32_t total = 0;
                 for (std::size_t i = 0; ctx.InObject(i) != nullptr; ++i) {

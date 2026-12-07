@@ -106,7 +106,11 @@ struct DescriptorPool {         // a texture or sampler pool
     std::map<std::uint32_t, std::uint64_t> registered{};  // ID -> the NVNtexture or NVNsampler
 };
 struct Window {
-    std::vector<std::uint64_t> textures;
+    std::vector<std::uint64_t> textures{};                   // the NVNtextures, as the game gave them
+    std::vector<std::shared_ptr<gpu::Texture>> presented{};  // what each of them is
+    std::uint64_t native_window = 0;                         // vi's, which Biwa does not need
+    std::int32_t present_interval = 1;
+    std::size_t next = 0;  // the texture the next nvnWindowAcquireTexture gives
 };
 struct CommandBuffer {
     bool recording = false;

@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "adapter.h"
+#include "services/services.h"
 #include "state.h"
 
 namespace biwa::rt::nvn {
@@ -531,21 +532,39 @@ void SamplerPoolRegisterSampler(Nvn& nvn, Address pool, std::int32_t id, Address
     Register(StateOf(nvn), Kind::kSamplerPool, pool, id, Kind::kSampler, sampler, "nvnSamplerPoolRegisterSampler");
 }
 
-// ---- Windows: builder settings at 0x8 texture count, 0x10 the array of NVNtexture pointers
+// ---- Windows: builder settings at 0x8 texture count, 0x10 the array of NVNtexture pointers, 0x18
+// the native window (vi's), 0x20 the present interval. Biwa draws a window itself, headless for
+// now: presenting makes a texture the GPU's last frame, and signals the display's vsync event.
+
+constexpr std::int32_t kMostWindowTextures = 8;
 
 void WindowBuilderSetTextures(Nvn& /*nvn*/, Address builder, std::int32_t count, Address textures) {
     Store(builder + 0x8, count);
     Store(builder + 0x10, textures);
 }
+void WindowBuilderSetNativeWindow(Nvn& /*nvn*/, Address builder, Address native) { Store(builder + 0x18, native); }
+void WindowBuilderSetPresentInterval(Nvn& /*nvn*/, Address builder, std::int32_t interval) {
+    Store(builder + 0x20, interval);
+}
+void WindowBuilderSetDefaults(Nvn& nvn, Address builder) {
+    BuilderSetDefaults<kBuilderSize>(nvn, builder);
+    Store(builder + 0x20, std::int32_t{1});  // every vsync
+}
+
 std::int32_t WindowInitialize(Nvn& nvn, Address window, Address builder) {
+    constexpr std::string_view kFunction = "nvnWindowInitialize";
     const Lock lock(StateOf(nvn).mutex);
-    BuilderDevice(StateOf(nvn), builder, "nvnWindowInitialize");
-    Window settings;
+    BuilderDevice(StateOf(nvn), builder, kFunction);
+    Window settings{.native_window = Load<Address>(builder + 0x18),
+                    .present_interval = Load<std::int32_t>(builder + 0x20)};
     const auto count = Load<std::int32_t>(builder + 0x8);
+    if (count < 1 || count > kMostWindowTextures) {
+        Stop(std::format("{}: a window of {} textures", kFunction, count));
+    }
     const auto array = Load<Address>(builder + 0x10);
     for (std::int32_t i = 0; i < count; ++i) {
         const auto texture = Load<Address>(array + (8 * static_cast<std::uint64_t>(i)));
-        StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnWindowInitialize");
+        settings.presented.push_back(StateOf(nvn).Get<Texture>(Kind::kTexture, texture, kFunction).gpu);
         settings.textures.push_back(texture);
     }
     StateOf(nvn).Add(Kind::kWindow, window, std::move(settings));
@@ -554,6 +573,53 @@ std::int32_t WindowInitialize(Nvn& nvn, Address window, Address builder) {
 void WindowFinalize(Nvn& nvn, Address window) {
     const Lock lock(StateOf(nvn).mutex);
     StateOf(nvn).Remove(Kind::kWindow, window, "nvnWindowFinalize");
+}
+
+// NVNwindowAcquireTextureResult: SUCCESS = 0 (pending confirmation).
+constexpr std::int32_t kAcquired = 0;
+
+// The window's textures in turn. The sync is signalled once the texture is free, which is when
+// what the device runs now is done: the texture's last presentation among it.
+std::int32_t WindowAcquireTexture(Nvn& nvn, Address window, Address sync, Address index) {
+    constexpr std::string_view kFunction = "nvnWindowAcquireTexture";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    Window& acquired = state.Get<Window>(Kind::kWindow, window, kFunction);
+    Sync& available = state.Get<Sync>(Kind::kSync, sync, kFunction);
+    Store(index, static_cast<std::int32_t>(acquired.next));
+    acquired.next = (acquired.next + 1) % acquired.presented.size();
+    available = {.fenced = true, .submission = state.gpu ? state.gpu->submitted() : 0};
+    return kAcquired;
+}
+
+// The device runs one queue in order: what a sync waits for is done before anything submitted
+// after this, so the GPU has nothing to wait for.
+void QueueWaitSync(Nvn& nvn, Address queue, Address sync) {
+    constexpr std::string_view kFunction = "nvnQueueWaitSync";
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Get<Queue>(Kind::kQueue, queue, kFunction);
+    if (!StateOf(nvn).Get<Sync>(Kind::kSync, sync, kFunction).fenced) {
+        Stop(std::format("{}: the sync was never fenced, so nothing would signal it", kFunction));
+    }
+}
+
+void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t index) {
+    constexpr std::string_view kFunction = "nvnQueuePresentTexture";
+    {
+        const Lock lock(StateOf(nvn).mutex);
+        State& state = StateOf(nvn);
+        Queue& presenting = state.Get<Queue>(Kind::kQueue, queue, kFunction);
+        const Window& shown = state.Get<Window>(Kind::kWindow, window, kFunction);
+        if (index < 0 || static_cast<std::size_t>(index) >= shown.presented.size()) {
+            Stop(std::format("{}: texture {} of a window of {}", kFunction, index, shown.presented.size()));
+        }
+        Result<std::uint64_t> number = state.Gpu(kFunction).Present(shown.presented[static_cast<std::size_t>(index)]);
+        if (!number) {
+            Stop(std::format("{}: {}", kFunction, number.error().message()));
+        }
+        presenting.submitted = *number;
+    }
+    services::SignalVsync(nvn.kernel());  // after the lock: the kernel's comes after NVN's
 }
 
 // ---- Programs: Biwa's own shaders until the game's are translated (docs/notes/nvn-abi.md)
@@ -985,10 +1051,15 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnSamplerPoolFinalize", SamplerPoolFinalize),
     BIWA_NVN("nvnSamplerPoolRegisterSampler", SamplerPoolRegisterSampler),
     BIWA_NVN("nvnWindowBuilderSetDevice", BuilderSetDevice),
-    BIWA_NVN("nvnWindowBuilderSetDefaults", BuilderSetDefaults<kBuilderSize>),
+    BIWA_NVN("nvnWindowBuilderSetDefaults", WindowBuilderSetDefaults),
     BIWA_NVN("nvnWindowBuilderSetTextures", WindowBuilderSetTextures),
+    BIWA_NVN("nvnWindowBuilderSetNativeWindow", WindowBuilderSetNativeWindow),
+    BIWA_NVN("nvnWindowBuilderSetPresentInterval", WindowBuilderSetPresentInterval),
     BIWA_NVN("nvnWindowInitialize", WindowInitialize),
     BIWA_NVN("nvnWindowFinalize", WindowFinalize),
+    BIWA_NVN("nvnWindowAcquireTexture", WindowAcquireTexture),
+    BIWA_NVN("nvnQueueWaitSync", QueueWaitSync),
+    BIWA_NVN("nvnQueuePresentTexture", QueuePresentTexture),
     BIWA_NVN("nvnProgramInitialize", ProgramInitialize),
     BIWA_NVN("nvnProgramFinalize", ProgramFinalize),
     BIWA_NVN("nvnProgramSetShaders", ProgramSetShaders),

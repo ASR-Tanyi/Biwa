@@ -6,6 +6,7 @@
 // they name copied into their buffers before, and what the GPU wrote copied back once they are done.
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -619,6 +620,57 @@ Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const Comma
     impl.submitted = submission.number;
     impl.pending.push_back(std::move(submission));
     return impl.submitted;
+}
+
+Result<std::uint64_t> Device::Present(const std::shared_ptr<Texture>& texture) {
+    const TextureDesc& desc = texture->desc();
+    const std::uint64_t size = std::uint64_t{desc.width} * desc.height * kBytesPerTexel;
+    std::shared_ptr<Pool> frame;
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        frame =
+            impl_->display && impl_->display->storage().size() == size ? impl_->display : std::make_shared<Pool>(size);
+    }
+    const std::array<std::shared_ptr<const CommandList>, 1> lists = {
+        std::make_shared<const CommandList>(CommandList{.commands = {CopyTextureToBuffer{
+                                                            .texture = texture,
+                                                            .width = desc.width,
+                                                            .height = desc.height,
+                                                            .pool = frame,
+                                                        }}})};
+    Result<std::uint64_t> number = Submit(lists);
+    if (!number) {
+        return number;
+    }
+    const std::scoped_lock lock(impl_->mutex);
+    impl_->display = std::move(frame);
+    impl_->display_width = desc.width;
+    impl_->display_height = desc.height;
+    impl_->last_present = *number;
+    ++impl_->presents;
+    return number;
+}
+
+Result<Device::Frame> Device::LastFrame() {
+    std::shared_ptr<Pool> pool;
+    Frame frame;
+    std::uint64_t number = 0;
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        if (impl_->presents == 0) {
+            return frame;
+        }
+        pool = impl_->display;
+        frame.width = static_cast<std::uint32_t>(impl_->display_width);
+        frame.height = static_cast<std::uint32_t>(impl_->display_height);
+        frame.presents = impl_->presents;
+        number = impl_->last_present;
+    }
+    if (Result<Wait> waited = WaitFor(number, std::numeric_limits<std::uint64_t>::max()); !waited) {
+        return std::unexpected(std::move(waited).error());
+    }
+    frame.texels.assign(pool->storage().begin(), pool->storage().end());
+    return frame;
 }
 
 std::uint64_t Device::submitted() const {

@@ -59,11 +59,14 @@ class Texture {
 class Pool {
    public:
     explicit Pool(std::span<std::byte> storage) : storage_(storage) {}
+    // A pool of `size` zero bytes of its own (the device's, as the frames it presents).
+    explicit Pool(std::size_t size) : owned_(size), storage_(owned_) {}
     [[nodiscard]] std::span<std::byte> storage() const { return storage_; }
 
     std::unique_ptr<Backing> backing;  // the device's; only the device touches it
 
    private:
+    std::vector<std::byte> owned_;
     std::span<std::byte> storage_;
 };
 

@@ -70,6 +70,7 @@ enum { NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE = 0 };
 enum { NVN_SHADER_STAGE_VERTEX = 0, NVN_SHADER_STAGE_FRAGMENT = 1 };
 enum { NVN_SHADER_STAGE_VERTEX_BIT = 1, NVN_SHADER_STAGE_FRAGMENT_BIT = 2 };
 enum { NVN_DRAW_PRIMITIVE_TRIANGLES = 4 };
+enum { NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS = 0 };
 enum {
     NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED = 0,
     NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED = 1,
@@ -103,6 +104,8 @@ typedef NVNgenericFuncPtr (*PFNNVNDEVICEGETPROCADDRESSPROC)(const NVNdevice* dev
     X(nvnQueueFlush, void, (NVNqueue*))                                                                   \
     X(nvnQueueFinish, void, (NVNqueue*))                                                                  \
     X(nvnQueueFenceSync, void, (NVNqueue*, NVNsync*, int, int))                                           \
+    X(nvnQueueWaitSync, void, (NVNqueue*, const NVNsync*))                                                \
+    X(nvnQueuePresentTexture, void, (NVNqueue*, NVNwindow*, int))                                         \
     X(nvnSyncInitialize, int, (NVNsync*, NVNdevice*))                                                     \
     X(nvnSyncFinalize, void, (NVNsync*))                                                                  \
     X(nvnSyncWait, int, (const NVNsync*, uint64_t))                                                       \
@@ -154,8 +157,11 @@ typedef NVNgenericFuncPtr (*PFNNVNDEVICEGETPROCADDRESSPROC)(const NVNdevice* dev
     X(nvnWindowBuilderSetDevice, void, (NVNwindowBuilder*, NVNdevice*))                                   \
     X(nvnWindowBuilderSetDefaults, void, (NVNwindowBuilder*))                                             \
     X(nvnWindowBuilderSetTextures, void, (NVNwindowBuilder*, int, NVNtexture* const*))                    \
+    X(nvnWindowBuilderSetNativeWindow, void, (NVNwindowBuilder*, void*))                                  \
+    X(nvnWindowBuilderSetPresentInterval, void, (NVNwindowBuilder*, int))                                 \
     X(nvnWindowInitialize, int, (NVNwindow*, const NVNwindowBuilder*))                                    \
     X(nvnWindowFinalize, void, (NVNwindow*))                                                              \
+    X(nvnWindowAcquireTexture, int, (NVNwindow*, NVNsync*, int*))                                         \
     X(nvnProgramInitialize, int, (NVNprogram*, NVNdevice*))                                               \
     X(nvnProgramFinalize, void, (NVNprogram*))                                                            \
     X(nvnProgramSetShaders, int, (NVNprogram*, int, const NVNshaderData*))                                \

@@ -8,11 +8,15 @@
 // after recording, and one rendering to a texture finalised after recording and before submitting;
 // nvnQueueFenceSync and nvnSyncWait, then nvnQueueFinish, before reading what the GPU wrote; pool
 // memory the GPU did not write left as the program wrote it; a triangle drawn with Biwa's test
-// shaders in the colour of a uniform buffer. The program's FPCR is its own again
+// shaders in the colour of a uniform buffer; then, after the SDK's graphics memory (taken over), a
+// window as a game sets one up through vi and NVN, two frames acquired, rendered, presented and
+// waited for on the display's vsync event, each frame checked as presented. The program's FPCR is its own again
 // after every call. Returns 0 when all is as NVN does it, else the number of the check that failed.
 // Without a Vulkan device the game stops ("no Vulkan 1.3 device"), and the test is skipped.
 
+#include "nv.h"
 #include "nvn.h"
+#include "vi.h"
 
 #define CHECK(number, condition) \
     do {                         \
@@ -21,12 +25,15 @@
         }                        \
     } while (0)
 
-enum { kPoolSize = 0x10000, kA = 0x0, kB = 0x400, kC = 0x800, kD = 0x1000, kUniforms = 0x2000, kColor = 0x2100 };
+enum { kPoolSize = 0x10000, kA = 0x0, kB = 0x400, kC = 0x800, kD = 0x1000, kE = 0x1400, kF = 0x1800 };
+enum { kUniforms = 0x2000, kColor = 0x2100, kTimedOut = 0xEA01 };
 enum { kReadA = 0x4000, kReadC = 0x5000, kReadB = 0x6000, kReadD = 0x7000, kCommands = 0xC000 };
 // RGBA8 texels as little-endian words: red in the low byte.
 static const uint32_t kRed = 0xFF0000FFu;
 static const uint32_t kBlue = 0xFFFF0000u;
 static const uint32_t kYellow = 0xFF00FFFFu;
+static const uint32_t kGreen = 0xFF00FF00u;
+static const uint32_t kMagenta = 0xFFFF00FFu;
 static const uint64_t kGuestFpcr = (3u << 22) | (1u << 24);  // round toward zero, flush to zero
 
 static uint8_t pool_memory[kPoolSize] __attribute__((aligned(0x1000)));
@@ -40,7 +47,13 @@ static NVNtexture a;  // 16 x 16
 static NVNtexture b;  // 8 x 8
 static NVNtexture c;  // 4 x 4, finalised before its list is submitted
 static NVNtexture d;  // 16 x 16, drawn to
+static NVNtexture e;  // 16 x 16 each, the window's
+static NVNtexture f;
 static NVNprogram program;
+static NVNwindow window;
+static NVNsync acquired;
+static uint8_t native_window[0x100];
+static uint8_t frame_texels[16 * 16 * 4];
 static NVNcommandBuffer commands;
 
 static void SetFpcr(uint64_t value) { __asm__ volatile("msr fpcr, %0" : : "r"(value) : "memory"); }
@@ -65,7 +78,11 @@ static int InitTexture(NVNtexture* texture, int width, int height, int offset) {
     return nvnTextureInitialize(texture, &builder);
 }
 
+static uint8_t graphics_memory[0x1000] __attribute__((aligned(0x1000)));
+
 static int Setup(void) {
+    NvInitializeGraphics(graphics_memory, sizeof graphics_memory);  // as a game does before NVN
+    CHECK(8, nv_ran == 0);
     const PFNNVNDEVICEGETPROCADDRESSPROC get =
         (PFNNVNDEVICEGETPROCADDRESSPROC)(void*)nvnBootstrapLoader("nvnDeviceGetProcAddress");
     CHECK(1, get != 0 && NvnLoad(get, 0));
@@ -214,6 +231,106 @@ static int ThirdSubmission(void) {
     return 0;
 }
 
+static uint32_t WaitFor(uint32_t handle, uint64_t timeout_ns) {
+    register uint64_t x0 __asm__("x0");
+    register uint64_t x1 __asm__("x1") = (uint64_t)&handle;
+    register uint64_t x2 __asm__("x2") = 1;
+    register uint64_t x3 __asm__("x3") = timeout_ns;
+    __asm__ volatile("svc #0x18" : "=r"(x0), "+r"(x1) : "r"(x2), "r"(x3), "m"(handle) : "memory");
+    return (uint32_t)x0;
+}
+
+static uint32_t ClearEvent(uint32_t handle) {
+    register uint64_t x0 __asm__("x0") = handle;
+    __asm__ volatile("svc #0x12" : "+r"(x0) : : "memory");
+    return (uint32_t)x0;
+}
+
+static uint32_t FrameTexel(uint32_t x, uint32_t y) { return Get32(frame_texels + (4 * ((16 * y) + x))); }
+
+// A window as a game sets one up: the application's layer of vi's "Default" display opened into a
+// native window, and an NVN window of two textures over it. Two frames, each a texture acquired in
+// turn, rendered (the triangle in red over green, then all magenta), presented, and waited for on
+// the display's vsync event; the frame each presented, as biwatest reads it back.
+static int Frames(void) {
+    const Pair sm = ConnectToNamedPort("sm:");
+    CHECK(50, sm.result == 0);
+    const uint32_t service = ViDisplayService(sm.value, "vi:u", 0);
+    const uint64_t display = ViOpenDisplay(service, "Default");
+    const uint64_t layer = ViApplicationLayer(sm.value);
+    CHECK(51, service != 0 && display != 0 && layer != 0 &&
+                  ViOpenLayer(service, layer, native_window) == kViNativeWindowSize);
+    const uint32_t vsync = ViVsyncEvent(service, display);
+    const uint32_t test = GetService(sm.value, "biwatest");
+    CHECK(52, vsync != 0 && test != 0 && Poll(vsync) == kTimedOut);
+
+    CHECK(53, InitTexture(&e, 16, 16, kE) == 1 && InitTexture(&f, 16, 16, kF) == 1);
+    NVNtexture* const textures[2] = {&e, &f};
+    NVNwindowBuilder builder;
+    nvnWindowBuilderSetDevice(&builder, &device);
+    nvnWindowBuilderSetDefaults(&builder);
+    nvnWindowBuilderSetNativeWindow(&builder, native_window);
+    nvnWindowBuilderSetTextures(&builder, 2, textures);
+    nvnWindowBuilderSetPresentInterval(&builder, 1);
+    CHECK(54, nvnWindowInitialize(&window, &builder) == 1 && nvnSyncInitialize(&acquired, &device) == 1);
+
+    const float green[4] = {0.0f, 1.0f, 0.0f, 1.0f};
+    const float magenta[4] = {1.0f, 0.0f, 1.0f, 1.0f};
+    const float red[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+    for (int frame = 0; frame < 2; ++frame) {
+        int index = -1;
+        CHECK(55, nvnWindowAcquireTexture(&window, &acquired, &index) == NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS &&
+                      index == frame);
+        nvnQueueWaitSync(&queue, &acquired);
+        NVNtexture* const target[1] = {textures[index]};
+        nvnCommandBufferBeginRecording(&commands);
+        nvnCommandBufferSetRenderTargets(&commands, 1, target, 0, 0, 0);
+        nvnCommandBufferSetViewport(&commands, 0, 0, 16, 16);
+        nvnCommandBufferSetScissor(&commands, 0, 0, 16, 16);
+        nvnCommandBufferClearColor(&commands, 0, frame == 0 ? green : magenta, 0xF);
+        if (frame == 0) {
+            nvnCommandBufferUpdateUniformBuffer(&commands, Gpu(kColor), 0x100, 0, sizeof red, red);
+            nvnCommandBufferBindProgram(&commands, &program,
+                                        NVN_SHADER_STAGE_VERTEX_BIT | NVN_SHADER_STAGE_FRAGMENT_BIT);
+            nvnCommandBufferBindUniformBuffer(&commands, NVN_SHADER_STAGE_FRAGMENT, 0, Gpu(kColor), 0x100);
+            nvnCommandBufferDrawArrays(&commands, NVN_DRAW_PRIMITIVE_TRIANGLES, 0, 3);
+        }
+        const uint64_t list = nvnCommandBufferEndRecording(&commands);
+        nvnQueueSubmitCommands(&queue, 1, &list);
+        nvnQueuePresentTexture(&queue, &window, index);
+        CHECK(56, WaitFor(vsync, 1000000000ULL) == 0);
+        CHECK(57, ClearEvent(vsync) == 0 && Poll(vsync) == kTimedOut);
+
+        Req r = {.type = kCmifRequest, .nb = 1};
+        r.b[0] = (Buf){(uint64_t)frame_texels, sizeof frame_texels};
+        const Reply reply = CallCmif(test, &r, 17, 0, 0, 16);
+        CHECK(58, reply.result == 0 && Get32(reply.out) == 16 && Get32(reply.out + 4) == 16 &&
+                      Get32(reply.out + 8) == (uint32_t)frame + 1);
+        for (uint32_t y = 0; y < 16; ++y) {
+            for (uint32_t x = 0; x < 16; ++x) {
+                const uint32_t texel = FrameTexel(x, y);
+                if (frame == 1) {
+                    CHECK(59, texel == kMagenta);
+                } else if (x + y < 15) {
+                    CHECK(60, texel == kRed);
+                } else if (x + y > 15) {
+                    CHECK(61, texel == kGreen);
+                } else {
+                    CHECK(62, texel == kRed || texel == kGreen);
+                }
+            }
+        }
+    }
+    nvnWindowFinalize(&window);
+    nvnSyncFinalize(&acquired);
+    nvnTextureFinalize(&f);
+    nvnTextureFinalize(&e);
+    const uint64_t closed = layer;
+    CHECK(63, CallCmif(service, &(Req){.type = kCmifRequest}, 2021, &closed, 8, 0).result == 0);
+    CHECK(64, CloseHandle(vsync) == 0 && CloseHandle(test) == 0 && CloseHandle(service) == 0);
+    return 0;
+}
+
 // The program's FP environment, as it set it.
 static int FpEnvironment(void) {
     CHECK(30, Fpcr() == kGuestFpcr);
@@ -240,6 +357,9 @@ int main(void) {
         failed = ThirdSubmission();
     }
     if (failed == 0) {
+        failed = Frames();
+    }
+    if (failed == 0) {
         failed = FpEnvironment();
     }
     if (failed == 0) {
@@ -252,6 +372,7 @@ int main(void) {
         nvnSyncFinalize(&sync);
         nvnQueueFinalize(&queue);
         nvnDeviceFinalize(&device);
+        NvFinalizeGraphics();
     }
     return failed;
 }

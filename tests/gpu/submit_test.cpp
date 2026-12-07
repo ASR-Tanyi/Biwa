@@ -145,6 +145,49 @@ TEST_F(SubmitTest, RunsListsAsTheGameRecordedThem) {
     EXPECT_EQ(Texel(kReadback + 16), kRedTexel);  // the 4 x 4 texture's second row, from before
 }
 
+// Presented textures become the device's last frame, after what was submitted before them.
+TEST_F(SubmitTest, PresentsFrames) {
+    biwa::Result<Device::Frame> frame = device_->LastFrame();
+    ASSERT_TRUE(frame) << frame.error();
+    EXPECT_EQ(frame->presents, 0U);
+    EXPECT_TRUE(frame->texels.empty());
+
+    const auto texel = [&](std::size_t i) {
+        std::uint32_t value = 0;
+        std::memcpy(&value, frame->texels.data() + (4 * i), sizeof value);
+        return value;
+    };
+    Submit({List({SetRenderTargets{.colors = {texture_}}, ClearColor{.color = kRed, .mask = 0xF}})});
+    ASSERT_TRUE(device_->Present(texture_));
+    frame = device_->LastFrame();
+    ASSERT_TRUE(frame) << frame.error();
+    EXPECT_EQ(frame->presents, 1U);
+    EXPECT_EQ(frame->width, 4U);
+    EXPECT_EQ(frame->height, 4U);
+    ASSERT_EQ(frame->texels.size(), 64U);
+    for (std::size_t i = 0; i < 16; ++i) {
+        EXPECT_EQ(texel(i), kRedTexel) << i;
+    }
+
+    auto other = std::make_shared<Texture>(biwa::gpu::TextureDesc{.width = 2, .height = 2});
+    Submit({List({SetRenderTargets{.colors = {other}}, ClearColor{.color = kBlue, .mask = 0xF}})});
+    ASSERT_TRUE(device_->Present(other));
+    other.reset();  // the presentation keeps it
+    frame = device_->LastFrame();
+    ASSERT_TRUE(frame) << frame.error();
+    EXPECT_EQ(frame->presents, 2U);
+    EXPECT_EQ(frame->width, 2U);
+    ASSERT_EQ(frame->texels.size(), 16U);
+    EXPECT_EQ(texel(3), kBlueTexel);
+
+    ASSERT_TRUE(device_->Present(texture_));
+    frame = device_->LastFrame();
+    ASSERT_TRUE(frame) << frame.error();
+    EXPECT_EQ(frame->presents, 3U);
+    EXPECT_EQ(frame->width, 4U);
+    EXPECT_EQ(texel(15), kRedTexel);
+}
+
 TEST_F(SubmitTest, RefusesWhatItCannotRunYet) {
     const auto refused = [&](std::vector<biwa::gpu::Command> commands) {
         const std::vector<std::shared_ptr<const CommandList>> lists = {List(std::move(commands))};

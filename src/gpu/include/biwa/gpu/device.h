@@ -7,6 +7,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "biwa/core/error.h"
 #include "biwa/gpu/commands.h"
@@ -51,6 +52,19 @@ class Device {
     // Waits up to `timeout_ns` for submission `number`. When it is done, what it and the
     // submissions before it wrote into pools has been copied back to the game's memory.
     Result<Wait> WaitFor(std::uint64_t number, std::uint64_t timeout_ns);
+
+    // Presents `texture`, after everything submitted before: for now headless, it becomes the
+    // device's last frame. The presentation's number, as a submission's.
+    Result<std::uint64_t> Present(const std::shared_ptr<Texture>& texture);
+
+    struct Frame {
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint64_t presents = 0;     // how many presentations there were (0: none, and no texels)
+        std::vector<std::byte> texels;  // RGBA8, rows packed
+    };
+    // The last frame presented, once its presentation is done.
+    Result<Frame> LastFrame();
 
     struct Impl;  // in src/gpu/src/vulkan.h
 

@@ -692,6 +692,54 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
     EXPECT_EQ(bound->vertex(), biwa::gpu::Shader::kCornerTriangle);
 }
 
+// Windows: their textures given in turn, the sync fenced for each, and what stops; none of it
+// needs a device until a present.
+TEST_F(NvnTest, GivesAWindowsTexturesInTurn) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::array<std::uint64_t, 3> textures = {Texture(device, pool, At(0xA00), 0),
+                                                   Texture(device, pool, At(0xB00), 0x200),
+                                                   Texture(device, pool, At(0xC00), 0x400)};
+    const std::uint64_t array = At(0x200);
+    for (std::size_t i = 0; i < textures.size(); ++i) {
+        sem_write(array + (8 * i), 8, textures.at(i));
+    }
+    const std::uint64_t builder = At(0x800);
+    Call("nvnWindowBuilderSetDevice", {builder, device});
+    Call("nvnWindowBuilderSetDefaults", {builder});
+    EXPECT_EQ(Stops("nvnWindowInitialize", {At(0x300), builder}), "[nvn] nvnWindowInitialize: a window of 0 textures");
+    Call("nvnWindowBuilderSetTextures", {builder, 3, array});
+    Call("nvnWindowBuilderSetNativeWindow", {builder, 0x1234'5000});
+    const std::uint64_t window = At(0x300);
+    ASSERT_EQ(Call("nvnWindowInitialize", {window, builder}), 1U);
+    const nvn::Window& made = nvn_->state().Get<nvn::Window>(nvn::Kind::kWindow, window, "test");
+    EXPECT_EQ(made.native_window, 0x1234'5000U);
+    EXPECT_EQ(made.present_interval, 1);  // SetDefaults' interval
+    EXPECT_EQ(made.presented.at(2), GpuTexture(textures[2]));
+
+    const std::uint64_t sync = At(0x80);
+    ASSERT_EQ(Call("nvnSyncInitialize", {sync, device}), 1U);
+    const std::uint64_t index = At(0x400);
+    for (std::uint64_t i = 0; i < 4; ++i) {
+        EXPECT_EQ(Call("nvnWindowAcquireTexture", {window, sync, index}), 0U);
+        EXPECT_EQ(sem_read(index, 4), i % 3);
+    }
+    EXPECT_EQ(Call("nvnSyncWait", {sync, 0}), 0U);  // free at once: nothing submitted
+
+    Call("nvnQueueBuilderSetDevice", {builder, device});
+    Call("nvnQueueBuilderSetDefaults", {builder});
+    const std::uint64_t queue = At(0x40);
+    ASSERT_EQ(Call("nvnQueueInitialize", {queue, builder}), 1U);
+    Call("nvnQueueWaitSync", {queue, sync});
+    const std::uint64_t unfenced = At(0xC0);
+    ASSERT_EQ(Call("nvnSyncInitialize", {unfenced, device}), 1U);
+    EXPECT_EQ(Stops("nvnQueueWaitSync", {queue, unfenced}),
+              "[nvn] nvnQueueWaitSync: the sync was never fenced, so nothing would signal it");
+    EXPECT_EQ(Stops("nvnQueuePresentTexture", {queue, window, 3}),
+              "[nvn] nvnQueuePresentTexture: texture 3 of a window of 3");
+    EXPECT_EQ(nvn_->state().gpu, nullptr);
+}
+
 TEST_F(NvnTest, LeavesDispatchWithItsSlotsWhenGone) {
     const std::uint64_t first = nvn_->ProcAddress(nvn::Functions().front().name);
     EXPECT_NE(biwa::rt::Lookup(first), nullptr);

@@ -105,7 +105,10 @@ A game's window starts in `vi` (docs/design/05): the application's layer (applet
 and Ryujinx's, pending confirmation from a game): data size 0x28 at 0x10, objects 4 bytes at 0x38;
 the data a flat binder object (`s32` type 2, `u32` flags 0, `u64` binder, `u64` cookie 0, the
 service `"dispdrv"`, padding), the objects its offset, 0. 0x3C bytes in all. Biwa's binder IDs are
-the layers' IDs. Biwa's NVN draws the window itself and never transacts on the binder; a game that
+the layers' IDs. `NVNwindowBuilder` in Biwa's layout: the device at 0x0, the texture count at 0x8,
+the array of `NVNtexture` pointers at 0x10, the native window at 0x18, the present interval at 0x20
+(1 after `SetDefaults`); a window has 1 to 8 textures. `nvnWindowAcquireTexture` returns
+`NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS` = 0 (pending confirmation). Biwa's NVN draws the window itself and never transacts on the binder; a game that
 does stops (`vi: binder <n>: transaction <code> (TransactParcel) is not implemented`).
 
 ## Biwa's own shaders

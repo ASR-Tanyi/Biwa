@@ -134,6 +134,14 @@ struct Device::Impl {
     };
     State state;
 
+    // The frames presented: the last presentation's number and pool (the texels, rows packed), and
+    // how many there were.
+    std::shared_ptr<Pool> display;
+    std::uint64_t display_width = 0;
+    std::uint64_t display_height = 0;
+    std::uint64_t last_present = 0;
+    std::uint64_t presents = 0;
+
     Impl() = default;
     ~Impl();
     Impl(const Impl&) = delete;

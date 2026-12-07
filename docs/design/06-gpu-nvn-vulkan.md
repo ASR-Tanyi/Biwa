@@ -71,6 +71,7 @@ The ABI note, [`docs/notes/nvn-abi.md`](../notes/nvn-abi.md), fixes the ABI Biwa
 
 - Each submission signals the device's timeline semaphore with its number. `nvnQueueFenceSync` gives the sync the queue's last submission number; `nvnSyncWait` waits for that value on the CPU (without the NVN lock, so other threads go on), as does `nvnQueueFinish` for the queue's last submission; `nvnQueueWaitSync` will make the next submission wait on it.
 - `nvnQueuePresentTexture` blits the game's texture into a swapchain image (FIFO, 60 Hz), letterboxed to 16:9. Borderless full screen on F11.
+- What is done so far: a window is the game's textures (2 or more), which `nvnWindowAcquireTexture` gives in turn, its sync fenced on what the device runs then (the texture's last presentation among it); `nvnQueueWaitSync` has nothing to make the GPU wait for, as one queue runs in order. Presenting is headless: `nvnQueuePresentTexture` copies the texture, after what was submitted before, into the device's last frame (`gpu::Device::Present`, `LastFrame`), which tests read back, and then signals the display's vsync event (`vi`). The native window from `vi` is kept and not used. The swapchain, and a vsync at the display's rate when nothing is presented, come with the Windows window.
 - The discrete GPU is chosen explicitly, and the game executable exports `NvOptimusEnablement = 1` (and `AmdPowerXpressRequestHighPerformance`).
 
 ## Vulkan requirements
