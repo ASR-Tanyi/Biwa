@@ -425,6 +425,24 @@ TEST_F(NvnTest, TakesAPoolsDebugLabelOnlyForAPool) {
               std::format("[nvn] nvnMemoryPoolSetDebugLabel: {:#x} is not an initialized NVNmemoryPool", device));
 }
 
+TEST_F(NvnTest, SizesATextureOneDimensionAtATime) {
+    const std::uint64_t builder = At(0x800);
+    const auto storage = [&] { return Call("nvnTextureBuilderGetStorageSize", {builder}); };
+    Call("nvnTextureBuilderSetDefaults", {builder});
+    Call("nvnTextureBuilderSetFormat", {builder, 37});  // RGBA8
+    Call("nvnTextureBuilderSetWidth", {builder, 64});
+    Call("nvnTextureBuilderSetHeight", {builder, 32});
+    EXPECT_EQ(storage(), 64U * 32 * 4);
+    Call("nvnTextureBuilderSetDepth", {builder, 2});
+    EXPECT_EQ(storage(), 64U * 32 * 4 * 2);
+    Call("nvnTextureBuilderSetSize2D", {builder, 16, 16});  // depth 1 again
+    EXPECT_EQ(storage(), 16U * 16 * 4);
+    Call("nvnTextureBuilderSetSize3D", {builder, 16, 16, 4});
+    EXPECT_EQ(storage(), 16U * 16 * 4 * 4);
+    Call("nvnTextureBuilderSetSize1D", {builder, 256});
+    EXPECT_EQ(storage(), 256U * 4);
+}
+
 TEST_F(NvnTest, StopsAtWhatItDoesNotKnowYet) {
     const std::uint64_t device = Device();
     EXPECT_EQ(Stops("nvnDeviceGetInteger", {device, 999, At(0x100)}),

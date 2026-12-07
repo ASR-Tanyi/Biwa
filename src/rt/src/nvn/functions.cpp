@@ -439,6 +439,24 @@ void TextureBuilderSetSize2D(Nvn& /*nvn*/, Address builder, std::int32_t width, 
     settings.depth = 1;
     StoreTexture(builder, settings);
 }
+void TextureBuilderSetSize1D(Nvn& nvn, Address builder, std::int32_t width) {
+    TextureBuilderSetSize2D(nvn, builder, width, 1);
+}
+void TextureBuilderSetSize3D(Nvn& /*nvn*/, Address builder, std::int32_t width, std::int32_t height,
+                             std::int32_t depth) {
+    TextureSettings settings = LoadTexture(builder);
+    settings.width = static_cast<std::uint32_t>(width);
+    settings.height = static_cast<std::uint32_t>(height);
+    settings.depth = static_cast<std::uint32_t>(depth);
+    StoreTexture(builder, settings);
+}
+// nvnTextureBuilderSetWidth, SetHeight and SetDepth: one dimension, the others as they are.
+template <std::uint32_t TextureSettings::* kDimension>
+void TextureBuilderSetDimension(Nvn& /*nvn*/, Address builder, std::int32_t value) {
+    TextureSettings settings = LoadTexture(builder);
+    settings.*kDimension = static_cast<std::uint32_t>(value);
+    StoreTexture(builder, settings);
+}
 void TextureBuilderSetLevels(Nvn& /*nvn*/, Address builder, std::int32_t levels) {
     TextureSettings settings = LoadTexture(builder);
     settings.levels = static_cast<std::uint32_t>(levels);
@@ -1091,6 +1109,11 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnTextureBuilderSetTarget", TextureBuilderSetTarget),
     BIWA_NVN("nvnTextureBuilderSetFormat", TextureBuilderSetFormat),
     BIWA_NVN("nvnTextureBuilderSetSize2D", TextureBuilderSetSize2D),
+    BIWA_NVN("nvnTextureBuilderSetSize1D", TextureBuilderSetSize1D),
+    BIWA_NVN("nvnTextureBuilderSetSize3D", TextureBuilderSetSize3D),
+    BIWA_NVN("nvnTextureBuilderSetWidth", TextureBuilderSetDimension<&TextureSettings::width>),
+    BIWA_NVN("nvnTextureBuilderSetHeight", TextureBuilderSetDimension<&TextureSettings::height>),
+    BIWA_NVN("nvnTextureBuilderSetDepth", TextureBuilderSetDimension<&TextureSettings::depth>),
     BIWA_NVN("nvnTextureBuilderSetLevels", TextureBuilderSetLevels),
     BIWA_NVN("nvnTextureBuilderSetFlags", TextureBuilderSetFlags),
     BIWA_NVN("nvnTextureBuilderSetStorage", TextureBuilderSetStorage),
