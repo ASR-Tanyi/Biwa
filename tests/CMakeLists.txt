@@ -112,6 +112,10 @@ biwa_add_test(gpu_test
 target_include_directories(gpu_test PRIVATE ${PROJECT_SOURCE_DIR}/src/gpu/src)  # "shaders.h"
 target_compile_definitions(gpu_test PRIVATE BIWA_SHADER_SOURCES="${PROJECT_SOURCE_DIR}/src/gpu/shaders")
 
+biwa_add_test(shader_test
+    SOURCES shader/translate_test.cpp
+    DEPS shader platform)
+
 biwa_add_test(lift_test
     SOURCES lift/emit_program.cpp lift/emit_test.cpp lift/entries_test.cpp lift/functions_test.cpp
             lift/link_test.cpp lift/module_test.cpp lift/port_test.cpp

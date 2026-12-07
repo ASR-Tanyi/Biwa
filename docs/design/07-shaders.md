@@ -7,6 +7,8 @@ Switch games ship compiled Maxwell GPU code. Biwa finds each shader the game use
 - `nvnProgramSetShaders(program, count, NVNshaderData[])`: each stage gives the GPU address of its code (in a memory pool created for shader code) and a pointer to its control data.
 - The code is Maxwell machine code (SM 5.3, Tegra X1). Graphics stages start with the 0x50-byte shader program header (SPH) that yuzu's recompiler reads; compute stages take their workgroup size, shared memory and local memory sizes from the control data.
 - Both layouts are confirmed on the first dumped shaders. The control data's layout is not public, so Biwa documents what it learns in `docs/notes/nvn-shader-control.md`.
+- Seen in a retail game (`docs/notes/nvn-abi.md`): `nvnProgramSetShadersExt`, 24 bytes a stage; each stage's data is 0x30 bytes, then the SPH, then the code from 0x80, so the code's 32-byte bundles (a scheduling word and three instructions) are aligned from the data's start. `biwa::shader::Translate` takes a stage's bytes in that layout.
+- A translation that fails names the stage, the instruction's offset and word, and its opcode, then the recompiler's message: `fragment, at 0x90: 0xf0b8000000070000 (B2R): Translate B2R: …`.
 
 ## The ported recompiler
 

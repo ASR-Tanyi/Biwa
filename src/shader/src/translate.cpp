@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+#include "biwa/shader/translate.h"
+
+#include <array>
+#include <cstring>
+#include <format>
+#include <optional>
+#include <string>
+
+#include "shader_recompiler/backend/bindings.h"
+#include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/environment.h"
+#include "shader_recompiler/exception.h"
+#include "shader_recompiler/frontend/ir/basic_block.h"
+#include "shader_recompiler/frontend/ir/program.h"
+#include "shader_recompiler/frontend/maxwell/control_flow.h"
+#include "shader_recompiler/frontend/maxwell/decode.h"
+#include "shader_recompiler/frontend/maxwell/opcodes.h"
+#include "shader_recompiler/frontend/maxwell/translate_program.h"
+#include "shader_recompiler/host_translate_info.h"
+#include "shader_recompiler/object_pool.h"
+#include "shader_recompiler/profile.h"
+#include "shader_recompiler/runtime_info.h"
+
+namespace biwa::shader {
+namespace {
+
+std::string_view StageName(Stage stage) { return stage == Stage::kVertex ? "vertex" : "fragment"; }
+
+// The recompiler's view of one stage: its code, and (not yet) the state it reads. It remembers the
+// last instruction it handed out, which is the one a failure is about.
+class Environment final : public Shader::Environment {
+   public:
+    explicit Environment(const StageCode& code) : bytes_(code.bytes) {
+        if (bytes_.size() < kCodeOffset) {
+            throw Shader::InvalidArgument("{} bytes end before the code starts", bytes_.size());
+        }
+        std::memcpy(&sph, bytes_.data() + kProgramHeaderOffset, sizeof sph);
+        static_assert(sizeof sph == kProgramHeaderSize);
+        stage = code.stage == Stage::kVertex ? Shader::Stage::VertexB : Shader::Stage::Fragment;
+        start_address = kProgramHeaderOffset;
+    }
+
+    std::uint64_t ReadInstruction(std::uint32_t address) override {
+        if (address % sizeof(std::uint64_t) != 0 || address > bytes_.size() - sizeof(std::uint64_t)) {
+            throw Shader::InvalidArgument("an instruction at {:#x}, past the code's {:#x} bytes", address,
+                                          bytes_.size());
+        }
+        std::uint64_t word = 0;
+        std::memcpy(&word, bytes_.data() + address, sizeof word);
+        last_ = Read{.address = address, .word = word};
+        return word;
+    }
+    std::uint32_t ReadCbufValue(std::uint32_t index, std::uint32_t offset) override {
+        throw Shader::NotImplementedException("reading constant buffer {} at {:#x} while translating", index, offset);
+    }
+    Shader::TextureType ReadTextureType(std::uint32_t handle) override {
+        throw Shader::NotImplementedException("the type of texture handle {:#x}", handle);
+    }
+    Shader::TexturePixelFormat ReadTexturePixelFormat(std::uint32_t handle) override {
+        throw Shader::NotImplementedException("the format of texture handle {:#x}", handle);
+    }
+    bool IsTexturePixelFormatInteger(std::uint32_t handle) override {
+        throw Shader::NotImplementedException("the format of texture handle {:#x}", handle);
+    }
+    // NVN draws with the viewport transform on.
+    std::uint32_t ReadViewportTransformState() override { return 1; }
+    [[nodiscard]] std::uint32_t TextureBoundBuffer() const override {
+        throw Shader::NotImplementedException("bound textures (NVN's driver constant buffer)");
+    }
+    [[nodiscard]] std::uint32_t LocalMemorySize() const override {
+        return static_cast<std::uint32_t>(sph.LocalMemorySize());
+    }
+    [[nodiscard]] std::uint32_t SharedMemorySize() const override { return 0; }
+    [[nodiscard]] std::array<std::uint32_t, 3> WorkgroupSize() const override { return {}; }
+    [[nodiscard]] bool HasHLEMacroState() const override { return false; }
+    std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(std::uint32_t /*bank*/,
+                                                                 std::uint32_t /*offset*/) override {
+        return std::nullopt;
+    }
+    void Dump(std::uint64_t /*pipeline_hash*/, std::uint64_t /*shader_hash*/) override {}
+
+    struct Read {
+        std::uint32_t address = 0;
+        std::uint64_t word = 0;
+    };
+    [[nodiscard]] const std::optional<Read>& last() const { return last_; }
+
+   private:
+    std::span<const std::byte> bytes_;
+    std::optional<Read> last_;
+};
+
+// What the recompiler may use from a Vulkan 1.3 device. Fixed for now; the device's own features
+// will fill it (docs/design/07-shaders.md).
+Shader::Profile VulkanProfile() {
+    return Shader::Profile{
+        .supported_spirv = 0x0001'0300,
+        .unified_descriptor_binding = true,
+        .support_descriptor_aliasing = true,
+        .support_vertex_instance_id = false,
+        .support_float_controls = true,
+        .support_separate_denorm_behavior = true,
+        .support_separate_rounding_mode = true,
+        .support_fp32_denorm_preserve = true,
+        .support_fp32_denorm_flush = true,
+        .support_fp32_signed_zero_nan_preserve = true,
+        .support_demote_to_helper_invocation = true,
+        .support_derivative_control = true,
+        .support_scaled_attributes = false,
+        .support_multi_viewport = true,
+        .warp_size_potentially_larger_than_guest = true,
+        .lower_left_origin_mode = false,
+        .need_declared_frag_colors = false,
+        .min_ssbo_alignment = 16,
+        .max_user_clip_distances = 8,
+    };
+}
+
+// "fragment, at 0x88: 0x… (MOV32I)": the instruction a failure is about, if one was read.
+std::string Where(Stage stage, const Environment& environment) {
+    std::string text(StageName(stage));
+    if (const auto& read = environment.last(); read) {
+        std::string name;
+        try {
+            name = Shader::Maxwell::NameOf(Shader::Maxwell::Decode(read->word));
+        } catch (const Shader::Exception&) {
+            name = "not an instruction the recompiler knows";  // Decode throws for those
+        }
+        text += std::format(", at {:#x}: {:#018x} ({})", read->address, read->word, name);
+    }
+    return text;
+}
+
+}  // namespace
+
+Result<Translated> Translate(const StageCode& code) {
+    std::optional<Environment> environment;
+    try {
+        environment.emplace(code);
+        Shader::ObjectPool<Shader::Maxwell::Flow::Block> flow_blocks;
+        Shader::ObjectPool<Shader::IR::Inst> instructions;
+        Shader::ObjectPool<Shader::IR::Block> blocks;
+        Shader::Maxwell::Flow::CFG flow(*environment, flow_blocks, static_cast<std::uint32_t>(kCodeOffset));
+        const Shader::HostTranslateInfo host{.support_float64 = false,
+                                             .support_float16 = false,
+                                             .support_int64 = true,
+                                             .min_ssbo_alignment = 16,
+                                             .support_conditional_barrier = true};
+        Shader::IR::Program program = Shader::Maxwell::TranslateProgram(instructions, blocks, *environment, flow, host);
+        const Shader::RuntimeInfo runtime{};
+        Shader::Maxwell::ConvertLegacyToGeneric(program, runtime);
+        Shader::Backend::Bindings bindings;
+        return Translated{.spirv = Shader::Backend::SPIRV::EmitSPIRV(VulkanProfile(), runtime, program, bindings)};
+    } catch (const Shader::Exception& error) {
+        const std::string where = environment ? Where(code.stage, *environment) : std::string(StageName(code.stage));
+        return Fail(Errc::kUnsupported, std::format("{}: {}", where, error.what()));
+    }
+}
+
+}  // namespace biwa::shader
