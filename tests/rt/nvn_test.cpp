@@ -447,6 +447,23 @@ TEST_F(NvnTest, SizesATextureOneDimensionAtATime) {
     EXPECT_EQ(storage(), 16U * 16 * 4 * 4);
     Call("nvnTextureBuilderSetSize1D", {builder, 256});
     EXPECT_EQ(storage(), 256U * 4);
+
+    // Its getters give the settings back.
+    Call("nvnTextureBuilderSetSize3D", {builder, 16, 8, 2});
+    Call("nvnTextureBuilderSetLevels", {builder, 3});
+    Call("nvnTextureBuilderSetSamples", {builder, 4});
+    Call("nvnTextureBuilderSetFlags", {builder, 0x10});
+    Call("nvnTextureBuilderSetStorage", {builder, At(0x600), 0x200});
+    EXPECT_EQ(Call("nvnTextureBuilderGetWidth", {builder}), 16U);
+    EXPECT_EQ(Call("nvnTextureBuilderGetHeight", {builder}), 8U);
+    EXPECT_EQ(Call("nvnTextureBuilderGetDepth", {builder}), 2U);
+    EXPECT_EQ(Call("nvnTextureBuilderGetLevels", {builder}), 3U);
+    EXPECT_EQ(Call("nvnTextureBuilderGetSamples", {builder}), 4U);
+    EXPECT_EQ(Call("nvnTextureBuilderGetFlags", {builder}), 0x10U);
+    EXPECT_EQ(Call("nvnTextureBuilderGetFormat", {builder}), 37U);
+    EXPECT_EQ(Call("nvnTextureBuilderGetTarget", {builder}), 1U);  // 2D, SetDefaults'
+    EXPECT_EQ(Call("nvnTextureBuilderGetMemoryPool", {builder}), At(0x600));
+    EXPECT_EQ(Call("nvnTextureBuilderGetMemoryOffset", {builder}), 0x200U);
 }
 
 TEST_F(NvnTest, StopsAtWhatItDoesNotKnowYet) {

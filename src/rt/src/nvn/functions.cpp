@@ -536,6 +536,20 @@ void TextureBuilderSetDimension(Nvn& /*nvn*/, Address builder, std::int32_t valu
     settings.*kDimension = static_cast<std::uint32_t>(value);
     StoreTexture(builder, settings);
 }
+void TextureBuilderSetSamples(Nvn& /*nvn*/, Address builder, std::int32_t samples) {
+    TextureSettings settings = LoadTexture(builder);
+    settings.samples = static_cast<std::uint32_t>(samples);
+    StoreTexture(builder, settings);
+}
+// The builder's getters: each setting as the game set it (or SetDefaults left it).
+template <std::uint32_t TextureSettings::* kSetting>
+std::int32_t TextureBuilderGet(Nvn& /*nvn*/, Address builder) {
+    return static_cast<std::int32_t>(LoadTexture(builder).*kSetting);
+}
+Address TextureBuilderGetMemoryPool(Nvn& /*nvn*/, Address builder) { return LoadTexture(builder).pool; }
+std::int64_t TextureBuilderGetMemoryOffset(Nvn& /*nvn*/, Address builder) {
+    return static_cast<std::int64_t>(LoadTexture(builder).offset);
+}
 void TextureBuilderSetLevels(Nvn& /*nvn*/, Address builder, std::int32_t levels) {
     TextureSettings settings = LoadTexture(builder);
     settings.levels = static_cast<std::uint32_t>(levels);
@@ -1634,6 +1648,17 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnTextureBuilderSetFormat", TextureBuilderSetFormat),
     BIWA_NVN("nvnTextureBuilderSetSize2D", TextureBuilderSetSize2D),
     BIWA_NVN("nvnTextureBuilderSetSize1D", TextureBuilderSetSize1D),
+    BIWA_NVN("nvnTextureBuilderSetSamples", TextureBuilderSetSamples),
+    BIWA_NVN("nvnTextureBuilderGetFlags", TextureBuilderGet<&TextureSettings::flags>),
+    BIWA_NVN("nvnTextureBuilderGetTarget", TextureBuilderGet<&TextureSettings::target>),
+    BIWA_NVN("nvnTextureBuilderGetWidth", TextureBuilderGet<&TextureSettings::width>),
+    BIWA_NVN("nvnTextureBuilderGetHeight", TextureBuilderGet<&TextureSettings::height>),
+    BIWA_NVN("nvnTextureBuilderGetDepth", TextureBuilderGet<&TextureSettings::depth>),
+    BIWA_NVN("nvnTextureBuilderGetLevels", TextureBuilderGet<&TextureSettings::levels>),
+    BIWA_NVN("nvnTextureBuilderGetFormat", TextureBuilderGet<&TextureSettings::format>),
+    BIWA_NVN("nvnTextureBuilderGetSamples", TextureBuilderGet<&TextureSettings::samples>),
+    BIWA_NVN("nvnTextureBuilderGetMemoryPool", TextureBuilderGetMemoryPool),
+    BIWA_NVN("nvnTextureBuilderGetMemoryOffset", TextureBuilderGetMemoryOffset),
     BIWA_NVN("nvnTextureBuilderSetSize3D", TextureBuilderSetSize3D),
     BIWA_NVN("nvnTextureBuilderSetWidth", TextureBuilderSetDimension<&TextureSettings::width>),
     BIWA_NVN("nvnTextureBuilderSetHeight", TextureBuilderSetDimension<&TextureSettings::height>),
