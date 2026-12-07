@@ -64,8 +64,17 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     if (desc.width == 0 || desc.height == 0) {
         return Fail(Errc::kInvalidArgument, std::format("a texture of {} x {}", desc.width, desc.height));
     }
-    if (desc.format == Format::kDepth24Stencil8) {
-        return Fail(Errc::kUnsupported, "depth-stencil textures are not handled yet");
+    switch (desc.format) {
+        case Format::kDepth24Stencil8:
+            return Fail(Errc::kUnsupported, "depth-stencil textures are not handled yet");
+        case Format::kBc1RgbaSrgb:
+        case Format::kBc4Unorm:
+        case Format::kBc5Snorm:
+            return Fail(Errc::kUnsupported, "compressed textures are not handled yet");
+        case Format::kRgba8Unorm:
+        case Format::kRgba8Srgb:
+        case Format::kR11G11B10Float:
+            break;
     }
     const VolkDeviceTable& vk = core->vk;
     auto backing = std::make_unique<TextureBacking>();

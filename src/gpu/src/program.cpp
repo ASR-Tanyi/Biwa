@@ -152,6 +152,12 @@ VkFormat VulkanFormat(Format format) {
             return VK_FORMAT_B10G11R11_UFLOAT_PACK32;  // Vulkan names the bits from the top
         case Format::kDepth24Stencil8:
             return VK_FORMAT_D24_UNORM_S8_UINT;
+        case Format::kBc1RgbaSrgb:
+            return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+        case Format::kBc4Unorm:
+            return VK_FORMAT_BC4_UNORM_BLOCK;
+        case Format::kBc5Snorm:
+            return VK_FORMAT_BC5_SNORM_BLOCK;
         case Format::kRgba8Unorm:
             break;
     }

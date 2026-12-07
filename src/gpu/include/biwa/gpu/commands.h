@@ -32,15 +32,19 @@ class Backing {
     Backing& operator=(Backing&&) = delete;
 };
 
-// A texture's format, 4 bytes a texel each: R, G, B, A in memory order (sRGB-encoded colour in
+// A texture's format. 4 bytes a texel: R, G, B, A in memory order (sRGB-encoded colour in
 // kRgba8Srgb; shaders read and write linear values), kR11G11B10Float's unsigned floats packed in
 // one 32-bit word, R in the low 11 bits, G in the next 11, B in the top 10, or depth and stencil
-// (kDepth24Stencil8, which no submission handles yet).
+// (kDepth24Stencil8). Or blocks of 4 x 4 texels, compressed as BC1 (RGBA, sRGB-encoded), BC4
+// (R) and BC5 (RG, signed). No submission handles depth-stencil or compressed textures yet.
 enum class Format : std::uint8_t {
     kRgba8Unorm,
     kRgba8Srgb,
     kR11G11B10Float,
     kDepth24Stencil8,
+    kBc1RgbaSrgb,
+    kBc4Unorm,
+    kBc5Snorm,
 };
 
 struct TextureDesc {

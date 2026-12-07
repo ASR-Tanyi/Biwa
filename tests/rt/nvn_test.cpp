@@ -761,6 +761,32 @@ TEST_F(NvnTest, SizesTexturesInWholeBlocksOfGobs) {
               "[nvn] nvnTextureBuilderGetStorageSize: 3D textures' storage is not known yet");
 }
 
+// Compressed formats' rows are rows of blocks: 64 x 64 texels are 16 x 16 blocks, which a
+// retail game's packages lay out in blocks of 2 GOBs, 0x800 or 0x1000 bytes apart.
+TEST_F(NvnTest, SizesCompressedTexturesInRowsOfBlocks) {
+    const std::uint64_t builder = At(0x800);
+    const std::uint64_t layout = At(0x900);
+    sem_write(layout, 8, 0x0001'0007'0000'0001);
+    const auto storage = [&](std::uint64_t format) {
+        Call("nvnTextureBuilderSetDefaults", {builder});
+        Call("nvnTextureBuilderSetFormat", {builder, format});
+        Call("nvnTextureBuilderSetSize2D", {builder, 64, 64});
+        const std::uint64_t fitted = Call("nvnTextureBuilderGetStorageSize", {builder});
+        Call("nvnTextureBuilderSetPackagedTextureLayout", {builder, layout});
+        EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), fitted) << format;
+        return fitted;
+    };
+    EXPECT_EQ(storage(70), 0x800U);                       // RGBA_DXT1_SRGB, 8 bytes a block
+    EXPECT_EQ(storage(73), 0x800U);                       // RGTC1_UNORM, 8
+    EXPECT_EQ(storage(76), 0x1000U);                      // RGTC2_SNORM, 16
+    Call("nvnTextureBuilderSetSize2D", {builder, 6, 5});  // 2 x 2 blocks, still in blocks of 2 GOBs
+    EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), 0x400U);
+    Call("nvnTextureBuilderSetDefaults", {builder});
+    Call("nvnTextureBuilderSetFormat", {builder, 76});
+    Call("nvnTextureBuilderSetSize2D", {builder, 6, 5});  // fitted: one GOB
+    EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), 0x200U);
+}
+
 TEST_F(NvnTest, MakesFourByteTexturesOfEachFormatItKnows) {
     const std::uint64_t builder = At(0x800);
     Call("nvnTextureBuilderSetDefaults", {builder});

@@ -135,6 +135,18 @@ TEST_F(SubmitTest, RefusesDepthStencilTexturesItCannotRunYet) {
         << number.error();
 }
 
+// So does a compressed texture.
+TEST_F(SubmitTest, RefusesCompressedTexturesItCannotRunYet) {
+    auto compressed = std::make_shared<Texture>(
+        biwa::gpu::TextureDesc{.width = 8, .height = 8, .format = biwa::gpu::Format::kBc1RgbaSrgb});
+    const std::vector<std::shared_ptr<const CommandList>> lists = {List({ReadBack(compressed)})};
+    const biwa::Result<std::uint64_t> number = device_->Submit(lists);
+    ASSERT_FALSE(number);
+    EXPECT_EQ(number.error().code(), Errc::kUnsupported);
+    EXPECT_NE(number.error().message().find("compressed textures are not handled yet"), std::string::npos)
+        << number.error();
+}
+
 TEST_F(SubmitTest, CopiesBackOnlyWhatTheGpuWrote) {
     const std::vector<std::byte> data = {std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4},
                                          std::byte{5}, std::byte{6}, std::byte{7}, std::byte{8}};

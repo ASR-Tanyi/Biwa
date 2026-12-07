@@ -40,10 +40,6 @@ constexpr std::size_t kSamplerBuilderSize = 0x40;  // what a retail game allocat
 constexpr Address kBuilderSettings = 0x8;
 
 // NVN values Biwa reads (pending confirmation, docs/notes/nvn-abi.md).
-constexpr std::uint32_t kFormatRgba8 = 37;
-constexpr std::uint32_t kFormatRgba8Srgb = 56;
-constexpr std::uint32_t kFormatR11G11B10F = 63;
-constexpr std::uint32_t kFormatDepth24Stencil8 = 53;
 constexpr std::uint32_t kTarget2D = 1;
 constexpr std::uint32_t kTarget3D = 2;
 // Block-linear layout: GOBs of 64 bytes by 8 rows, stacked into blocks up to 16 GOBs (log2 4) high.
@@ -585,21 +581,32 @@ void TextureBuilderSetStorage(Nvn& /*nvn*/, Address builder, Address pool, std::
     StoreTexture(builder, settings);
 }
 
-// The GPU's format of an NVN format Biwa knows; stops at any other.
-gpu::Format TextureFormat(std::uint32_t format, std::string_view function) {
-    switch (format) {
-        case kFormatRgba8:
-            return gpu::Format::kRgba8Unorm;
-        case kFormatRgba8Srgb:
-            return gpu::Format::kRgba8Srgb;
-        case kFormatR11G11B10F:
-            return gpu::Format::kR11G11B10Float;
-        case kFormatDepth24Stencil8:
-            return gpu::Format::kDepth24Stencil8;
-        default:
-            Stop(std::format("{}: texture format {} is not known yet", function, format));
+// The NVN formats Biwa knows (docs/notes/nvn-abi.md): the GPU's format, and the texels in a block
+// and its bytes.
+struct FormatInfo {
+    std::uint32_t nvn = 0;
+    gpu::Format gpu = gpu::Format::kRgba8Unorm;
+    std::uint32_t block = 1;  // texels each way
+    std::uint32_t bytes = 4;
+};
+constexpr auto kFormats = std::to_array<FormatInfo>({
+    {.nvn = 37, .gpu = gpu::Format::kRgba8Unorm},                           // RGBA8
+    {.nvn = 53, .gpu = gpu::Format::kDepth24Stencil8},                      // DEPTH24_STENCIL8
+    {.nvn = 56, .gpu = gpu::Format::kRgba8Srgb},                            // RGBA8_SRGB
+    {.nvn = 63, .gpu = gpu::Format::kR11G11B10Float},                       // R11G11B10F
+    {.nvn = 70, .gpu = gpu::Format::kBc1RgbaSrgb, .block = 4, .bytes = 8},  // RGBA_DXT1_SRGB
+    {.nvn = 73, .gpu = gpu::Format::kBc4Unorm, .block = 4, .bytes = 8},     // RGTC1_UNORM
+    {.nvn = 76, .gpu = gpu::Format::kBc5Snorm, .block = 4, .bytes = 16},    // RGTC2_SNORM
+});
+// An NVN format Biwa knows; stops at any other.
+const FormatInfo& FormatOf(std::uint32_t format, std::string_view function) {
+    const auto found = std::ranges::find(kFormats, format, &FormatInfo::nvn);
+    if (found == kFormats.end()) {
+        Stop(std::format("{}: texture format {} is not known yet", function, format));
     }
+    return *found;
 }
+gpu::Format TextureFormat(std::uint32_t format, std::string_view function) { return FormatOf(format, function).gpu; }
 
 std::uint64_t AlignUp(std::uint64_t value, std::uint64_t alignment) {
     return (value + alignment - 1) / alignment * alignment;
@@ -615,16 +622,17 @@ std::uint8_t FittedBlockHeight(std::uint8_t start, std::uint64_t gobs) {
 }
 
 // A texture's bytes in its pool, laid out block-linear as the GPU reads it (docs/notes/nvn-abi.md):
-// each layer is its levels in turn, each level whole blocks of GOBs; level 0's block height is the
+// each layer is its levels in turn, each level whole blocks of GOBs (whose rows are rows of a
+// compressed format's blocks); level 0's block height is the
 // package's, or the fitted one, and each smaller level fits its own from it. Layers are a whole
 // number of level 0's blocks apart.
 std::uint64_t TextureStorageSize(const TextureSettings& settings, std::string_view function) {
-    TextureFormat(settings.format, function);  // 4 bytes a texel, as every format Biwa knows
-    constexpr std::uint64_t kBytesPerTexel = 4;
+    const FormatInfo& format = FormatOf(settings.format, function);
     if (settings.target == kTarget3D && settings.depth > 1) {
         Stop(std::format("{}: 3D textures' storage is not known yet", function));
     }
-    const auto row_gobs = [](std::uint64_t height) { return (height + kGobHeight - 1) / kGobHeight; };
+    const auto blocks = [&](std::uint64_t texels) { return (texels + format.block - 1) / format.block; };
+    const auto row_gobs = [&](std::uint64_t height) { return (blocks(height) + kGobHeight - 1) / kGobHeight; };
     const std::uint8_t base = settings.packaged_block_height != 0
                                   ? static_cast<std::uint8_t>(settings.packaged_block_height - 1)
                                   : FittedBlockHeight(kMaxBlockHeight, row_gobs(settings.height));
@@ -633,7 +641,7 @@ std::uint64_t TextureStorageSize(const TextureSettings& settings, std::string_vi
         const std::uint64_t width = std::max<std::uint64_t>(settings.width >> level, 1);
         const std::uint64_t height = std::max<std::uint64_t>(settings.height >> level, 1);
         const std::uint8_t block_height = level == 0 ? base : FittedBlockHeight(base, row_gobs(height));
-        layer += AlignUp(width * kBytesPerTexel, kGobWidth) * AlignUp(height, kGobHeight << block_height);
+        layer += AlignUp(blocks(width) * format.bytes, kGobWidth) * AlignUp(blocks(height), kGobHeight << block_height);
     }
     const std::uint64_t layers = std::max(settings.depth, 1U);
     if (layers > 1) {
