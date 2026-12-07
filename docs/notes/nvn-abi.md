@@ -154,6 +154,9 @@ Pending confirmation, each checked against the first game that relies on it:
   `ALWAYS` for both faces, `KEEP` for every op (GL's defaults); `NVNstencilFunc` `ALWAYS` = 8,
   `NVNstencilOp` `KEEP` = 1, `NVNface` `FRONT` = 1, `BACK` = 2, `FRONT_AND_BACK` = 3 (from the
   SDK's enums).
+- `NVNpolygonState`'s defaults: no face culled, `CCW` front face (1), `FILL` (2), no polygon
+  offset. `NVNmultisampleState`'s: multisampling on, 0 samples, alpha to coverage off with its
+  dither on, everything else off or 0 (GL's defaults where GL has the setting).
 - `NVNsyncCondition`: `ALL_GPU_COMMANDS_COMPLETE` = 0, `GRAPHICS_WORLD_SPACE_COMPLETE` = 1 (Biwa waits
   for the whole submission for both). `NVNsyncWaitResult`: `ALREADY_SIGNALED` = 0,
   `CONDITION_SATISFIED` = 1, `TIMEOUT_EXPIRED` = 2, `FAILED` = 3.

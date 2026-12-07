@@ -592,6 +592,45 @@ TEST_F(NvnTest, KeepsADepthStencilStatesSettingsPerFace) {
               "[nvn] nvnDepthStencilStateSetStencilFunc: face 0");
 }
 
+TEST_F(NvnTest, KeepsPolygonAndMultisampleStatesInTheirSizes) {
+    const std::uint64_t polygon = At(0x400);
+    const std::uint64_t multisample = At(0x440);
+    sem_write(polygon + 4, 4, 0xAAAA'AAAA);
+    sem_write(multisample + 0x18, 8, 0xAAAA'AAAA'AAAA'AAAA);
+    Call("nvnPolygonStateSetDefaults", {polygon});
+    EXPECT_EQ(Call("nvnPolygonStateGetCullFace", {polygon}), 0U);
+    EXPECT_EQ(Call("nvnPolygonStateGetFrontFace", {polygon}), 1U);    // CCW
+    EXPECT_EQ(Call("nvnPolygonStateGetPolygonMode", {polygon}), 2U);  // FILL
+    Call("nvnPolygonStateSetCullFace", {polygon, 2});                 // BACK
+    Call("nvnPolygonStateSetFrontFace", {polygon, 0});                // CW
+    Call("nvnPolygonStateSetPolygonMode", {polygon, 1});              // LINE
+    Call("nvnPolygonStateSetPolygonOffsetEnables", {polygon, 5});     // POINT | FILL
+    EXPECT_EQ(Call("nvnPolygonStateGetCullFace", {polygon}), 2U);
+    EXPECT_EQ(Call("nvnPolygonStateGetFrontFace", {polygon}), 0U);
+    EXPECT_EQ(Call("nvnPolygonStateGetPolygonMode", {polygon}), 1U);
+    EXPECT_EQ(Call("nvnPolygonStateGetPolygonOffsetEnables", {polygon}), 5U);
+    EXPECT_EQ(Stops("nvnPolygonStateSetCullFace", {polygon, 4}), "[nvn] nvnPolygonStateSetCullFace: value 4");
+
+    Call("nvnMultisampleStateSetDefaults", {multisample});
+    EXPECT_EQ(Call("nvnMultisampleStateGetMultisampleEnable", {multisample}), 1U);
+    EXPECT_EQ(Call("nvnMultisampleStateGetSamples", {multisample}), 0U);
+    EXPECT_EQ(Call("nvnMultisampleStateGetAlphaToCoverageEnable", {multisample}), 0U);
+    Call("nvnMultisampleStateSetSamples", {multisample, 4});
+    Call("nvnMultisampleStateSetRasterSamples", {multisample, 8});
+    Call("nvnMultisampleStateSetAlphaToCoverageEnable", {multisample, 1});
+    Call("nvnMultisampleStateSetCoverageModulationMode", {multisample, 3});  // RGBA
+    Call("nvnMultisampleStateSetCoverageToColorOutput", {multisample, 2});
+    Call("nvnMultisampleStateSetMultisampleEnable", {multisample, 0});
+    EXPECT_EQ(Call("nvnMultisampleStateGetSamples", {multisample}), 4U);
+    EXPECT_EQ(Call("nvnMultisampleStateGetRasterSamples", {multisample}), 8U);
+    EXPECT_EQ(Call("nvnMultisampleStateGetAlphaToCoverageEnable", {multisample}), 1U);
+    EXPECT_EQ(Call("nvnMultisampleStateGetCoverageModulationMode", {multisample}), 3U);
+    EXPECT_EQ(Call("nvnMultisampleStateGetCoverageToColorOutput", {multisample}), 2U);
+    EXPECT_EQ(Call("nvnMultisampleStateGetMultisampleEnable", {multisample}), 0U);
+    EXPECT_EQ(sem_read(polygon + 4, 4), 0xAAAA'AAAAU);
+    EXPECT_EQ(sem_read(multisample + 0x18, 8), 0xAAAA'AAAA'AAAA'AAAAU);
+}
+
 TEST_F(NvnTest, MakesRgba8SrgbTexturesOfFourBytesATexel) {
     const std::uint64_t builder = At(0x800);
     Call("nvnTextureBuilderSetDefaults", {builder});

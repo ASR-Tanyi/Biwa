@@ -1264,6 +1264,74 @@ std::int32_t BlendStateGetAdvancedFlag(Nvn& /*nvn*/, Address state) {
     return (Load<std::uint8_t>(state + 0x7) & kBit) != 0 ? 1 : 0;
 }
 
+// NVNpolygonState (4 bytes): 0x0 the faces culled, 0x1 the front face, 0x2 the polygon mode, 0x3
+// the polygon offset enables (bits: point, line, fill).
+constexpr std::uint8_t kFrontFaceCcw = 1;
+constexpr std::uint8_t kPolygonModeFill = 2;
+
+std::uint8_t PolygonByte(std::int32_t value, std::int32_t most, std::string_view function) {
+    if (value < 0 || value > most) {
+        Stop(std::format("{}: value {}", function, value));
+    }
+    return static_cast<std::uint8_t>(value);
+}
+void PolygonStateSetDefaults(Nvn& /*nvn*/, Address state) {
+    Store(state, std::array<std::uint8_t, 4>{0, kFrontFaceCcw, kPolygonModeFill, 0});
+}
+void PolygonStateSetCullFace(Nvn& /*nvn*/, Address state, std::int32_t face) {
+    Store(state, PolygonByte(face, 3, "nvnPolygonStateSetCullFace"));
+}
+std::int32_t PolygonStateGetCullFace(Nvn& /*nvn*/, Address state) { return Load<std::uint8_t>(state); }
+void PolygonStateSetFrontFace(Nvn& /*nvn*/, Address state, std::int32_t face) {
+    Store(state + 0x1, PolygonByte(face, 1, "nvnPolygonStateSetFrontFace"));
+}
+std::int32_t PolygonStateGetFrontFace(Nvn& /*nvn*/, Address state) { return Load<std::uint8_t>(state + 0x1); }
+void PolygonStateSetPolygonMode(Nvn& /*nvn*/, Address state, std::int32_t mode) {
+    Store(state + 0x2, PolygonByte(mode, 2, "nvnPolygonStateSetPolygonMode"));
+}
+std::int32_t PolygonStateGetPolygonMode(Nvn& /*nvn*/, Address state) { return Load<std::uint8_t>(state + 0x2); }
+void PolygonStateSetPolygonOffsetEnables(Nvn& /*nvn*/, Address state, std::int32_t enables) {
+    Store(state + 0x3, PolygonByte(enables, 7, "nvnPolygonStateSetPolygonOffsetEnables"));
+}
+std::int32_t PolygonStateGetPolygonOffsetEnables(Nvn& /*nvn*/, Address state) {
+    return Load<std::uint8_t>(state + 0x3);
+}
+
+// NVNmultisampleState (0x18 bytes): flags at 0x0 multisampling, 0x1 alpha to coverage, 0x2 its
+// dither, 0x3 coverage to colour, 0x4 sample locations, 0x5 the sample locations grid; 0x6 the
+// coverage modulation mode; ints at 0x8 samples, 0xC raster samples, 0x10 the coverage-to-colour
+// output. (Programmable sample locations, a table of floats, are not handled yet.)
+template <Address kAt>
+void MultisampleFlagSet(Nvn& /*nvn*/, Address state, std::int32_t enable) {
+    Store(state + kAt, static_cast<std::uint8_t>(enable != 0 ? 1 : 0));
+}
+template <Address kAt>
+std::int32_t MultisampleFlagGet(Nvn& /*nvn*/, Address state) {
+    return Load<std::uint8_t>(state + kAt);
+}
+template <Address kAt>
+void MultisampleIntSet(Nvn& /*nvn*/, Address state, std::int32_t value) {
+    Store(state + kAt, value);
+}
+template <Address kAt>
+std::int32_t MultisampleIntGet(Nvn& /*nvn*/, Address state) {
+    return Load<std::int32_t>(state + kAt);
+}
+void MultisampleStateSetDefaults(Nvn& /*nvn*/, Address state) {
+    Zero(state, 0x18);
+    Store(state, std::uint8_t{1});        // multisampling on
+    Store(state + 0x2, std::uint8_t{1});  // alpha to coverage dithers (when on)
+}
+void MultisampleStateSetCoverageModulationMode(Nvn& /*nvn*/, Address state, std::int32_t mode) {
+    if (mode < 0 || mode > 3) {
+        Stop(std::format("nvnMultisampleStateSetCoverageModulationMode: mode {}", mode));
+    }
+    Store(state + 0x6, static_cast<std::uint8_t>(mode));
+}
+std::int32_t MultisampleStateGetCoverageModulationMode(Nvn& /*nvn*/, Address state) {
+    return Load<std::uint8_t>(state + 0x6);
+}
+
 // NVNcolorState (4 bytes): bit i, blending of colour target i.
 void ColorStateSetDefaults(Nvn& /*nvn*/, Address state) { Store(state, std::uint32_t{0}); }
 void ColorStateSetBlendEnable(Nvn& /*nvn*/, Address state, std::int32_t index, std::int32_t enable) {
@@ -1570,6 +1638,36 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnBlendStateGetAdvancedPremultipliedSrc", BlendStateGetAdvancedFlag<kBlendPremultipliedSource>),
     BIWA_NVN("nvnBlendStateSetAdvancedNormalizedDst", BlendStateSetAdvancedFlag<kBlendNormalizedDestination>),
     BIWA_NVN("nvnBlendStateGetAdvancedNormalizedDst", BlendStateGetAdvancedFlag<kBlendNormalizedDestination>),
+    BIWA_NVN("nvnPolygonStateSetDefaults", PolygonStateSetDefaults),
+    BIWA_NVN("nvnPolygonStateSetCullFace", PolygonStateSetCullFace),
+    BIWA_NVN("nvnPolygonStateGetCullFace", PolygonStateGetCullFace),
+    BIWA_NVN("nvnPolygonStateSetFrontFace", PolygonStateSetFrontFace),
+    BIWA_NVN("nvnPolygonStateGetFrontFace", PolygonStateGetFrontFace),
+    BIWA_NVN("nvnPolygonStateSetPolygonMode", PolygonStateSetPolygonMode),
+    BIWA_NVN("nvnPolygonStateGetPolygonMode", PolygonStateGetPolygonMode),
+    BIWA_NVN("nvnPolygonStateSetPolygonOffsetEnables", PolygonStateSetPolygonOffsetEnables),
+    BIWA_NVN("nvnPolygonStateGetPolygonOffsetEnables", PolygonStateGetPolygonOffsetEnables),
+    BIWA_NVN("nvnMultisampleStateSetDefaults", MultisampleStateSetDefaults),
+    BIWA_NVN("nvnMultisampleStateSetMultisampleEnable", MultisampleFlagSet<0x0>),
+    BIWA_NVN("nvnMultisampleStateGetMultisampleEnable", MultisampleFlagGet<0x0>),
+    BIWA_NVN("nvnMultisampleStateSetAlphaToCoverageEnable", MultisampleFlagSet<0x1>),
+    BIWA_NVN("nvnMultisampleStateGetAlphaToCoverageEnable", MultisampleFlagGet<0x1>),
+    BIWA_NVN("nvnMultisampleStateSetAlphaToCoverageDither", MultisampleFlagSet<0x2>),
+    BIWA_NVN("nvnMultisampleStateGetAlphaToCoverageDither", MultisampleFlagGet<0x2>),
+    BIWA_NVN("nvnMultisampleStateSetCoverageToColorEnable", MultisampleFlagSet<0x3>),
+    BIWA_NVN("nvnMultisampleStateGetCoverageToColorEnable", MultisampleFlagGet<0x3>),
+    BIWA_NVN("nvnMultisampleStateSetSampleLocationsEnable", MultisampleFlagSet<0x4>),
+    BIWA_NVN("nvnMultisampleStateGetSampleLocationsEnable", MultisampleFlagGet<0x4>),
+    BIWA_NVN("nvnMultisampleStateSetSampleLocationsGridEnable", MultisampleFlagSet<0x5>),
+    BIWA_NVN("nvnMultisampleStateGetSampleLocationsGridEnable", MultisampleFlagGet<0x5>),
+    BIWA_NVN("nvnMultisampleStateSetCoverageModulationMode", MultisampleStateSetCoverageModulationMode),
+    BIWA_NVN("nvnMultisampleStateGetCoverageModulationMode", MultisampleStateGetCoverageModulationMode),
+    BIWA_NVN("nvnMultisampleStateSetSamples", MultisampleIntSet<0x8>),
+    BIWA_NVN("nvnMultisampleStateGetSamples", MultisampleIntGet<0x8>),
+    BIWA_NVN("nvnMultisampleStateSetRasterSamples", MultisampleIntSet<0xC>),
+    BIWA_NVN("nvnMultisampleStateGetRasterSamples", MultisampleIntGet<0xC>),
+    BIWA_NVN("nvnMultisampleStateSetCoverageToColorOutput", MultisampleIntSet<0x10>),
+    BIWA_NVN("nvnMultisampleStateGetCoverageToColorOutput", MultisampleIntGet<0x10>),
     BIWA_NVN("nvnDepthStencilStateSetDefaults", DepthStencilStateSetDefaults),
     BIWA_NVN("nvnDepthStencilStateSetStencilTestEnable", DepthStencilStateSetStencilTestEnable),
     BIWA_NVN("nvnDepthStencilStateGetStencilTestEnable", DepthStencilStateGetStencilTestEnable),
