@@ -708,6 +708,20 @@ TEST_F(NvnTest, FencesAndWaitsWithNothingSubmitted) {
               "[nvn] nvnQueueSubmitCommands: 0x77 is not a recorded command list");
 }
 
+TEST_F(NvnTest, KeepsACommandBuffersMemoryCallback) {
+    const std::uint64_t device = Device();
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    EXPECT_EQ(Call("nvnCommandBufferGetMemoryCallback", {commands}), 0U);
+    Call("nvnCommandBufferSetMemoryCallback", {commands, 0x1000'2340});
+    Call("nvnCommandBufferSetMemoryCallbackData", {commands, At(0x300)});
+    EXPECT_EQ(Call("nvnCommandBufferGetMemoryCallback", {commands}), 0x1000'2340U);
+    EXPECT_EQ(Call("nvnCommandBufferGetMemoryCallbackData", {commands}), At(0x300));
+    EXPECT_EQ(
+        Stops("nvnCommandBufferSetMemoryCallback", {device, 0}),
+        std::format("[nvn] nvnCommandBufferSetMemoryCallback: {:#x} is not an initialized NVNcommandBuffer", device));
+}
+
 TEST_F(NvnTest, StopsAtCopiesItDoesNotHandle) {
     const std::uint64_t device = Device();
     const std::uint64_t pool = MemoryPool(device);

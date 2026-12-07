@@ -118,6 +118,10 @@ struct CommandBuffer {
     std::vector<std::uint64_t> handles;  // the lists it ended, freed with it
     std::uint64_t command_memory = 0;    // what the game gave it, for its bookkeeping
     std::uint64_t control_memory = 0;
+    // The game's out-of-memory callback (a guest function) and its data: Biwa records into lists of
+    // its own, never into that memory, so the callback is never called.
+    std::uint64_t memory_callback = 0;
+    std::uint64_t memory_callback_data = 0;
 };
 struct Program {
     std::shared_ptr<gpu::Program> gpu{};  // none until nvnProgramSetShaders

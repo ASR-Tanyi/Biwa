@@ -896,6 +896,29 @@ void CommandBufferAddControlMemory(Nvn& nvn, Address buffer, Address /*memory*/,
     StateOf(nvn).Get<CommandBuffer>(Kind::kCommandBuffer, buffer, "nvnCommandBufferAddControlMemory").control_memory +=
         size;
 }
+void CommandBufferSetMemoryCallback(Nvn& nvn, Address buffer, Address callback) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Get<CommandBuffer>(Kind::kCommandBuffer, buffer, "nvnCommandBufferSetMemoryCallback").memory_callback =
+        callback;
+}
+void CommandBufferSetMemoryCallbackData(Nvn& nvn, Address buffer, Address data) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn)
+        .Get<CommandBuffer>(Kind::kCommandBuffer, buffer, "nvnCommandBufferSetMemoryCallbackData")
+        .memory_callback_data = data;
+}
+Address CommandBufferGetMemoryCallback(Nvn& nvn, Address buffer) {
+    const Lock lock(StateOf(nvn).mutex);
+    return StateOf(nvn)
+        .Get<CommandBuffer>(Kind::kCommandBuffer, buffer, "nvnCommandBufferGetMemoryCallback")
+        .memory_callback;
+}
+Address CommandBufferGetMemoryCallbackData(Nvn& nvn, Address buffer) {
+    const Lock lock(StateOf(nvn).mutex);
+    return StateOf(nvn)
+        .Get<CommandBuffer>(Kind::kCommandBuffer, buffer, "nvnCommandBufferGetMemoryCallbackData")
+        .memory_callback_data;
+}
 void CommandBufferBeginRecording(Nvn& nvn, Address buffer) {
     const Lock lock(StateOf(nvn).mutex);
     CommandBuffer& commands =
@@ -1297,6 +1320,10 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnCommandBufferFinalize", CommandBufferFinalize),
     BIWA_NVN("nvnCommandBufferAddCommandMemory", CommandBufferAddCommandMemory),
     BIWA_NVN("nvnCommandBufferAddControlMemory", CommandBufferAddControlMemory),
+    BIWA_NVN("nvnCommandBufferSetMemoryCallback", CommandBufferSetMemoryCallback),
+    BIWA_NVN("nvnCommandBufferSetMemoryCallbackData", CommandBufferSetMemoryCallbackData),
+    BIWA_NVN("nvnCommandBufferGetMemoryCallback", CommandBufferGetMemoryCallback),
+    BIWA_NVN("nvnCommandBufferGetMemoryCallbackData", CommandBufferGetMemoryCallbackData),
     BIWA_NVN("nvnCommandBufferBeginRecording", CommandBufferBeginRecording),
     BIWA_NVN("nvnCommandBufferEndRecording", CommandBufferEndRecording),
     BIWA_NVN("nvnCommandBufferSetRenderTargets", CommandBufferSetRenderTargets),
