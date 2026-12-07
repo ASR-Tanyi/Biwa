@@ -385,6 +385,9 @@ TEST_F(NvnTest, AnswersTheConsolesCapabilities) {
     EXPECT_EQ(info(42), 1U);  // SUPPORTS_ASTC_FORMATS
     EXPECT_EQ(info(87), 1U);  // SUPPORTS_FRAGMENT_SHADER_INTERLOCK
     EXPECT_EQ(info(90), 0U);  // SUPPORTS_DEBUG_LAYER
+    // The pools' limits follow from a texture handle's layout: a 20-bit texture ID, a 12-bit sampler ID.
+    EXPECT_EQ(info(36), 0x100000U);  // MAX_TEXTURE_POOL_SIZE
+    EXPECT_EQ(info(37), 0x1000U);    // MAX_SAMPLER_POOL_SIZE
     EXPECT_EQ(Stops("nvnDeviceGetInteger", {device, 43, At(0x100)}),
               "[nvn] nvnDeviceGetInteger: device info 43 is not known yet");  // L2_SIZE
 }

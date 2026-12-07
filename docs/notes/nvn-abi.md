@@ -140,6 +140,8 @@ Pending confirmation, each checked against the first game that relies on it:
   the major version is its own and the minor version at least its own, so a newer game may need a
   higher minor version or major 55.
 - The other `nvnDeviceGetInteger` values (alignments, binding counts, command memory sizes).
+- `MAX_TEXTURE_POOL_SIZE` (36) = 0x100000 and `MAX_SAMPLER_POOL_SIZE` (37) = 0x1000: what a
+  texture handle's 20-bit texture ID and 12-bit sampler ID can name.
 - The capability flags a retail game's start-up queries (`NVNdeviceInfo` 0x28–0x5A, names from
   the enum): 1 for every `SUPPORTS_*` hardware feature (MIN_MAX_FILTERING 40, STENCIL8_FORMAT 41,
   ASTC_FORMATS 42, CONSERVATIVE_RASTER 50, ZERO_FROM_UNMAPPED_VIRTUAL_POOL_PAGES 59,

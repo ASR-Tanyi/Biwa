@@ -75,47 +75,49 @@ Address DeviceGetProcAddress(Nvn& nvn, Address /*device*/, Address name) { retur
 
 // NVNdeviceInfo, as far as Biwa answers it. The SUPPORTS_* flags are the console's: every hardware
 // feature, no debug layer (docs/notes/nvn-abi.md); using a feature Biwa does not do yet still stops.
-constexpr std::array<std::pair<std::int32_t, std::int32_t>, 40> kDeviceInfo = {{
-    {0, 53},      // API_MAJOR_VERSION
-    {1, 312},     // API_MINOR_VERSION
-    {2, 14},      // UNIFORM_BUFFER_BINDINGS_PER_STAGE
-    {3, 65536},   // MAX_UNIFORM_BUFFER_SIZE
-    {4, 256},     // UNIFORM_BUFFER_ALIGNMENT
-    {5, 8},       // COLOR_BUFFER_BINDINGS
-    {6, 16},      // VERTEX_BUFFER_BINDINGS
-    {7, 4},       // TRANSFORM_FEEDBACK_BUFFER_BINDINGS
-    {8, 16},      // SHADER_STORAGE_BUFFER_BINDINGS_PER_STAGE
-    {9, 32},      // TEXTURE_BINDINGS_PER_STAGE
-    {10, 16},     // COUNTER_ALIGNMENT
-    {11, 4},      // TRANSFORM_FEEDBACK_BUFFER_ALIGNMENT
-    {12, 4},      // TRANSFORM_FEEDBACK_CONTROL_ALIGNMENT
-    {13, 4},      // INDIRECT_DRAW_ALIGNMENT
-    {14, 16},     // VERTEX_ATTRIBUTES
-    {15, 32},     // TEXTURE_DESCRIPTOR_SIZE
-    {16, 32},     // SAMPLER_DESCRIPTOR_SIZE
-    {17, 256},    // RESERVED_TEXTURE_DESCRIPTORS
-    {18, 256},    // RESERVED_SAMPLER_DESCRIPTORS
-    {19, 4},      // COMMAND_BUFFER_COMMAND_ALIGNMENT
-    {20, 8},      // COMMAND_BUFFER_CONTROL_ALIGNMENT
-    {21, 0x200},  // COMMAND_BUFFER_MIN_COMMAND_SIZE
-    {22, 0x100},  // COMMAND_BUFFER_MIN_CONTROL_SIZE
-    {40, 1},      // SUPPORTS_MIN_MAX_FILTERING
-    {41, 1},      // SUPPORTS_STENCIL8_FORMAT
-    {42, 1},      // SUPPORTS_ASTC_FORMATS
-    {50, 1},      // SUPPORTS_CONSERVATIVE_RASTER
-    {59, 1},      // SUPPORTS_ZERO_FROM_UNMAPPED_VIRTUAL_POOL_PAGES
-    {66, 1},      // SUPPORTS_PASSTHROUGH_GEOMETRY_SHADERS
-    {67, 1},      // SUPPORTS_VIEWPORT_SWIZZLE
-    {68, 1},      // SUPPORTS_SPARSE_TILED_PACKAGED_TEXTURES
-    {69, 1},      // SUPPORTS_ADVANCED_BLEND_MODES
-    {71, 1},      // SUPPORTS_DRAW_TEXTURE
-    {72, 1},      // SUPPORTS_TARGET_INDEPENDENT_RASTERIZATION
-    {73, 1},      // SUPPORTS_FRAGMENT_COVERAGE_TO_COLOR
-    {74, 1},      // SUPPORTS_POST_DEPTH_COVERAGE
-    {75, 1},      // SUPPORTS_IMAGES_USING_TEXTURE_HANDLES
-    {76, 1},      // SUPPORTS_SAMPLE_LOCATIONS
-    {87, 1},      // SUPPORTS_FRAGMENT_SHADER_INTERLOCK
-    {90, 0},      // SUPPORTS_DEBUG_LAYER
+constexpr std::array<std::pair<std::int32_t, std::int32_t>, 42> kDeviceInfo = {{
+    {0, 53},                           // API_MAJOR_VERSION
+    {1, 312},                          // API_MINOR_VERSION
+    {2, 14},                           // UNIFORM_BUFFER_BINDINGS_PER_STAGE
+    {3, 65536},                        // MAX_UNIFORM_BUFFER_SIZE
+    {4, 256},                          // UNIFORM_BUFFER_ALIGNMENT
+    {5, 8},                            // COLOR_BUFFER_BINDINGS
+    {6, 16},                           // VERTEX_BUFFER_BINDINGS
+    {7, 4},                            // TRANSFORM_FEEDBACK_BUFFER_BINDINGS
+    {8, 16},                           // SHADER_STORAGE_BUFFER_BINDINGS_PER_STAGE
+    {9, 32},                           // TEXTURE_BINDINGS_PER_STAGE
+    {10, 16},                          // COUNTER_ALIGNMENT
+    {11, 4},                           // TRANSFORM_FEEDBACK_BUFFER_ALIGNMENT
+    {12, 4},                           // TRANSFORM_FEEDBACK_CONTROL_ALIGNMENT
+    {13, 4},                           // INDIRECT_DRAW_ALIGNMENT
+    {14, 16},                          // VERTEX_ATTRIBUTES
+    {15, 32},                          // TEXTURE_DESCRIPTOR_SIZE
+    {16, 32},                          // SAMPLER_DESCRIPTOR_SIZE
+    {17, 256},                         // RESERVED_TEXTURE_DESCRIPTORS
+    {18, 256},                         // RESERVED_SAMPLER_DESCRIPTORS
+    {19, 4},                           // COMMAND_BUFFER_COMMAND_ALIGNMENT
+    {20, 8},                           // COMMAND_BUFFER_CONTROL_ALIGNMENT
+    {21, 0x200},                       // COMMAND_BUFFER_MIN_COMMAND_SIZE
+    {22, 0x100},                       // COMMAND_BUFFER_MIN_CONTROL_SIZE
+    {36, 1 << kTextureIdBits},         // MAX_TEXTURE_POOL_SIZE: what a handle's texture ID can name
+    {37, 1 << (32 - kTextureIdBits)},  // MAX_SAMPLER_POOL_SIZE: what its sampler ID can name
+    {40, 1},                           // SUPPORTS_MIN_MAX_FILTERING
+    {41, 1},                           // SUPPORTS_STENCIL8_FORMAT
+    {42, 1},                           // SUPPORTS_ASTC_FORMATS
+    {50, 1},                           // SUPPORTS_CONSERVATIVE_RASTER
+    {59, 1},                           // SUPPORTS_ZERO_FROM_UNMAPPED_VIRTUAL_POOL_PAGES
+    {66, 1},                           // SUPPORTS_PASSTHROUGH_GEOMETRY_SHADERS
+    {67, 1},                           // SUPPORTS_VIEWPORT_SWIZZLE
+    {68, 1},                           // SUPPORTS_SPARSE_TILED_PACKAGED_TEXTURES
+    {69, 1},                           // SUPPORTS_ADVANCED_BLEND_MODES
+    {71, 1},                           // SUPPORTS_DRAW_TEXTURE
+    {72, 1},                           // SUPPORTS_TARGET_INDEPENDENT_RASTERIZATION
+    {73, 1},                           // SUPPORTS_FRAGMENT_COVERAGE_TO_COLOR
+    {74, 1},                           // SUPPORTS_POST_DEPTH_COVERAGE
+    {75, 1},                           // SUPPORTS_IMAGES_USING_TEXTURE_HANDLES
+    {76, 1},                           // SUPPORTS_SAMPLE_LOCATIONS
+    {87, 1},                           // SUPPORTS_FRAGMENT_SHADER_INTERLOCK
+    {90, 0},                           // SUPPORTS_DEBUG_LAYER
 }};
 
 void DeviceGetInteger(Nvn& nvn, Address device, std::int32_t info, Address value) {
