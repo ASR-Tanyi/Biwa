@@ -19,6 +19,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -749,10 +750,51 @@ std::int32_t TextureViewCompare(Nvn& /*nvn*/, Address view, Address other) {
                ? 1
                : 0;
 }
-// A view the texture's own settings give: none, or one with nothing set.
-void RequireWholeTexture(Address view, std::string_view function) {
-    if (view != 0 && Load<std::uint32_t>(view) != 0) {
-        Stop(std::format("{}: texture views that select part of a texture are not handled yet", function));
+// What a view sets, for stops: "levels 0+1, format 37, ...".
+std::string DescribeView(Address view) {
+    std::string text;
+    const auto add = [&](std::string part) { text += (text.empty() ? "" : ", ") + std::move(part); };
+    if (ViewHas(view, kViewLevels)) {
+        add(std::format("levels {}+{}", Load<std::int32_t>(view + 0x4), Load<std::int32_t>(view + 0x8)));
+    }
+    if (ViewHas(view, kViewLayers)) {
+        add(std::format("layers {}+{}", Load<std::int32_t>(view + 0xC), Load<std::int32_t>(view + 0x10)));
+    }
+    if (ViewHas(view, kViewFormat)) {
+        add(std::format("format {}", Load<std::int32_t>(view + 0x14)));
+    }
+    if (ViewHas(view, kViewSwizzle)) {
+        const auto swizzle = Load<std::array<std::uint8_t, 4>>(view + 0x18);
+        add(std::format("swizzle {} {} {} {}", swizzle[0], swizzle[1], swizzle[2], swizzle[3]));
+    }
+    if (ViewHas(view, kViewDepthStencilMode)) {
+        add(std::format("depth-stencil mode {}", Load<std::int32_t>(view + 0x1C)));
+    }
+    if (ViewHas(view, kViewTarget)) {
+        add(std::format("target {}", Load<std::int32_t>(view + 0x20)));
+    }
+    return text;
+}
+// A view that selects the whole texture: none, or one whose every setting is the texture's own (as
+// the SDK's graphics library fills them in): all its levels and layers, its format, the identity
+// swizzle, its target; any depth-stencil mode (Biwa's textures have no depth yet).
+void RequireWholeTexture(const TextureSettings& texture, Address view, std::string_view function) {
+    constexpr std::array<std::uint8_t, 4> kIdentity = {2, 3, 4, 5};  // NVNtextureSwizzle R, G, B, A
+    if (view == 0) {
+        return;
+    }
+    const auto levels = std::max<std::int32_t>(static_cast<std::int32_t>(texture.levels), 1);
+    const auto layers = std::max<std::int32_t>(static_cast<std::int32_t>(texture.depth), 1);
+    const bool whole = (!ViewHas(view, kViewLevels) ||
+                        (Load<std::int32_t>(view + 0x4) == 0 && Load<std::int32_t>(view + 0x8) == levels)) &&
+                       (!ViewHas(view, kViewLayers) ||
+                        (Load<std::int32_t>(view + 0xC) == 0 && Load<std::int32_t>(view + 0x10) == layers)) &&
+                       (!ViewHas(view, kViewFormat) || Load<std::uint32_t>(view + 0x14) == texture.format) &&
+                       (!ViewHas(view, kViewSwizzle) || Load<std::array<std::uint8_t, 4>>(view + 0x18) == kIdentity) &&
+                       (!ViewHas(view, kViewTarget) || Load<std::uint32_t>(view + 0x20) == texture.target);
+    if (!whole) {
+        Stop(std::format("{}: texture views that select part of a texture are not handled yet ({})", function,
+                         DescribeView(view)));
     }
 }
 
@@ -803,8 +845,9 @@ void Register(State& state, Kind kind, Address pool, std::int32_t id, Kind objec
     descriptors.registered[static_cast<std::uint32_t>(id)] = object;
 }
 void TexturePoolRegisterTexture(Nvn& nvn, Address pool, std::int32_t id, Address texture, Address view) {
-    RequireWholeTexture(view, "nvnTexturePoolRegisterTexture");
+    constexpr std::string_view kFunction = "nvnTexturePoolRegisterTexture";
     const Lock lock(StateOf(nvn).mutex);
+    RequireWholeTexture(StateOf(nvn).Get<Texture>(Kind::kTexture, texture, kFunction).settings, view, kFunction);
     Register(StateOf(nvn), Kind::kTexturePool, pool, id, Kind::kTexture, texture, "nvnTexturePoolRegisterTexture");
 }
 void SamplerPoolRegisterSampler(Nvn& nvn, Address pool, std::int32_t id, Address sampler) {
@@ -1053,10 +1096,12 @@ void CommandBufferSetRenderTargets(Nvn& nvn, Address buffer, std::int32_t count,
         if (texture == 0) {
             Stop(std::format("{}: colour target {} is none, which is not handled yet", kFunction, i));
         }
+        const Texture& target = state.Get<Texture>(Kind::kTexture, texture, kFunction);
         if (color_views != 0) {
-            RequireWholeTexture(Load<Address>(color_views + (8 * static_cast<std::uint64_t>(i))), kFunction);
+            RequireWholeTexture(target.settings, Load<Address>(color_views + (8 * static_cast<std::uint64_t>(i))),
+                                kFunction);
         }
-        targets.colors.push_back(state.Get<Texture>(Kind::kTexture, texture, kFunction).gpu);
+        targets.colors.push_back(target.gpu);
     }
     list.commands.emplace_back(std::move(targets));
 }

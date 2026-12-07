@@ -762,18 +762,31 @@ TEST_F(NvnTest, StopsAtRecordingItDoesNotHandleYet) {
     sem_write(At(0x208), 8, 0);
     EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), 0, texture, 0}),
               "[nvn] nvnCommandBufferSetRenderTargets: depth targets are not handled yet");
-    // Views: a whole texture's (none, or nothing set) is the texture; one that selects part stops.
+    // Views: one that selects the whole texture (none, nothing set, or every setting the texture's own,
+    // as the SDK's graphics library fills them in) is the texture; one that selects part stops.
     const std::uint64_t view = At(0x400);
     Call("nvnTextureViewSetDefaults", {view});
     sem_write(At(0x210), 8, view);
     Call("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), At(0x210), 0, 0});
+    Call("nvnTextureViewSetLevels", {view, 0, 1});
+    Call("nvnTextureViewSetLayers", {view, 0, 1});
+    Call("nvnTextureViewSetFormat", {view, 37});
+    Call("nvnTextureViewSetSwizzle", {view, 2, 3, 4, 5});
+    Call("nvnTextureViewSetDepthStencilMode", {view, 0});
+    Call("nvnTextureViewSetTarget", {view, 1});
+    Call("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), At(0x210), 0, 0});
+    Call("nvnTextureViewSetFormat", {view, 56});
+    EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), At(0x210), 0, 0}),
+              "[nvn] nvnCommandBufferSetRenderTargets: texture views that select part of a texture are not handled "
+              "yet (levels 0+1, layers 0+1, format 56, swizzle 2 3 4 5, depth-stencil mode 0, target 1)");
+    Call("nvnTextureViewSetDefaults", {view});
     Call("nvnTextureViewSetLevels", {view, 1, 1});
     EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), At(0x210), 0, 0}),
               "[nvn] nvnCommandBufferSetRenderTargets: texture views that select part of a texture are not handled "
-              "yet");
+              "yet (levels 1+1)");
     EXPECT_EQ(Stops("nvnTexturePoolRegisterTexture", {kPoolStorage, 300, texture, view}),  // checked first
               "[nvn] nvnTexturePoolRegisterTexture: texture views that select part of a texture are not handled "
-              "yet");
+              "yet (levels 1+1)");
     EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 2, At(0x200), 0, 0, 0}),
               "[nvn] nvnCommandBufferSetRenderTargets: colour target 1 is none, which is not handled yet");
     EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 9, At(0x200), 0, 0, 0}),
