@@ -123,6 +123,18 @@ TEST_F(SubmitTest, ClearsAPackedFloatTexture) {
     }
 }
 
+// A depth-stencil texture exists, but a submission that uses it fails, saying so.
+TEST_F(SubmitTest, RefusesDepthStencilTexturesItCannotRunYet) {
+    auto depth = std::make_shared<Texture>(
+        biwa::gpu::TextureDesc{.width = 4, .height = 4, .format = biwa::gpu::Format::kDepth24Stencil8});
+    const std::vector<std::shared_ptr<const CommandList>> lists = {List({ReadBack(depth)})};
+    const biwa::Result<std::uint64_t> number = device_->Submit(lists);
+    ASSERT_FALSE(number);
+    EXPECT_EQ(number.error().code(), Errc::kUnsupported);
+    EXPECT_NE(number.error().message().find("depth-stencil textures are not handled yet"), std::string::npos)
+        << number.error();
+}
+
 TEST_F(SubmitTest, CopiesBackOnlyWhatTheGpuWrote) {
     const std::vector<std::byte> data = {std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4},
                                          std::byte{5}, std::byte{6}, std::byte{7}, std::byte{8}};

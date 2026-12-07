@@ -659,6 +659,8 @@ TEST_F(NvnTest, MakesFourByteTexturesOfEachFormatItKnows) {
     EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), 16U * 8 * 4);
     Call("nvnTextureBuilderSetFormat", {builder, 63});  // R11G11B10F
     EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), 16U * 8 * 4);
+    Call("nvnTextureBuilderSetFormat", {builder, 53});  // DEPTH24_STENCIL8
+    EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), 16U * 8 * 4);
 }
 
 TEST_F(NvnTest, RecordingCopiesWhatTheCallerGives) {

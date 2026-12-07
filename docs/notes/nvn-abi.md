@@ -133,6 +133,7 @@ Confirmed against NVN:
 - `nvnDeviceGetInteger`: descriptor sizes (32 bytes each), reserved texture and sampler
   descriptors (256 each).
 - `NVN_FORMAT_RGBA8` = 37, `NVN_FORMAT_RGBA8_SRGB` = 56, `NVN_FORMAT_R11G11B10F` = 63,
+  `NVN_FORMAT_DEPTH24_STENCIL8` = 53 (made, not yet drawn with),
   `NVN_TEXTURE_TARGET_2D` = 1,
   `NVN_DEPTH_FUNC_LESS` = 2 (a depth-stencil state's default).
 
