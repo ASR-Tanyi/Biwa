@@ -49,12 +49,12 @@ game's allocations as its traces show.
 |---|---|---|
 | `NVNdeviceBuilder`, `NVNqueueBuilder`, `NVNmemoryPoolBuilder`, `NVNbufferBuilder`, `NVNwindowBuilder` | 0x40 | its settings |
 | `NVNtextureBuilder` | 0x80 | its settings |
-| `NVNsamplerBuilder` | 0x60 | its settings |
+| `NVNsamplerBuilder` | 0x40 (0x60 in newer SDKs; a retail game's own SDK allocates 0x40) | its settings |
 | `NVNtextureView` | 0x28 | its settings, and which of them are set |
 | `NVNblendState`, `NVNdepthStencilState`, `NVNvertexStreamState` | 0x8 | its settings |
 | `NVNcolorState`, `NVNchannelMaskState`, `NVNpolygonState`, `NVNvertexAttribState` | 0x4 | its settings |
 | `NVNmultisampleState` | 0x18 | its settings |
-| `NVNdevice` 0x3000, `NVNqueue` 0x2000, `NVNmemoryPool` 0x100, `NVNbuffer` 0x30, `NVNtexture` 0xC0, `NVNsampler` 0x60, `NVNtexturePool` 0x20, `NVNsamplerPool` 0x20, `NVNwindow` 0x180, `NVNcommandBuffer` 0xA0, `NVNsync` 0x40, `NVNprogram` 0xC0 | | its table entry (below) |
+| `NVNdevice` 0x3000, `NVNqueue` 0x2000, `NVNmemoryPool` 0x100, `NVNbuffer` 0x30, `NVNtexture` 0xC0, `NVNsampler` 0x30, `NVNtexturePool` 0x20, `NVNsamplerPool` 0x20, `NVNwindow` 0x180, `NVNcommandBuffer` 0xA0, `NVNsync` 0x40, `NVNprogram` 0xC0 | | its table entry (below) |
 
 - **Builders and state objects** hold only plain data, in Biwa's own layout inside their size:
   integers, and guest addresses the game gave (a device, a pool, its storage). No host pointer and
@@ -159,6 +159,10 @@ Pending confirmation, each checked against the first game that relies on it:
 - `NVNpolygonState`'s defaults: no face culled, `CCW` front face (1), `FILL` (2), no polygon
   offset. `NVNmultisampleState`'s: multisampling on, 0 samples, alpha to coverage off with its
   dither on, everything else off or 0 (GL's defaults where GL has the setting).
+- `NVNsamplerBuilder`'s defaults: `NEAREST_MIPMAP_LINEAR` (4) and `LINEAR` (1) filters, `REPEAT`
+  (1) for every axis, LOD clamp -1000 to 1000, no bias, no compare with `LEQUAL` (4), a 0 border,
+  anisotropy 1, `AVERAGE` reduction, no LOD snap (GL's defaults where GL has the setting); the
+  border colour keeps the bits the game gave, whichever of the float, int and uint setters it used.
 - `NVNsyncCondition`: `ALL_GPU_COMMANDS_COMPLETE` = 0, `GRAPHICS_WORLD_SPACE_COMPLETE` = 1 (Biwa waits
   for the whole submission for both). `NVNsyncWaitResult`: `ALREADY_SIGNALED` = 0,
   `CONDITION_SATISFIED` = 1, `TIMEOUT_EXPIRED` = 2, `FAILED` = 3.

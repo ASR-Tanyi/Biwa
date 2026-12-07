@@ -73,6 +73,20 @@ struct TextureSettings {
     std::uint64_t offset = 0;
 };
 static_assert(sizeof(TextureSettings) <= 0x80 - 8);
+struct SamplerSettings {  // its enums in a byte each: a retail game's builder is 0x40 bytes
+    std::uint8_t min_filter = 0;
+    std::uint8_t mag_filter = 0;
+    std::array<std::uint8_t, 3> wrap{};  // S, T, R
+    std::uint8_t compare_mode = 0;
+    std::uint8_t compare_func = 0;
+    std::uint8_t reduction = 0;
+    float min_lod = 0;
+    float max_lod = 0;
+    float lod_bias = 0;
+    float max_anisotropy = 0;
+    float lod_snap = 0;
+    std::array<std::uint32_t, 4> border_color{};  // the bits of the floats or integers the game gave
+};
 
 struct Device {
     std::uint32_t flags = 0;
@@ -97,8 +111,7 @@ struct Texture {
     std::shared_ptr<gpu::Texture> gpu{};
 };
 struct Sampler {
-    std::uint32_t min_filter = 0;
-    std::uint32_t mag_filter = 0;
+    SamplerSettings settings;
 };
 struct DescriptorPool {         // a texture or sampler pool
     std::uint64_t address = 0;  // the descriptors' guest memory

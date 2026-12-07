@@ -36,7 +36,7 @@ using Lock = std::scoped_lock<std::mutex>;
 // Builders' layouts (Biwa's, inside NVN's sizes): the device first, then their settings.
 constexpr Address kBuilderDevice = 0x0;
 constexpr std::size_t kBuilderSize = 0x40;
-constexpr std::size_t kSamplerBuilderSize = 0x60;
+constexpr std::size_t kSamplerBuilderSize = 0x40;  // what a retail game allocates
 constexpr Address kBuilderSettings = 0x8;
 
 // NVN values Biwa reads (pending confirmation, docs/notes/nvn-abi.md).
@@ -640,18 +640,106 @@ std::int32_t TextureGetFormat(Nvn& nvn, Address texture) {
         StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnTextureGetFormat").settings.format);
 }
 
-// ---- Samplers: builder settings at 0x8 min filter, 0xC mag filter
+// ---- Samplers: builder settings are a SamplerSettings at 0x8
 
-void SamplerBuilderSetMinMagFilter(Nvn& /*nvn*/, Address builder, std::int32_t min, std::int32_t mag) {
-    Store(builder + 0x8, min);
-    Store(builder + 0xC, mag);
+static_assert(sizeof(SamplerSettings) <= kSamplerBuilderSize - kBuilderSettings);
+
+SamplerSettings LoadSampler(Address builder) { return Load<SamplerSettings>(builder + kBuilderSettings); }
+void StoreSampler(Address builder, const SamplerSettings& settings) { Store(builder + kBuilderSettings, settings); }
+
+// NVN's defaults are not measured yet: these are OpenGL's (docs/notes/nvn-abi.md).
+void SamplerBuilderSetDefaults(Nvn& /*nvn*/, Address builder) {
+    StoreSampler(builder, SamplerSettings{.min_filter = 4,    // NEAREST_MIPMAP_LINEAR
+                                          .mag_filter = 1,    // LINEAR
+                                          .wrap = {1, 1, 1},  // REPEAT
+                                          .compare_func = 4,  // LEQUAL
+                                          .min_lod = -1000,
+                                          .max_lod = 1000,
+                                          .max_anisotropy = 1});
 }
+// An NVN enum value Biwa keeps in a byte; every one it names fits.
+std::uint8_t SamplerByte(std::int32_t value, std::string_view function) {
+    if (value < 0 || value > 0xFF) {
+        Stop(std::format("{}: value {} is not an NVN sampler setting", function, value));
+    }
+    return static_cast<std::uint8_t>(value);
+}
+void SamplerBuilderSetMinMagFilter(Nvn& /*nvn*/, Address builder, std::int32_t min, std::int32_t mag) {
+    constexpr std::string_view kFunction = "nvnSamplerBuilderSetMinMagFilter";
+    SamplerSettings settings = LoadSampler(builder);
+    settings.min_filter = SamplerByte(min, kFunction);
+    settings.mag_filter = SamplerByte(mag, kFunction);
+    StoreSampler(builder, settings);
+}
+void SamplerBuilderGetMinMagFilter(Nvn& /*nvn*/, Address builder, Address min, Address mag) {
+    const SamplerSettings settings = LoadSampler(builder);
+    Store(min, std::uint32_t{settings.min_filter});
+    Store(mag, std::uint32_t{settings.mag_filter});
+}
+void SamplerBuilderSetWrapMode(Nvn& /*nvn*/, Address builder, std::int32_t s, std::int32_t t, std::int32_t r) {
+    constexpr std::string_view kFunction = "nvnSamplerBuilderSetWrapMode";
+    SamplerSettings settings = LoadSampler(builder);
+    settings.wrap = {SamplerByte(s, kFunction), SamplerByte(t, kFunction), SamplerByte(r, kFunction)};
+    StoreSampler(builder, settings);
+}
+void SamplerBuilderGetWrapMode(Nvn& /*nvn*/, Address builder, Address s, Address t, Address r) {
+    const SamplerSettings settings = LoadSampler(builder);
+    Store(s, std::uint32_t{settings.wrap[0]});
+    Store(t, std::uint32_t{settings.wrap[1]});
+    Store(r, std::uint32_t{settings.wrap[2]});
+}
+void SamplerBuilderSetLodClamp(Nvn& /*nvn*/, Address builder, float min, float max) {
+    SamplerSettings settings = LoadSampler(builder);
+    settings.min_lod = min;
+    settings.max_lod = max;
+    StoreSampler(builder, settings);
+}
+void SamplerBuilderGetLodClamp(Nvn& /*nvn*/, Address builder, Address min, Address max) {
+    const SamplerSettings settings = LoadSampler(builder);
+    Store(min, settings.min_lod);
+    Store(max, settings.max_lod);
+}
+void SamplerBuilderSetCompare(Nvn& /*nvn*/, Address builder, std::int32_t mode, std::int32_t func) {
+    constexpr std::string_view kFunction = "nvnSamplerBuilderSetCompare";
+    SamplerSettings settings = LoadSampler(builder);
+    settings.compare_mode = SamplerByte(mode, kFunction);
+    settings.compare_func = SamplerByte(func, kFunction);
+    StoreSampler(builder, settings);
+}
+void SamplerBuilderGetCompare(Nvn& /*nvn*/, Address builder, Address mode, Address func) {
+    const SamplerSettings settings = LoadSampler(builder);
+    Store(mode, std::uint32_t{settings.compare_mode});
+    Store(func, std::uint32_t{settings.compare_func});
+}
+// The border colour as four floats, ints or uints: Biwa keeps the bits the game gave.
+void SamplerBuilderSetBorderColor(Nvn& /*nvn*/, Address builder, Address color) {
+    SamplerSettings settings = LoadSampler(builder);
+    settings.border_color = Load<std::array<std::uint32_t, 4>>(color);
+    StoreSampler(builder, settings);
+}
+void SamplerBuilderGetBorderColor(Nvn& /*nvn*/, Address builder, Address color) {
+    Store(color, LoadSampler(builder).border_color);
+}
+template <float SamplerSettings::* kSetting>
+void SamplerBuilderSetFloat(Nvn& /*nvn*/, Address builder, float value) {
+    SamplerSettings settings = LoadSampler(builder);
+    settings.*kSetting = value;
+    StoreSampler(builder, settings);
+}
+template <float SamplerSettings::* kSetting>
+float SamplerBuilderGetFloat(Nvn& /*nvn*/, Address builder) {
+    return LoadSampler(builder).*kSetting;
+}
+void SamplerBuilderSetReductionFilter(Nvn& /*nvn*/, Address builder, std::int32_t reduction) {
+    SamplerSettings settings = LoadSampler(builder);
+    settings.reduction = SamplerByte(reduction, "nvnSamplerBuilderSetReductionFilter");
+    StoreSampler(builder, settings);
+}
+std::int32_t SamplerBuilderGetReductionFilter(Nvn& /*nvn*/, Address builder) { return LoadSampler(builder).reduction; }
 std::int32_t SamplerInitialize(Nvn& nvn, Address sampler, Address builder) {
     const Lock lock(StateOf(nvn).mutex);
     BuilderDevice(StateOf(nvn), builder, "nvnSamplerInitialize");
-    StateOf(nvn).Add(
-        Kind::kSampler, sampler,
-        Sampler{.min_filter = Load<std::uint32_t>(builder + 0x8), .mag_filter = Load<std::uint32_t>(builder + 0xC)});
+    StateOf(nvn).Add(Kind::kSampler, sampler, Sampler{.settings = LoadSampler(builder)});
     return 1;
 }
 void SamplerFinalize(Nvn& nvn, Address sampler) {
@@ -1677,8 +1765,29 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnTextureGetHeight", TextureGetHeight),
     BIWA_NVN("nvnTextureGetFormat", TextureGetFormat),
     BIWA_NVN("nvnSamplerBuilderSetDevice", BuilderSetDevice),
-    BIWA_NVN("nvnSamplerBuilderSetDefaults", BuilderSetDefaults<kSamplerBuilderSize>),
+    BIWA_NVN("nvnSamplerBuilderSetDefaults", SamplerBuilderSetDefaults),
     BIWA_NVN("nvnSamplerBuilderSetMinMagFilter", SamplerBuilderSetMinMagFilter),
+    BIWA_NVN("nvnSamplerBuilderGetMinMagFilter", SamplerBuilderGetMinMagFilter),
+    BIWA_NVN("nvnSamplerBuilderSetWrapMode", SamplerBuilderSetWrapMode),
+    BIWA_NVN("nvnSamplerBuilderGetWrapMode", SamplerBuilderGetWrapMode),
+    BIWA_NVN("nvnSamplerBuilderSetLodClamp", SamplerBuilderSetLodClamp),
+    BIWA_NVN("nvnSamplerBuilderGetLodClamp", SamplerBuilderGetLodClamp),
+    BIWA_NVN("nvnSamplerBuilderSetLodBias", SamplerBuilderSetFloat<&SamplerSettings::lod_bias>),
+    BIWA_NVN("nvnSamplerBuilderGetLodBias", SamplerBuilderGetFloat<&SamplerSettings::lod_bias>),
+    BIWA_NVN("nvnSamplerBuilderSetCompare", SamplerBuilderSetCompare),
+    BIWA_NVN("nvnSamplerBuilderGetCompare", SamplerBuilderGetCompare),
+    BIWA_NVN("nvnSamplerBuilderSetBorderColor", SamplerBuilderSetBorderColor),
+    BIWA_NVN("nvnSamplerBuilderSetBorderColori", SamplerBuilderSetBorderColor),
+    BIWA_NVN("nvnSamplerBuilderSetBorderColorui", SamplerBuilderSetBorderColor),
+    BIWA_NVN("nvnSamplerBuilderGetBorderColor", SamplerBuilderGetBorderColor),
+    BIWA_NVN("nvnSamplerBuilderGetBorderColori", SamplerBuilderGetBorderColor),
+    BIWA_NVN("nvnSamplerBuilderGetBorderColorui", SamplerBuilderGetBorderColor),
+    BIWA_NVN("nvnSamplerBuilderSetMaxAnisotropy", SamplerBuilderSetFloat<&SamplerSettings::max_anisotropy>),
+    BIWA_NVN("nvnSamplerBuilderGetMaxAnisotropy", SamplerBuilderGetFloat<&SamplerSettings::max_anisotropy>),
+    BIWA_NVN("nvnSamplerBuilderSetReductionFilter", SamplerBuilderSetReductionFilter),
+    BIWA_NVN("nvnSamplerBuilderGetReductionFilter", SamplerBuilderGetReductionFilter),
+    BIWA_NVN("nvnSamplerBuilderSetLodSnap", SamplerBuilderSetFloat<&SamplerSettings::lod_snap>),
+    BIWA_NVN("nvnSamplerBuilderGetLodSnap", SamplerBuilderGetFloat<&SamplerSettings::lod_snap>),
     BIWA_NVN("nvnSamplerInitialize", SamplerInitialize),
     BIWA_NVN("nvnSamplerFinalize", SamplerFinalize),
     BIWA_NVN("nvnTexturePoolInitialize", TexturePoolInitialize),

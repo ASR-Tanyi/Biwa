@@ -87,15 +87,31 @@ class NvnTest : public ::testing::Test {
 
     // Calls the NVN function `name` with integer arguments in x0..., as its slot does; its x0.
     std::uint64_t Call(std::string_view name, std::initializer_list<std::uint64_t> arguments) {
+        return Run(name, arguments, {}).x[0];
+    }
+    // ... and float arguments in v0...; its v0's float.
+    float CallFloats(std::string_view name, std::initializer_list<std::uint64_t> arguments,
+                     std::initializer_list<float> floats) {
+        const BiwaCpu c = Run(name, arguments, floats);
+        float result = 0;
+        std::memcpy(&result, c.v[0], sizeof result);
+        return result;
+    }
+    BiwaCpu Run(std::string_view name, std::initializer_list<std::uint64_t> arguments,
+                std::initializer_list<float> floats) {
         const auto functions = nvn::Functions();
         const auto found = std::ranges::find(functions, name, &nvn::Function::name);
         EXPECT_NE(found, functions.end()) << name;
         BiwaCpu c{};
         std::ranges::copy(arguments, std::begin(c.x));
+        unsigned index = 0;
+        for (const float value : floats) {
+            std::memcpy(c.v[index++], &value, sizeof value);
+        }
         c.pc = nvn_->ProcAddress(name);
         c.x[30] = kRet;
         found->call(&c, kRet);
-        return c.x[0];
+        return c;
     }
     // Calls it expecting a stop; the stop's subject.
     std::string Stops(std::string_view name, std::initializer_list<std::uint64_t> arguments) {
@@ -649,6 +665,55 @@ TEST_F(NvnTest, KeepsPolygonAndMultisampleStatesInTheirSizes) {
     EXPECT_EQ(Call("nvnMultisampleStateGetMultisampleEnable", {multisample}), 0U);
     EXPECT_EQ(sem_read(polygon + 4, 4), 0xAAAA'AAAAU);
     EXPECT_EQ(sem_read(multisample + 0x18, 8), 0xAAAA'AAAA'AAAA'AAAAU);
+}
+
+TEST_F(NvnTest, KeepsASamplerBuildersSettings) {
+    const std::uint64_t builder = At(0x400);
+    const std::uint64_t out = At(0x480);
+    sem_write(builder + 0x40, 8, 0xAAAA'AAAA'AAAA'AAAA);
+    Call("nvnSamplerBuilderSetDefaults", {builder});
+    Call("nvnSamplerBuilderGetMinMagFilter", {builder, out, out + 4});
+    EXPECT_EQ(sem_read(out, 8), 0x0000'0001'0000'0004U);  // NEAREST_MIPMAP_LINEAR, LINEAR
+    EXPECT_EQ(CallFloats("nvnSamplerBuilderGetMaxAnisotropy", {builder}, {}), 1.0F);
+
+    Call("nvnSamplerBuilderSetMinMagFilter", {builder, 5, 0});
+    Call("nvnSamplerBuilderSetWrapMode", {builder, 7, 6, 5});
+    CallFloats("nvnSamplerBuilderSetLodClamp", {builder}, {0.5F, 12.0F});
+    CallFloats("nvnSamplerBuilderSetLodBias", {builder}, {-1.5F});
+    Call("nvnSamplerBuilderSetCompare", {builder, 1, 7});  // COMPARE_R_TO_TEXTURE, GEQUAL
+    const std::array<float, 4> border{0.25F, 0.5F, 0.75F, 1.0F};
+    std::memcpy(sem_host(out + 0x40), border.data(), sizeof border);
+    Call("nvnSamplerBuilderSetBorderColor", {builder, out + 0x40});
+    CallFloats("nvnSamplerBuilderSetMaxAnisotropy", {builder}, {8.0F});
+    Call("nvnSamplerBuilderSetReductionFilter", {builder, 2});  // MAX
+    CallFloats("nvnSamplerBuilderSetLodSnap", {builder}, {0.25F});
+
+    Call("nvnSamplerBuilderGetMinMagFilter", {builder, out, out + 4});
+    EXPECT_EQ(sem_read(out, 8), 0x0000'0000'0000'0005U);
+    Call("nvnSamplerBuilderGetWrapMode", {builder, out, out + 4, out + 8});
+    EXPECT_EQ(sem_read(out, 8), 0x0000'0006'0000'0007U);
+    EXPECT_EQ(sem_read(out + 8, 4), 5U);
+    Call("nvnSamplerBuilderGetLodClamp", {builder, out, out + 4});
+    EXPECT_EQ(nvn::Load<float>(out), 0.5F);
+    EXPECT_EQ(nvn::Load<float>(out + 4), 12.0F);
+    EXPECT_EQ(CallFloats("nvnSamplerBuilderGetLodBias", {builder}, {}), -1.5F);
+    Call("nvnSamplerBuilderGetCompare", {builder, out, out + 4});
+    EXPECT_EQ(sem_read(out, 8), 0x0000'0007'0000'0001U);
+    Call("nvnSamplerBuilderGetBorderColor", {builder, out});
+    EXPECT_EQ((nvn::Load<std::array<float, 4>>(out)), border);
+    EXPECT_EQ(CallFloats("nvnSamplerBuilderGetMaxAnisotropy", {builder}, {}), 8.0F);
+    EXPECT_EQ(Call("nvnSamplerBuilderGetReductionFilter", {builder}), 2U);
+    EXPECT_EQ(CallFloats("nvnSamplerBuilderGetLodSnap", {builder}, {}), 0.25F);
+
+    // Integer border colours keep their bits, through any of the three getters.
+    const std::array<std::int32_t, 4> integers{-1, 2, -3, 4};
+    std::memcpy(sem_host(out + 0x40), integers.data(), sizeof integers);
+    Call("nvnSamplerBuilderSetBorderColori", {builder, out + 0x40});
+    Call("nvnSamplerBuilderGetBorderColorui", {builder, out});
+    EXPECT_EQ((nvn::Load<std::array<std::int32_t, 4>>(out)), integers);
+    EXPECT_EQ(Stops("nvnSamplerBuilderSetWrapMode", {builder, 1, 256, 1}),
+              "[nvn] nvnSamplerBuilderSetWrapMode: value 256 is not an NVN sampler setting");
+    EXPECT_EQ(sem_read(builder + 0x40, 8), 0xAAAA'AAAA'AAAA'AAAAU);  // a retail game's builder is 0x40 bytes
 }
 
 TEST_F(NvnTest, MakesFourByteTexturesOfEachFormatItKnows) {
