@@ -157,7 +157,7 @@ function(biwa_guest_game name)
             set(object ${dir}/obj/${module}/${file}.o)
             add_custom_command(OUTPUT ${object}
                 COMMAND ${CMAKE_C_COMPILER} ${guest_c_flags} -fPIC -c ${CMAKE_CURRENT_SOURCE_DIR}/${file} -o ${object}
-                DEPENDS ${file} ipc.h nvn.h
+                DEPENDS ${file} ipc.h nv.h nvn.h
                 COMMENT "Building guest object ${name}/${module}/${file}"
                 VERBATIM)
             list(APPEND objects ${object})

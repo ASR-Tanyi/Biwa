@@ -239,3 +239,8 @@ extern "C" void biwa_nvn_bootstrap_loader(BiwaCpu* c, uint64_t /*ret*/) {
     biwa::rt::nvn::Nvn& nvn = biwa::rt::nvn::Current();
     c->x[0] = nvn.ProcAddress(biwa::rt::nvn::LoadString(c->x[0]));
 }
+
+extern "C" void biwa_nv_initialize_graphics(BiwaCpu* /*c*/, uint64_t /*ret*/) {}
+extern "C" void biwa_nv_finalize_graphics(BiwaCpu* /*c*/, uint64_t /*ret*/) {}
+extern "C" void biwa_nv_set_graphics_allocator(BiwaCpu* /*c*/, uint64_t /*ret*/) {}
+extern "C" void biwa_nv_set_graphics_devtools_allocator(BiwaCpu* /*c*/, uint64_t /*ret*/) {}

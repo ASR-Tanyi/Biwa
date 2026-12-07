@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
-// NVN as a game reaches it, before any drawing (docs/notes/nvn-abi.md): nvnBootstrapLoader, which
+// NVN as a game reaches it, before any drawing (docs/notes/nvn-abi.md): the SDK's graphics memory
+// (nv::SetGraphicsAllocator and its kin), which Biwa takes over and ignores; nvnBootstrapLoader, which
 // Biwa takes over, gives nvnDeviceGetProcAddress, which gives every other function, each at one
 // address however it is asked for. Builders and state objects are plain data the program copies;
 // a device, a queue, a memory pool with a buffer and a texture in it, a sampler, texture and
@@ -9,6 +10,7 @@
 // back, finalised and (the device) initialised again; recording twice gives two command handles.
 // Returns 0 when all is as NVN does it, else the number of the check that failed.
 
+#include "nv.h"
 #include "nvn.h"
 
 #define CHECK(number, condition) \
@@ -37,7 +39,29 @@ static NVNwindow window;
 static NVNsync sync;
 static NVNcommandBuffer commands;
 
+static uint8_t graphics_memory[0x1000] __attribute__((aligned(0x1000)));
+static void* Allocate(uint64_t size, uint64_t alignment, void* user) {
+    (void)size;
+    (void)alignment;
+    return user;
+}
+static void Free(void* memory, void* user) {
+    (void)memory;
+    (void)user;
+}
+static void* Reallocate(void* memory, uint64_t size, void* user) {
+    (void)size;
+    (void)user;
+    return memory;
+}
+
 static int Bootstrap(void) {
+    // The SDK's graphics memory first, as a game sets it up: Biwa takes it over.
+    NvSetGraphicsAllocator(Allocate, Free, Reallocate, 0);
+    NvSetGraphicsDevtoolsAllocator(Allocate, Free, Reallocate, 0);
+    NvInitializeGraphics(graphics_memory, sizeof graphics_memory);
+    CHECK(8, nv_ran == 0);
+
     const PFNNVNDEVICEGETPROCADDRESSPROC get =
         (PFNNVNDEVICEGETPROCADDRESSPROC)(void*)nvnBootstrapLoader("nvnDeviceGetProcAddress");
     CHECK(1, get != 0);
@@ -246,6 +270,8 @@ static int Finalize(void) {
     CHECK(63, nvnCommandBufferEndRecording(&commands) != 0);
     nvnCommandBufferFinalize(&commands);
     nvnDeviceFinalize(&device);
+    NvFinalizeGraphics();
+    CHECK(64, nv_ran == 0);
     return 0;
 }
 

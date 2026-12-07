@@ -22,6 +22,24 @@ pending confirmation from games, it says so.
 - `nvnBootstrapLoader` is a takeover in every port (the runtime's own, `biwa_nvn_bootstrap_loader`):
   it gives the slot of any name, as `nvnDeviceGetProcAddress(NULL, name)` does.
 
+## The SDK's graphics memory
+
+Before NVN, a game gives NVIDIA's driver its memory and allocators; the SDK then opens `nvdrv` with
+that memory as transfer memory. Biwa's NVN needs none of it, so the runtime takes these over in
+every port, as it does `nvnBootstrapLoader`, and they do nothing; no `nvdrv` session is opened:
+
+| Function | Symbol | Runtime |
+|---|---|---|
+| `nv::InitializeGraphics(void* memory, size_t size)` | `_ZN2nv18InitializeGraphicsEPvm` | `biwa_nv_initialize_graphics` |
+| `nv::FinalizeGraphics()` | `_ZN2nv16FinalizeGraphicsEv` | `biwa_nv_finalize_graphics` |
+| `nv::SetGraphicsAllocator(allocate, free, reallocate, void* user)` | `_ZN2nv20SetGraphicsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_` | `biwa_nv_set_graphics_allocator` |
+| `nv::SetGraphicsDevtoolsAllocator(...)`, the same parameters | `_ZN2nv28SetGraphicsDevtoolsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_` | `biwa_nv_set_graphics_devtools_allocator` |
+
+The allocators are `void* (*)(size_t size, size_t alignment, void* user)`, `void (*)(void* memory,
+void* user)` and `void* (*)(void* memory, size_t size, void* user)`. The symbols are mangled from
+these declarations and not yet checked against a game's SDK module: a game that exports them
+under other names, or in another namespace, runs the SDK's own code and stops at `nvdrv`.
+
 ## Objects
 
 Sizes are NVN's published object sizes; Biwa never writes past them. They are checked against each

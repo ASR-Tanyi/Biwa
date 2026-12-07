@@ -70,3 +70,13 @@ void InstallNvn(Nvn* nvn);
 
 // The runtime's takeover of nvnBootstrapLoader(const char* name): the slot of `name`.
 extern "C" void biwa_nvn_bootstrap_loader(BiwaCpu* c, uint64_t ret);
+
+// The runtime's takeovers of the SDK's graphics memory functions, which do nothing: NVIDIA's driver,
+// for which the game gives memory and allocators, is not there.
+//   nv::InitializeGraphics(void* memory, size_t size), nv::FinalizeGraphics(),
+//   nv::SetGraphicsAllocator(allocate, free, reallocate, void* user),
+//   nv::SetGraphicsDevtoolsAllocator(allocate, free, reallocate, void* user)
+extern "C" void biwa_nv_initialize_graphics(BiwaCpu* c, uint64_t ret);
+extern "C" void biwa_nv_finalize_graphics(BiwaCpu* c, uint64_t ret);
+extern "C" void biwa_nv_set_graphics_allocator(BiwaCpu* c, uint64_t ret);
+extern "C" void biwa_nv_set_graphics_devtools_allocator(BiwaCpu* c, uint64_t ret);

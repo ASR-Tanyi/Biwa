@@ -146,14 +146,27 @@ TEST(LinkTest, PlacesTakeovers) {
 TEST(LinkTest, PlacesTheRuntimesTakeovers) {
     Modules modules;
     modules.sdk.symbols.push_back(Export("nvnBootstrapLoader", 0x600, kBindingGlobal));
+    modules.sdk.symbols.push_back(Export("_ZN2nv18InitializeGraphicsEPvm", 0x700, kBindingGlobal));
+    modules.sdk.symbols.push_back(Export("_ZN2nv16FinalizeGraphicsEv", 0x710, kBindingGlobal));
+    modules.sdk.symbols.push_back(
+        Export("_ZN2nv20SetGraphicsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_", 0x720, kBindingGlobal));
+    modules.sdk.symbols.push_back(
+        Export("_ZN2nv28SetGraphicsDevtoolsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_", 0x730, kBindingGlobal));
     const biwa::Result<biwa::lift::Linked> linked = biwa::lift::Link(modules.map, Port{});
     ASSERT_TRUE(linked) << linked.error();
-    EXPECT_EQ(linked->takeovers, (std::map<std::uint64_t, std::string>{{kSdk + 0x600, "biwa_nvn_bootstrap_loader"}}));
+    EXPECT_EQ(linked->takeovers, (std::map<std::uint64_t, std::string>{
+                                     {kSdk + 0x600, "biwa_nvn_bootstrap_loader"},
+                                     {kSdk + 0x700, "biwa_nv_initialize_graphics"},
+                                     {kSdk + 0x710, "biwa_nv_finalize_graphics"},
+                                     {kSdk + 0x720, "biwa_nv_set_graphics_allocator"},
+                                     {kSdk + 0x730, "biwa_nv_set_graphics_devtools_allocator"},
+                                 }));
     Port port;
     port.takeovers = {PortTakeover{.symbol = "nvnBootstrapLoader", .at = std::nullopt, .with = "port_nvn"}};
     const biwa::Result<biwa::lift::Linked> own = biwa::lift::Link(modules.map, port);
     ASSERT_TRUE(own) << own.error();
-    EXPECT_EQ(own->takeovers, (std::map<std::uint64_t, std::string>{{kSdk + 0x600, "port_nvn"}}));
+    EXPECT_EQ(own->takeovers.at(kSdk + 0x600), "port_nvn");
+    EXPECT_EQ(own->takeovers.at(kSdk + 0x700), "biwa_nv_initialize_graphics");
 }
 
 }  // namespace

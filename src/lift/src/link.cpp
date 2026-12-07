@@ -15,9 +15,16 @@ namespace biwa::lift {
 namespace {
 
 // The runtime's own takeovers (docs/design/06-gpu-nvn-vulkan.md): symbol, then the runtime's C
-// function that takes it over.
-constexpr std::array<std::pair<std::string_view, std::string_view>, 1> kCoreTakeovers = {{
+// function that takes it over. After NVN's loader, the SDK's graphics memory for NVIDIA's driver
+// (nv::InitializeGraphics and its kin, docs/notes/nvn-abi.md), which Biwa's NVN does not need:
+// taken over, no nvdrv session is ever opened.
+constexpr std::array<std::pair<std::string_view, std::string_view>, 5> kCoreTakeovers = {{
     {"nvnBootstrapLoader", "biwa_nvn_bootstrap_loader"},
+    {"_ZN2nv18InitializeGraphicsEPvm", "biwa_nv_initialize_graphics"},
+    {"_ZN2nv16FinalizeGraphicsEv", "biwa_nv_finalize_graphics"},
+    {"_ZN2nv20SetGraphicsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_", "biwa_nv_set_graphics_allocator"},
+    {"_ZN2nv28SetGraphicsDevtoolsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_",
+     "biwa_nv_set_graphics_devtools_allocator"},
 }};
 
 std::uint64_t AlignUp(std::uint64_t value, std::uint64_t alignment) {
