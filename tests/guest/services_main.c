@@ -239,10 +239,13 @@ int main(void) {
                   CallCmif(self, &plain, 1, 0, 0, 0).result == kSuccess);
     CHECK(59, CloseHandle(proxy) == kSuccess && CloseHandle(applet) == kSuccess && CloseHandle(apm) == kSuccess);
 
-    // What the SDK's initialization does with aoc:u (gets it), ectx:aw (makes it a domain) and
-    // pctl (a service for its process ID, initialized).
+    // What the SDK's initialization does with aoc:u (gets it; opening a user checks its mounts),
+    // ectx:aw (makes it a domain) and pctl (a service for its process ID, initialized).
     const uint32_t aoc = GetService(sm.value, "aoc:u");
-    CHECK(60, aoc != 0 && CloseHandle(aoc) == kSuccess);
+    const Req aoc_pid = {.type = kCmifRequest, .send_pid = 1};
+    const uint64_t aoc_zero = 0;
+    CHECK(60,
+          aoc != 0 && CallCmif(aoc, &aoc_pid, 50, &aoc_zero, 8, 0).result == kSuccess && CloseHandle(aoc) == kSuccess);
     const uint32_t ectx = GetService(sm.value, "ectx:aw");
     CHECK(61, ectx != 0);
     const Req control = {.type = kCmifControl};
