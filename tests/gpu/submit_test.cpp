@@ -151,8 +151,8 @@ TEST_F(SubmitTest, ClearsATextureAndBlitsItBetweenFormats) {
                                      .destination = srgb,
                                      .to = {.x = 2, .y = 2, .width = 2, .height = 2}},
                          ReadBack(srgb)})}));
-    for (std::uint32_t y = 0; y < 4; ++y) {
-        for (std::uint32_t x = 0; x < 4; ++x) {
+    for (std::uint64_t y = 0; y < 4; ++y) {
+        for (std::uint64_t x = 0; x < 4; ++x) {
             const std::uint32_t texel = Texel(kReadback + (4 * ((y * 4) + x)));
             if (x < 2 || y < 2) {
                 EXPECT_EQ(texel, 0U) << x << "," << y;

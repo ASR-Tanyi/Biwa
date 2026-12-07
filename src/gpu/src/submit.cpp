@@ -463,6 +463,7 @@ class Translator {
             return begun;
         }
         std::vector<VkFormat> formats;
+        formats.reserve(impl_.state.targets.size());
         for (const std::shared_ptr<Texture>& target : impl_.state.targets) {
             formats.push_back(VulkanFormat(target->desc().format));
         }
