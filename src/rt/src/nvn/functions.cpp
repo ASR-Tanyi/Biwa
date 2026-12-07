@@ -562,6 +562,121 @@ void SamplerFinalize(Nvn& nvn, Address sampler) {
     StateOf(nvn).Remove(Kind::kSampler, sampler, "nvnSamplerFinalize");
 }
 
+// ---- Texture views (NVNtextureView, 0x28 bytes the game keeps; Biwa's layout): 0x0 which settings
+// are set (bits below), 0x4 first level, 0x8 level count, 0xC first layer, 0x10 layer count, 0x14
+// format, 0x18 swizzle (one byte each for R, G, B, A), 0x1C depth-stencil mode, 0x20 target. A
+// getter answers whether its setting is set, and fills it in only then.
+
+enum ViewSet : std::uint32_t {
+    kViewLevels = 1,
+    kViewLayers = 2,
+    kViewFormat = 4,
+    kViewSwizzle = 8,
+    kViewDepthStencilMode = 16,
+    kViewTarget = 32,
+};
+constexpr std::size_t kTextureViewSize = 0x28;
+
+void ViewMark(Address view, ViewSet set) { Store(view, Load<std::uint32_t>(view) | set); }
+bool ViewHas(Address view, ViewSet set) { return (Load<std::uint32_t>(view) & set) != 0; }
+
+void TextureViewSetDefaults(Nvn& /*nvn*/, Address view) { Zero(view, kTextureViewSize); }
+void TextureViewSetLevels(Nvn& /*nvn*/, Address view, std::int32_t base, std::int32_t count) {
+    Store(view + 0x4, base);
+    Store(view + 0x8, count);
+    ViewMark(view, kViewLevels);
+}
+void TextureViewSetLayers(Nvn& /*nvn*/, Address view, std::int32_t base, std::int32_t count) {
+    Store(view + 0xC, base);
+    Store(view + 0x10, count);
+    ViewMark(view, kViewLayers);
+}
+void TextureViewSetFormat(Nvn& /*nvn*/, Address view, std::int32_t format) {
+    Store(view + 0x14, format);
+    ViewMark(view, kViewFormat);
+}
+void TextureViewSetSwizzle(Nvn& /*nvn*/, Address view, std::int32_t r, std::int32_t g, std::int32_t b, std::int32_t a) {
+    Store(view + 0x18, std::array<std::uint8_t, 4>{static_cast<std::uint8_t>(r), static_cast<std::uint8_t>(g),
+                                                   static_cast<std::uint8_t>(b), static_cast<std::uint8_t>(a)});
+    ViewMark(view, kViewSwizzle);
+}
+void TextureViewSetDepthStencilMode(Nvn& /*nvn*/, Address view, std::int32_t mode) {
+    Store(view + 0x1C, mode);
+    ViewMark(view, kViewDepthStencilMode);
+}
+void TextureViewSetTarget(Nvn& /*nvn*/, Address view, std::int32_t target) {
+    Store(view + 0x20, target);
+    ViewMark(view, kViewTarget);
+}
+std::int32_t TextureViewGetLevels(Nvn& /*nvn*/, Address view, Address base, Address count) {
+    if (!ViewHas(view, kViewLevels)) {
+        return 0;
+    }
+    Store(base, Load<std::int32_t>(view + 0x4));
+    Store(count, Load<std::int32_t>(view + 0x8));
+    return 1;
+}
+std::int32_t TextureViewGetLayers(Nvn& /*nvn*/, Address view, Address base, Address count) {
+    if (!ViewHas(view, kViewLayers)) {
+        return 0;
+    }
+    Store(base, Load<std::int32_t>(view + 0xC));
+    Store(count, Load<std::int32_t>(view + 0x10));
+    return 1;
+}
+std::int32_t TextureViewGetFormat(Nvn& /*nvn*/, Address view, Address format) {
+    if (!ViewHas(view, kViewFormat)) {
+        return 0;
+    }
+    Store(format, Load<std::int32_t>(view + 0x14));
+    return 1;
+}
+std::int32_t TextureViewGetSwizzle(Nvn& /*nvn*/, Address view, Address r, Address g, Address b, Address a) {
+    if (!ViewHas(view, kViewSwizzle)) {
+        return 0;
+    }
+    const auto swizzle = Load<std::array<std::uint8_t, 4>>(view + 0x18);
+    Store(r, std::int32_t{swizzle[0]});
+    Store(g, std::int32_t{swizzle[1]});
+    Store(b, std::int32_t{swizzle[2]});
+    Store(a, std::int32_t{swizzle[3]});
+    return 1;
+}
+std::int32_t TextureViewGetDepthStencilMode(Nvn& /*nvn*/, Address view, Address mode) {
+    if (!ViewHas(view, kViewDepthStencilMode)) {
+        return 0;
+    }
+    Store(mode, Load<std::int32_t>(view + 0x1C));
+    return 1;
+}
+std::int32_t TextureViewGetTarget(Nvn& /*nvn*/, Address view, Address target) {
+    if (!ViewHas(view, kViewTarget)) {
+        return 0;
+    }
+    Store(target, Load<std::int32_t>(view + 0x20));
+    return 1;
+}
+// Whether two views select the same: the same settings set, each to the same value.
+std::int32_t TextureViewCompare(Nvn& /*nvn*/, Address view, Address other) {
+    const auto set = Load<std::uint32_t>(view);
+    if (set != Load<std::uint32_t>(other)) {
+        return 0;
+    }
+    const auto same = [&](ViewSet bit, Address at, std::size_t size) {
+        return (set & bit) == 0 || std::memcmp(sem_host(view + at), sem_host(other + at), size) == 0;
+    };
+    return same(kViewLevels, 0x4, 8) && same(kViewLayers, 0xC, 8) && same(kViewFormat, 0x14, 4) &&
+                   same(kViewSwizzle, 0x18, 4) && same(kViewDepthStencilMode, 0x1C, 4) && same(kViewTarget, 0x20, 4)
+               ? 1
+               : 0;
+}
+// A view the texture's own settings give: none, or one with nothing set.
+void RequireWholeTexture(Address view, std::string_view function) {
+    if (view != 0 && Load<std::uint32_t>(view) != 0) {
+        Stop(std::format("{}: texture views that select part of a texture are not handled yet", function));
+    }
+}
+
 // ---- Texture and sampler pools: descriptors in a memory pool, registered by ID
 
 constexpr std::uint64_t kDescriptorSize = 32;
@@ -608,7 +723,8 @@ void Register(State& state, Kind kind, Address pool, std::int32_t id, Kind objec
     }
     descriptors.registered[static_cast<std::uint32_t>(id)] = object;
 }
-void TexturePoolRegisterTexture(Nvn& nvn, Address pool, std::int32_t id, Address texture, Address /*view*/) {
+void TexturePoolRegisterTexture(Nvn& nvn, Address pool, std::int32_t id, Address texture, Address view) {
+    RequireWholeTexture(view, "nvnTexturePoolRegisterTexture");
     const Lock lock(StateOf(nvn).mutex);
     Register(StateOf(nvn), Kind::kTexturePool, pool, id, Kind::kTexture, texture, "nvnTexturePoolRegisterTexture");
 }
@@ -826,14 +942,17 @@ void CommandBufferSetRenderTargets(Nvn& nvn, Address buffer, std::int32_t count,
     if (count < 0 || count > kColorTargets) {
         Stop(std::format("{}: {} colour targets", kFunction, count));
     }
-    if (color_views != 0 || depth != 0 || depth_view != 0) {
-        Stop(std::format("{}: texture views and depth targets are not handled yet", kFunction));
+    if (depth != 0 || depth_view != 0) {
+        Stop(std::format("{}: depth targets are not handled yet", kFunction));
     }
     gpu::SetRenderTargets targets;
     for (std::int32_t i = 0; i < count; ++i) {
         const auto texture = Load<Address>(colors + (8 * static_cast<std::uint64_t>(i)));
         if (texture == 0) {
             Stop(std::format("{}: colour target {} is none, which is not handled yet", kFunction, i));
+        }
+        if (color_views != 0) {
+            RequireWholeTexture(Load<Address>(color_views + (8 * static_cast<std::uint64_t>(i))), kFunction);
         }
         targets.colors.push_back(state.Get<Texture>(Kind::kTexture, texture, kFunction).gpu);
     }
@@ -1116,6 +1235,20 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnBufferMap", BufferMap),
     BIWA_NVN("nvnBufferGetAddress", BufferGetAddress),
     BIWA_NVN("nvnBufferGetSize", BufferGetSize),
+    BIWA_NVN("nvnTextureViewSetDefaults", TextureViewSetDefaults),
+    BIWA_NVN("nvnTextureViewSetLevels", TextureViewSetLevels),
+    BIWA_NVN("nvnTextureViewSetLayers", TextureViewSetLayers),
+    BIWA_NVN("nvnTextureViewSetFormat", TextureViewSetFormat),
+    BIWA_NVN("nvnTextureViewSetSwizzle", TextureViewSetSwizzle),
+    BIWA_NVN("nvnTextureViewSetDepthStencilMode", TextureViewSetDepthStencilMode),
+    BIWA_NVN("nvnTextureViewSetTarget", TextureViewSetTarget),
+    BIWA_NVN("nvnTextureViewGetLevels", TextureViewGetLevels),
+    BIWA_NVN("nvnTextureViewGetLayers", TextureViewGetLayers),
+    BIWA_NVN("nvnTextureViewGetFormat", TextureViewGetFormat),
+    BIWA_NVN("nvnTextureViewGetSwizzle", TextureViewGetSwizzle),
+    BIWA_NVN("nvnTextureViewGetDepthStencilMode", TextureViewGetDepthStencilMode),
+    BIWA_NVN("nvnTextureViewGetTarget", TextureViewGetTarget),
+    BIWA_NVN("nvnTextureViewCompare", TextureViewCompare),
     BIWA_NVN("nvnTextureBuilderSetDevice", BuilderSetDevice),
     BIWA_NVN("nvnTextureBuilderSetDefaults", TextureBuilderSetDefaults),
     BIWA_NVN("nvnTextureBuilderSetTarget", TextureBuilderSetTarget),

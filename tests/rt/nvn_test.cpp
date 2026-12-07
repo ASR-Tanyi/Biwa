@@ -478,6 +478,47 @@ TEST_F(NvnTest, StopsAtWhatItDoesNotKnowYet) {
 
 // ---- Recording
 
+TEST_F(NvnTest, KeepsATextureViewsSettingsAndComparesThem) {
+    const std::uint64_t view = At(0x400);
+    const std::uint64_t other = At(0x440);
+    const auto out = [&](std::uint64_t at) { return static_cast<std::int32_t>(sem_read(At(0x500 + at), 4)); };
+    Call("nvnTextureViewSetDefaults", {view});
+    Call("nvnTextureViewSetDefaults", {other});
+    EXPECT_EQ(Call("nvnTextureViewGetLevels", {view, At(0x500), At(0x504)}), 0U);
+    EXPECT_EQ(Call("nvnTextureViewCompare", {view, other}), 1U);
+    Call("nvnTextureViewSetLevels", {view, 2, 3});
+    Call("nvnTextureViewSetLayers", {view, 1, 4});
+    Call("nvnTextureViewSetFormat", {view, 56});
+    Call("nvnTextureViewSetSwizzle", {view, 2, 3, 4, 1});  // R, G, B, ONE
+    Call("nvnTextureViewSetDepthStencilMode", {view, 1});
+    Call("nvnTextureViewSetTarget", {view, 1});
+    ASSERT_EQ(Call("nvnTextureViewGetLevels", {view, At(0x500), At(0x504)}), 1U);
+    EXPECT_EQ(out(0), 2);
+    EXPECT_EQ(out(4), 3);
+    ASSERT_EQ(Call("nvnTextureViewGetLayers", {view, At(0x500), At(0x504)}), 1U);
+    EXPECT_EQ(out(0), 1);
+    EXPECT_EQ(out(4), 4);
+    ASSERT_EQ(Call("nvnTextureViewGetFormat", {view, At(0x500)}), 1U);
+    EXPECT_EQ(out(0), 56);
+    ASSERT_EQ(Call("nvnTextureViewGetSwizzle", {view, At(0x500), At(0x504), At(0x508), At(0x50C)}), 1U);
+    EXPECT_EQ(out(0), 2);
+    EXPECT_EQ(out(0xC), 1);
+    ASSERT_EQ(Call("nvnTextureViewGetDepthStencilMode", {view, At(0x500)}), 1U);
+    EXPECT_EQ(out(0), 1);
+    ASSERT_EQ(Call("nvnTextureViewGetTarget", {view, At(0x500)}), 1U);
+    EXPECT_EQ(out(0), 1);
+    EXPECT_EQ(Call("nvnTextureViewCompare", {view, other}), 0U);
+    Call("nvnTextureViewSetLevels", {other, 2, 3});
+    Call("nvnTextureViewSetLayers", {other, 1, 4});
+    Call("nvnTextureViewSetFormat", {other, 56});
+    Call("nvnTextureViewSetSwizzle", {other, 2, 3, 4, 1});
+    Call("nvnTextureViewSetDepthStencilMode", {other, 1});
+    Call("nvnTextureViewSetTarget", {other, 1});
+    EXPECT_EQ(Call("nvnTextureViewCompare", {view, other}), 1U);
+    Call("nvnTextureViewSetTarget", {other, 2});
+    EXPECT_EQ(Call("nvnTextureViewCompare", {view, other}), 0U);
+}
+
 TEST_F(NvnTest, MakesRgba8SrgbTexturesOfFourBytesATexel) {
     const std::uint64_t builder = At(0x800);
     Call("nvnTextureBuilderSetDefaults", {builder});
@@ -603,7 +644,19 @@ TEST_F(NvnTest, StopsAtRecordingItDoesNotHandleYet) {
     sem_write(At(0x200), 8, texture);
     sem_write(At(0x208), 8, 0);
     EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), 0, texture, 0}),
-              "[nvn] nvnCommandBufferSetRenderTargets: texture views and depth targets are not handled yet");
+              "[nvn] nvnCommandBufferSetRenderTargets: depth targets are not handled yet");
+    // Views: a whole texture's (none, or nothing set) is the texture; one that selects part stops.
+    const std::uint64_t view = At(0x400);
+    Call("nvnTextureViewSetDefaults", {view});
+    sem_write(At(0x210), 8, view);
+    Call("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), At(0x210), 0, 0});
+    Call("nvnTextureViewSetLevels", {view, 1, 1});
+    EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), At(0x210), 0, 0}),
+              "[nvn] nvnCommandBufferSetRenderTargets: texture views that select part of a texture are not handled "
+              "yet");
+    EXPECT_EQ(Stops("nvnTexturePoolRegisterTexture", {kPoolStorage, 300, texture, view}),  // checked first
+              "[nvn] nvnTexturePoolRegisterTexture: texture views that select part of a texture are not handled "
+              "yet");
     EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 2, At(0x200), 0, 0, 0}),
               "[nvn] nvnCommandBufferSetRenderTargets: colour target 1 is none, which is not handled yet");
     EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 9, At(0x200), 0, 0, 0}),
