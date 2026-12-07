@@ -1180,8 +1180,26 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
     sem_write(stages + 24, 8, controls + 16);
     set_control(controls, "BIWASHDR", 0, 1);
     set_control(controls + 16, "NOTBIWA!", 1, 2);
+    // A game's shaders: each stage's code, after 0x30 bytes, starts with its program header, whose
+    // first word names the stage (1 vertex, 5 fragment, in bits 10-13).
+    sem_write(stages, 8, kPoolStorage + 0x1000);
+    sem_write(stages + 16, 8, kPoolStorage + 0x1100);
+    sem_write(kPoolStorage + 0x1030, 4, 0x0206'0461);
+    sem_write(kPoolStorage + 0x1130, 4, 0x0006'5462);
     EXPECT_EQ(Stops("nvnProgramSetShaders", {program, 2, stages}),
-              "[nvn] nvnProgramSetShaders: the game's own shaders are not translated yet");
+              "[nvn] nvnProgramSetShaders: the game's own shaders are not translated yet (vertex, fragment)");
+    // NVNshaderDataExt: 24 bytes a stage.
+    const std::uint64_t ext = At(0x480);
+    for (std::uint64_t i = 0; i < 2; ++i) {
+        sem_write(ext + (24 * i), 8, kPoolStorage + 0x1000 + (0x100 * i));
+        sem_write(ext + (24 * i) + 8, 8, controls + 16);
+        sem_write(ext + (24 * i) + 16, 8, 0);
+    }
+    EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 2, ext}),
+              "[nvn] nvnProgramSetShadersExt: the game's own shaders are not translated yet (vertex, fragment)");
+    sem_write(ext + 24, 8, 0x10);
+    EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 2, ext}),
+              "[nvn] nvnProgramSetShadersExt: 0x80 bytes at GPU address 0x10, which no memory pool holds");
     set_control(controls + 16, "BIWASHDR", 1, 1);
     EXPECT_EQ(Stops("nvnProgramSetShaders", {program, 2, stages}),
               "[nvn] nvnProgramSetShaders: Biwa has no shader 1 for stage 1");

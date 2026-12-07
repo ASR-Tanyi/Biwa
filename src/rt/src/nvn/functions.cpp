@@ -1205,33 +1205,84 @@ struct ShaderControl {
     std::uint32_t shader = 0;
 };
 constexpr std::array<char, 8> kShaderMagic = {'B', 'I', 'W', 'A', 'S', 'H', 'D', 'R'};
-constexpr std::uint64_t kShaderDataSize = 16;  // NVNshaderData: the code's GPU address, the control's address
+constexpr std::uint64_t kShaderDataSize = 16;     // NVNshaderData: the code's GPU address, the control's address
+constexpr std::uint64_t kShaderDataExtSize = 24;  // NVNshaderDataExt: an NVNshaderData, then 8 bytes Biwa skips
+// A game's compiled shader in GPU memory (docs/notes/nvn-abi.md): 0x30 bytes, the Maxwell shader
+// program header of 0x50 bytes, then the code. Bits 10-13 of the header's first word are the stage.
+constexpr std::uint64_t kShaderHeaderOffset = 0x30;
+constexpr std::uint64_t kShaderHeaderSize = 0x50;
 
-std::int32_t ProgramSetShaders(Nvn& nvn, Address program, std::int32_t count, Address stages) {
-    constexpr std::string_view kFunction = "nvnProgramSetShaders";
+std::string StageName(std::uint32_t type) {
+    switch (type) {
+        case 1:
+            return "vertex";
+        case 2:
+            return "tessellation control";
+        case 3:
+            return "tessellation evaluation";
+        case 4:
+            return "geometry";
+        case 5:
+            return "fragment";
+        default:
+            return std::format("stage type {}", type);
+    }
+}
+
+// Stops at the game's own shaders, naming their stages from their headers.
+[[noreturn]] void StopAtGameShaders(State& state, std::int32_t count, Address stages, std::uint64_t stride,
+                                    std::string_view function) {
+    std::string names;
+    for (std::int32_t i = 0; i < count; ++i) {
+        const auto data = Load<Address>(stages + (stride * static_cast<std::uint64_t>(i)));
+        state.PoolAt(data, kShaderHeaderOffset + kShaderHeaderSize, function);
+        constexpr std::uint32_t kStageShift = 10;
+        constexpr std::uint32_t kStageMask = 0xF;
+        names += (names.empty() ? "" : ", ") +
+                 StageName((Load<std::uint32_t>(data + kShaderHeaderOffset) >> kStageShift) & kStageMask);
+    }
+    Stop(std::format("{}: the game's own shaders are not translated yet ({})", function, names));
+}
+
+// nvnProgramSetShaders and SetShadersExt: `count` stages, each `stride` bytes.
+std::int32_t SetShaders(Nvn& nvn, Address program, std::int32_t count, Address stages, std::uint64_t stride,
+                        std::string_view function) {
     const Lock lock(StateOf(nvn).mutex);
-    Program& entry = StateOf(nvn).Get<Program>(Kind::kProgram, program, kFunction);
+    Program& entry = StateOf(nvn).Get<Program>(Kind::kProgram, program, function);
+    if (count < 0) {
+        Stop(std::format("{}: {} stages", function, count));
+    }
+    const auto control_of = [&](std::int32_t i) {
+        return Load<ShaderControl>(Load<Address>(stages + (stride * static_cast<std::uint64_t>(i)) + 8));
+    };
+    for (std::int32_t i = 0; i < count; ++i) {
+        if (control_of(i).magic != kShaderMagic) {
+            StopAtGameShaders(StateOf(nvn), count, stages, stride, function);
+        }
+    }
     std::optional<gpu::Shader> vertex;
     std::optional<gpu::Shader> fragment;
     for (std::int32_t i = 0; i < count; ++i) {
-        const auto control =
-            Load<ShaderControl>(Load<Address>(stages + (kShaderDataSize * static_cast<std::uint64_t>(i)) + 8));
-        if (control.magic != kShaderMagic) {
-            Stop(std::format("{}: the game's own shaders are not translated yet", kFunction));
-        }
+        const ShaderControl control = control_of(i);
         const auto shader = static_cast<gpu::Shader>(control.shader);
         const std::optional<gpu::Stage> stage =
             control.shader <= std::numeric_limits<std::uint8_t>::max() ? gpu::StageOf(shader) : std::nullopt;
         if (!stage || static_cast<std::uint32_t>(*stage) != control.stage) {
-            Stop(std::format("{}: Biwa has no shader {} for stage {}", kFunction, control.shader, control.stage));
+            Stop(std::format("{}: Biwa has no shader {} for stage {}", function, control.shader, control.stage));
         }
         (*stage == gpu::Stage::kVertex ? vertex : fragment) = shader;
     }
     if (!vertex || !fragment) {
-        Stop(std::format("{}: a program needs a vertex and a fragment shader", kFunction));
+        Stop(std::format("{}: a program needs a vertex and a fragment shader", function));
     }
     entry.gpu = std::make_shared<gpu::Program>(*vertex, *fragment);
     return 1;
+}
+std::int32_t ProgramSetShaders(Nvn& nvn, Address program, std::int32_t count, Address stages) {
+    return SetShaders(nvn, program, count, stages, kShaderDataSize, "nvnProgramSetShaders");
+}
+std::int32_t ProgramSetShadersExt(Nvn& nvn, Address program, std::int32_t count, Address stages) {
+    return SetShaders(nvn, program, count, stages, kShaderDataExtSize, "nvnProgramSetShadersExt");
 }
 
 // ---- Command buffers
@@ -2045,6 +2096,7 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnProgramInitialize", ProgramInitialize),
     BIWA_NVN("nvnProgramFinalize", ProgramFinalize),
     BIWA_NVN("nvnProgramSetShaders", ProgramSetShaders),
+    BIWA_NVN("nvnProgramSetShadersExt", ProgramSetShadersExt),
     BIWA_NVN("nvnCommandBufferInitialize", CommandBufferInitialize),
     BIWA_NVN("nvnCommandBufferFinalize", CommandBufferFinalize),
     BIWA_NVN("nvnCommandBufferAddCommandMemory", CommandBufferAddCommandMemory),
