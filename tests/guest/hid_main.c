@@ -78,6 +78,9 @@ int main(void) {
     // pushed before the mapping.
     CHECK(20, Load32(kPlayer1) == 1 && Load32(kPlayer1 + 8) == 0 && Load32(kPlayer1 + 12) == 0x2D2D2D);
     CHECK(21, Load32(kPlayer1 + 0x4188) == 1);  // device type: full key
+    // NpadCondition: player 1 last active, held vertically, both set.
+    CHECK(26, Load32(kAt + 0x3E200) == 0 && (Load32(kAt + 0x3E204) & 0xFF) == 1 && Load32(kAt + 0x3E208) == 0 &&
+                  (Load32(kAt + 0x3E20C) & 0xFF) == 1);
     CHECK(22, Load64(kFullKey + 8) == kLifoEntries && Load64(kFullKey + 0x18) == 2 && Load64(kFullKey + 0x10) == 2);
     CHECK(23, Load64(Npad(1)) == 1 && Load64(Npad(1) + 8) == 1 && Load64(Npad(1) + 16) == 0);
     CHECK(24, Load64(Npad(2)) == 2 && Load64(Npad(2) + 8) == 2 && Load64(Npad(2) + 16) == kButtonX);
@@ -101,6 +104,20 @@ int main(void) {
     with_ids.x[0] = (Buf){(uint64_t)ids, sizeof ids};
     CHECK(33, CallCmif(hid, &with_ids, 102, &aruid, 8, 0).result == kSuccess);
     CHECK(34, CallCmif(hid, &with_pid, 103, &aruid, 8, 0).result == kSuccess);
+    const uint64_t revision_aruid[2] = {5, aruid};  // s32 revision, padding, u64 ARUID
+    CHECK(35, CallCmif(hid, &with_pid, 109, revision_aruid, sizeof revision_aruid, 0).result == kSuccess);
+    const uint64_t id_aruid[3] = {0, aruid, 0};  // u32 No1, padding, u64 ARUID, u64
+    reply = CallCmif(hid, &with_pid, 106, id_aruid, sizeof id_aruid, 0);
+    CHECK(37, reply.result == kSuccess && reply.ncopies == 1 && Poll(reply.copies[0]) == kSuccess &&
+                  CloseHandle(reply.copies[0]) == kSuccess);
+    // Dual assignment, the default, for player 1 and the handheld npad.
+    const uint64_t player1_dual[2] = {0, aruid}, handheld_dual[2] = {0x20, aruid};
+    CHECK(39, CallCmif(hid, &with_pid, 124, player1_dual, 16, 0).result == kSuccess &&
+                  CallCmif(hid, &with_pid, 124, handheld_dual, 16, 0).result == kSuccess && Load32(kPlayer1 + 4) == 0);
+    // The hold type the application sets is the one NpadCondition shows.
+    const uint64_t horizontal[2] = {aruid, 1};
+    CHECK(38, CallCmif(hid, &with_pid, 120, horizontal, sizeof horizontal, 0).result == kSuccess &&
+                  Load32(kAt + 0x3E208) == 1 && (Load32(kAt + 0x3E20C) & 0xFF) == 1);
 
     // A sample with buttons and both sticks, read back from the newest entry.
     CHECK(40, Push(test, kButtonA | kButtonB, 1000, -2000, 0x7FFF, -0x7FFF) == kSuccess);

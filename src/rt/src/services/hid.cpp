@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -29,6 +30,18 @@ constexpr std::size_t kNpads = 0x9A00;       // NpadInternalState each, by index
 constexpr std::size_t kNpadSize = 0x5000;
 constexpr std::size_t kNpadCount = 10;  // No1 to No8, Handheld, Other
 
+// NpadCondition, which newer SDKs read (GetNpadJoyHoldType, GetLastActiveNpadController): the npad
+// last used and the Joy-Con hold type, each followed by a byte saying it is set (NpadNotConnected,
+// 2202-0710, and 2202-0751 when not).
+constexpr std::size_t kNpadCondition = 0x3E200;
+constexpr std::size_t kConditionLastActive = 0x0;
+constexpr std::size_t kConditionLastActiveSet = 0x4;
+constexpr std::size_t kConditionHoldType = 0x8;
+constexpr std::size_t kConditionHoldTypeSet = 0xC;
+constexpr std::uint32_t kNpadIdNo1 = 0;
+constexpr std::uint32_t kHoldVertical = 0;  // the default
+constexpr std::uint32_t kHoldHorizontal = 1;
+
 // A ring buffer (Lifo): a header (unused, the entry count, the tail's index, how many entries
 // hold samples), then the entries, each its sample's number and the state, which starts with that
 // number too.
@@ -40,9 +53,10 @@ constexpr std::uint64_t kLifoSize = 17;
 
 // NpadInternalState.
 constexpr std::size_t kNpadStyleSet = 0x0;
-constexpr std::size_t kNpadFullKeyColor = 0x8;  // attribute, main colour, sub colour
-constexpr std::size_t kNpadJoyColor = 0x14;     // attribute, then each Joy-Con's colours
-constexpr std::size_t kNpadFullKeyLifo = 0x28;  // then Handheld, JoyDual, JoyLeft, JoyRight, Palma, SystemExt
+constexpr std::size_t kNpadJoyAssignmentMode = 0x4;  // 0 dual (the default), 1 single
+constexpr std::size_t kNpadFullKeyColor = 0x8;       // attribute, main colour, sub colour
+constexpr std::size_t kNpadJoyColor = 0x14;          // attribute, then each Joy-Con's colours
+constexpr std::size_t kNpadFullKeyLifo = 0x28;       // then Handheld, JoyDual, JoyLeft, JoyRight, Palma, SystemExt
 constexpr std::size_t kNpadCommonLifos = 7;
 constexpr std::size_t kNpadCommonLifoSize = 0x350;
 constexpr std::size_t kNpadDeviceType = 0x4188;
@@ -123,6 +137,10 @@ std::shared_ptr<SharedMemory> MakeHidMemory() {
         std::array<std::uint32_t, 3>{kColorOk, kProControllerBody, kProControllerButtons});
     Put(bytes, player1 + kNpadJoyColor, kColorNoController);
     Put(bytes, player1 + kNpadDeviceType, kDeviceFullKey);
+    Put(bytes, kNpadCondition + kConditionLastActive, kNpadIdNo1);
+    Put(bytes, kNpadCondition + kConditionLastActiveSet, std::uint8_t{1});
+    Put(bytes, kNpadCondition + kConditionHoldType, kHoldVertical);
+    Put(bytes, kNpadCondition + kConditionHoldTypeSet, std::uint8_t{1});
     std::array<std::byte, kNpadStateSize> npad = NpadState({});
     PushSample(bytes, player1 + kNpadFullKeyLifo, npad);
     Put(bytes, kKeyboard + kLifoBufferCount, kLifoSize);
@@ -132,6 +150,26 @@ std::shared_ptr<SharedMemory> MakeHidMemory() {
     std::array<std::byte, kTouchStateSize> touch{};
     PushSample(bytes, kTouchScreen, touch);
     return memory;
+}
+
+// An NpadIdType's npad in the shared memory: No1 to No8 (0-7), Other (0x10), Handheld (0x20);
+// stops for any other.
+std::size_t NpadAt(std::uint32_t id) {
+    constexpr std::uint32_t kOther = 0x10;
+    constexpr std::uint32_t kHandheld = 0x20;
+    constexpr std::size_t kIndexHandheld = 8;
+    constexpr std::size_t kIndexOther = 9;
+    std::size_t index = 0;
+    if (id < 8) {
+        index = id;
+    } else if (id == kHandheld) {
+        index = kIndexHandheld;
+    } else if (id == kOther) {
+        index = kIndexOther;
+    } else {
+        StopRequest(std::format("hid: npad ID {:#x}", id));
+    }
+    return kNpads + (index * kNpadSize);
 }
 
 std::shared_ptr<SharedMemory> HidMemory(Kernel& kernel) {
@@ -171,8 +209,34 @@ class HidServer final : public ServiceObject {
             case 31:   // ActivateKeyboard(u64 ARUID): their ring buffers are written already
             case 100:  // SetSupportedNpadStyleSet(u32 styles, u64 ARUID): player 1 is full key whatever it says
             case 102:  // SetSupportedNpadIdType(u64 ARUID), the IDs in a pointer buffer: player 1 is among them
-            case 103:  // ActivateNpad(u64 ARUID): player 1 is connected already
+            case 103:  // ActivateNpad(u64 ARUID): player 1 is connected already, also for
+            case 109:  // ActivateNpadWithRevision(s32 revision, u64 ARUID) of newer SDKs
                 return;
+            case 106: {  // AcquireNpadStyleSetUpdateEventHandle(u32 ID, u64 ARUID, u64), the client's process ID
+                // -> the event's readable end, signaled already: the styles are there to be read
+                auto event = std::make_shared<Event>();
+                ctx.kernel().Signal(*event);
+                ctx.OutCopyHandle(event->readable);
+                return;
+            }
+            case 120: {  // SetNpadJoyHoldType(u64 ARUID, u64 hold type), the client's process ID
+                const auto hold = ctx.In<std::uint64_t>(8);
+                if (hold != kHoldVertical && hold != kHoldHorizontal) {
+                    StopRequest(std::format("hid SetNpadJoyHoldType({})", hold));
+                }
+                const auto value = static_cast<std::uint32_t>(hold);
+                ctx.kernel().UpdateSharedMemory(*HidMemory(ctx.kernel()), [&](std::span<std::byte> bytes) {
+                    Put(bytes, kNpadCondition + kConditionHoldType, value);
+                });
+                return;
+            }
+            case 124: {  // SetNpadJoyAssignmentModeDual(u32 ID, u64 ARUID), the client's process ID
+                const std::size_t npad = NpadAt(ctx.In<std::uint32_t>(0));
+                ctx.kernel().UpdateSharedMemory(*HidMemory(ctx.kernel()), [&](std::span<std::byte> bytes) {
+                    Put(bytes, npad + kNpadJoyAssignmentMode, std::uint32_t{0});
+                });
+                return;
+            }
             default:
                 ctx.NotImplemented(Name());
         }
