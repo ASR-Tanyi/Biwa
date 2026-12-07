@@ -230,6 +230,8 @@ int main(void) {
     CHECK(55, reply.result == kSuccess && reply.ncopies == 1 && Poll(reply.copies[0]) == kTimedOut);
     reply = CallCmif(functions, &plain, 130, 0, 0, 0);
     CHECK(56, reply.result == kSuccess && reply.ncopies == 1 && Poll(reply.copies[0]) == kTimedOut);
+    reply = CallCmif(functions, &plain, 210, 0, 0, 0);
+    CHECK(47, reply.result == kSuccess && reply.ncopies == 1 && Poll(reply.copies[0]) == kTimedOut);
     // What an application's main sets next: the mode change notifications, the restart message,
     // and LockExit; none has anything to show yet.
     const uint8_t on = 1;

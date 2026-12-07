@@ -287,6 +287,10 @@ class ApplicationFunctions final : public ServiceObject {
             case 130:  // GetGpuErrorDetectedSystemEvent: never signaled (the SDK aborts when it is)
                 ctx.OutCopyHandle(gpu_error_detected_->readable);
                 return;
+            case 210:  // (20.0.0+, unnamed) -> an event, which the SDK's operation mode code attaches: the
+                       // mode never changes, so it is never signaled
+                ctx.OutCopyHandle(event_210_->readable);
+                return;
             default:
                 ctx.NotImplemented(Name());
         }
@@ -295,6 +299,7 @@ class ApplicationFunctions final : public ServiceObject {
    private:
     std::shared_ptr<Applet> applet_;
     std::shared_ptr<Event> gpu_error_detected_ = std::make_shared<Event>();
+    std::shared_ptr<Event> event_210_ = std::make_shared<Event>();
 };
 
 class ApplicationProxy final : public ServiceObject {
