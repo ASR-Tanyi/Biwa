@@ -3,7 +3,9 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <span>
 #include <string>
@@ -19,6 +21,13 @@ namespace biwa::rt::services {
 // A result of module `module` with description `description`, as Horizon makes them.
 constexpr std::uint32_t MakeResult(std::uint32_t module, std::uint32_t description) {
     return module | (description << 9);
+}
+
+// A LanguageCode (set, am): the code's text NUL-padded to 8 bytes.
+inline std::uint64_t LanguageCode(std::string_view code) {
+    std::uint64_t value = 0;
+    std::memcpy(&value, code.data(), std::min(code.size(), sizeof value));
+    return value;
 }
 
 std::shared_ptr<ServiceObject> MakeServiceManager();                 // "sm:"

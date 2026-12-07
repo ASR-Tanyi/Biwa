@@ -13,7 +13,7 @@
 
 #include "ipc.h"
 
-enum { kSuccess = 0, kTimedOut = 0xEA01, kAmNoMessage = 0x680, kSmNotAllowed = 0x1015 };
+enum { kSuccess = 0, kTimedOut = 0xEA01, kAmNoData = 0x480, kAmNoMessage = 0x680, kSmNotAllowed = 0x1015 };
 enum {
     kInvalidSize = 0xCA01,
     kInvalidAddress = 0xCC01,
@@ -186,6 +186,28 @@ int main(void) {
     CHECK(37, Poll(messages) == kTimedOut && CallCmif(state, &plain, 1, 0, 0, 4).result == kAmNoMessage);
     reply = CallCmif(state, &plain, 9, 0, 0, 1);
     CHECK(38, reply.result == kSuccess && reply.out[0] == kInFocus);
+
+    // The launch parameters: the launcher's account preselection of the one user, once; nothing in
+    // the user channel.
+    const uint32_t preselected_kind = 2, user_channel = 1;
+    reply = CallCmif(functions, &plain, 1, &preselected_kind, 4, 0);
+    CHECK(39, reply.result == kSuccess && reply.nmoves == 1);
+    const uint32_t storage = reply.moves[0];
+    const uint32_t accessor = Interface(storage, 0);
+    reply = CallCmif(accessor, &plain, 0, 0, 0, 8);
+    CHECK(42, accessor != 0 && reply.result == kSuccess && U64(&reply) == 0x88);
+    static uint32_t preselection[6];
+    Req read = {.type = kCmifRequest, .nb = 1};
+    read.b[0] = (Buf){(uint64_t)preselection, sizeof preselection};
+    const uint64_t start = 0;
+    reply = CallCmif(accessor, &read, 11, &start, 8, 0);
+    CHECK(43, reply.result == kSuccess && preselection[0] == 0xC79497CA && preselection[1] == 1 &&
+                  (preselection[2] | preselection[3] | preselection[4] | preselection[5]) != 0);
+    CHECK(44, CallCmif(functions, &plain, 1, &preselected_kind, 4, 0).result == kAmNoData &&
+                  CallCmif(functions, &plain, 1, &user_channel, 4, 0).result == kAmNoData);
+    CHECK(45, CloseHandle(accessor) == kSuccess && CloseHandle(storage) == kSuccess);
+    reply = CallCmif(functions, &plain, 21, 0, 0, 8);
+    CHECK(46, reply.result == kSuccess && U64(&reply) == 0x53552D6E65ULL);  // "en-US"
 
     // Docked, in am's modes as in apm's.
     reply = CallCmif(state, &plain, 5, 0, 0, 1);

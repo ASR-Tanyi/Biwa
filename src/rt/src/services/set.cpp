@@ -24,13 +24,6 @@ constexpr std::array<std::string_view, 15> kLanguageCodes = {
     "ja", "en-US", "fr", "de", "it", "es", "zh-CN", "ko", "nl", "pt", "ru", "zh-TW", "en-GB", "fr-CA", "es-419",
 };
 
-// A LanguageCode: the code's text NUL-padded to 8 bytes.
-std::uint64_t LanguageCode(std::string_view code) {
-    std::uint64_t value = 0;
-    std::memcpy(&value, code.data(), std::min(code.size(), sizeof value));
-    return value;
-}
-
 class SettingsServer final : public ServiceObject {
    public:
     [[nodiscard]] std::string_view Name() const override { return "set"; }

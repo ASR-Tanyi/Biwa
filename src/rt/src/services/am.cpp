@@ -4,20 +4,36 @@
 // appletOE, the applet manager as an application sees it: the application proxy and the
 // interfaces it gives out. The application is in focus, in the foreground, and docked or handheld
 // as the system is (the same state apm reports); its messages wait in a queue whose event is
-// signaled while one is there.
+// signaled while one is there. Its launch parameters hold what the launcher leaves for a game that
+// needs a user: the account it preselected, the console's one user (biwa/rt/system.h).
 
+#include <cstring>
 #include <deque>
+#include <format>
 #include <memory>
 #include <mutex>
+#include <span>
+#include <utility>
+#include <vector>
 
 #include "biwa/rt/kernel.h"
+#include "biwa/rt/system.h"
 #include "services.h"
 
 namespace biwa::rt::services {
 namespace {
 
 constexpr std::uint32_t kModuleAm = 128;
+constexpr std::uint32_t kResultNoDataInChannel = MakeResult(kModuleAm, 2);
 constexpr std::uint32_t kResultNoMessage = MakeResult(kModuleAm, 3);
+
+// Launch parameter kinds (PopLaunchParameter).
+constexpr std::uint32_t kLaunchUserChannel = 1;
+constexpr std::uint32_t kLaunchPreselectedUser = 2;
+
+// The launcher's account preselection: magic, whether a user is selected, the user's ID, padding.
+constexpr std::uint32_t kPreselectedUserMagic = 0xC794'97CA;
+constexpr std::size_t kPreselectedUserSize = 0x88;
 
 constexpr std::uint8_t kFocusInFocus = 1;
 
@@ -35,6 +51,67 @@ struct Applet {
     std::deque<std::uint32_t> messages;
     std::shared_ptr<Event> message_event = std::make_shared<Event>();
     std::uint8_t focus = kFocusInFocus;
+    bool preselected_user = true;  // in the launch parameters until popped
+};
+
+// The launcher's account preselection of the console's one user.
+std::vector<std::byte> PreselectedUser() {
+    std::vector<std::byte> bytes(kPreselectedUserSize);
+    const std::uint32_t selected = 1;
+    std::memcpy(bytes.data(), &kPreselectedUserMagic, 4);
+    std::memcpy(bytes.data() + 4, &selected, 4);
+    std::memcpy(bytes.data() + 8, kDefaultUser.data(), 16);
+    return bytes;
+}
+
+// A storage's bytes, read through its accessor.
+class StorageAccessor final : public ServiceObject {
+   public:
+    explicit StorageAccessor(std::shared_ptr<const std::vector<std::byte>> bytes) : bytes_(std::move(bytes)) {}
+    [[nodiscard]] std::string_view Name() const override { return "am::IStorageAccessor"; }
+
+    void Invoke(IpcContext& ctx) override {
+        switch (ctx.command()) {
+            case 0:  // GetSize -> s64
+                ctx.Out(0, static_cast<std::int64_t>(bytes_->size()));
+                return;
+            case 11: {  // Read(s64 offset), out auto-select buffer
+                const auto offset = ctx.In<std::int64_t>(0);
+                const GuestBuffer buffer = ctx.OutAutoSelect(0);
+                if (offset < 0 || static_cast<std::uint64_t>(offset) + buffer.size > bytes_->size()) {
+                    StopRequest(std::format("am IStorageAccessor Read of {:#x} bytes at {:#x} from a storage of {:#x}",
+                                            buffer.size, offset, bytes_->size()));
+                }
+                IpcContext::Write(buffer, std::span(*bytes_).subspan(static_cast<std::size_t>(offset), buffer.size));
+                return;
+            }
+            default:
+                ctx.NotImplemented(Name());
+        }
+    }
+
+   private:
+    std::shared_ptr<const std::vector<std::byte>> bytes_;
+};
+
+class Storage final : public ServiceObject {
+   public:
+    explicit Storage(std::vector<std::byte> bytes)
+        : bytes_(std::make_shared<const std::vector<std::byte>>(std::move(bytes))) {}
+    [[nodiscard]] std::string_view Name() const override { return "am::IStorage"; }
+
+    void Invoke(IpcContext& ctx) override {
+        switch (ctx.command()) {
+            case 0:  // Open -> IStorageAccessor
+                ctx.OutObject(std::make_shared<StorageAccessor>(bytes_));
+                return;
+            default:
+                ctx.NotImplemented(Name());
+        }
+    }
+
+   private:
+    std::shared_ptr<const std::vector<std::byte>> bytes_;
 };
 
 class CommonStateGetter final : public ServiceObject {
@@ -178,10 +255,31 @@ class DebugFunctions final : public ServiceObject {
 
 class ApplicationFunctions final : public ServiceObject {
    public:
+    explicit ApplicationFunctions(std::shared_ptr<Applet> applet) : applet_(std::move(applet)) {}
     [[nodiscard]] std::string_view Name() const override { return "am::IApplicationFunctions"; }
 
     void Invoke(IpcContext& ctx) override {
         switch (ctx.command()) {
+            case 1: {  // PopLaunchParameter(u32 kind) -> IStorage, or NoDataInChannel
+                const auto kind = ctx.In<std::uint32_t>(0);
+                if (kind != kLaunchUserChannel && kind != kLaunchPreselectedUser) {
+                    StopRequest(std::format("am PopLaunchParameter of kind {}", kind));
+                }
+                bool popped = false;
+                if (kind == kLaunchPreselectedUser) {
+                    const std::scoped_lock lock(applet_->mutex);
+                    popped = std::exchange(applet_->preselected_user, false);
+                }
+                if (!popped) {  // the launcher left nothing in the user channel
+                    ctx.SetResult(kResultNoDataInChannel);
+                    return;
+                }
+                ctx.OutObject(std::make_shared<Storage>(PreselectedUser()));
+                return;
+            }
+            case 21:  // GetDesiredLanguage -> LanguageCode: the system's, which the NACP lists (not read yet)
+                ctx.Out(0, LanguageCode(kLanguageCode));
+                return;
             case 130:  // GetGpuErrorDetectedSystemEvent: never signaled (the SDK aborts when it is)
                 ctx.OutCopyHandle(gpu_error_detected_->readable);
                 return;
@@ -191,6 +289,7 @@ class ApplicationFunctions final : public ServiceObject {
     }
 
    private:
+    std::shared_ptr<Applet> applet_;
     std::shared_ptr<Event> gpu_error_detected_ = std::make_shared<Event>();
 };
 
@@ -220,7 +319,7 @@ class ApplicationProxy final : public ServiceObject {
                 ctx.OutObject(std::make_shared<LibraryAppletCreator>());
                 return;
             case 20:  // GetApplicationFunctions
-                ctx.OutObject(std::make_shared<ApplicationFunctions>());
+                ctx.OutObject(std::make_shared<ApplicationFunctions>(applet_));
                 return;
             case 1000:  // GetDebugFunctions
                 ctx.OutObject(std::make_shared<DebugFunctions>());
