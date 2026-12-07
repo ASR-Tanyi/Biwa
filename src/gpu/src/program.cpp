@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
 // Programs on the device: Biwa's own shaders as shader modules, a layout with push descriptors for
-// the uniform buffers they read, and a graphics pipeline per number of colour targets, with dynamic
+// the uniform buffers they read, and a graphics pipeline per set of colour target formats, with dynamic
 // rendering and the viewport and scissor as dynamic state.
 
 #include <algorithm>
@@ -144,10 +144,15 @@ Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& pr
     return made;
 }
 
-Result<VkPipeline> PipelineFor(ProgramBacking& program, std::uint32_t targets) {
-    if (const auto found = program.pipelines.find(targets); found != program.pipelines.end()) {
+VkFormat VulkanFormat(Format format) {
+    return format == Format::kRgba8Srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+}
+
+Result<VkPipeline> PipelineFor(ProgramBacking& program, const std::vector<VkFormat>& formats) {
+    if (const auto found = program.pipelines.find(formats); found != program.pipelines.end()) {
         return found->second;
     }
+    const auto targets = static_cast<std::uint32_t>(formats.size());
     const std::array<VkPipelineShaderStageCreateInfo, 2> stages = {{
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
          .stage = VK_SHADER_STAGE_VERTEX_BIT,
@@ -185,7 +190,6 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, std::uint32_t targets) {
     const VkPipelineDynamicStateCreateInfo dynamic{.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
                                                    .dynamicStateCount = static_cast<std::uint32_t>(kDynamic.size()),
                                                    .pDynamicStates = kDynamic.data()};
-    const std::vector<VkFormat> formats(targets, VK_FORMAT_R8G8B8A8_UNORM);
     const VkPipelineRenderingCreateInfo rendering{.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
                                                   .colorAttachmentCount = targets,
                                                   .pColorAttachmentFormats = formats.data()};
@@ -208,7 +212,7 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, std::uint32_t targets) {
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkCreateGraphicsPipelines", result));
     }
-    program.pipelines.emplace(targets, pipeline);
+    program.pipelines.emplace(formats, pipeline);
     return pipeline;
 }
 

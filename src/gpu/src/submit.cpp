@@ -26,7 +26,6 @@
 namespace biwa::gpu {
 namespace {
 
-constexpr VkFormat kRgba8 = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr std::uint64_t kBytesPerTexel = 4;
 constexpr std::uint64_t kLargestUpdate = 65536;  // vkCmdUpdateBuffer's limit
 constexpr int kDeepestCall = 64;
@@ -70,7 +69,7 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     backing->core = core;
     const VkImageCreateInfo image_info{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                                        .imageType = VK_IMAGE_TYPE_2D,
-                                       .format = kRgba8,
+                                       .format = VulkanFormat(desc.format),
                                        .extent = {desc.width, desc.height, 1},
                                        .mipLevels = 1,
                                        .arrayLayers = 1,
@@ -98,7 +97,7 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     const VkImageViewCreateInfo view_info{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
                                           .image = backing->image,
                                           .viewType = VK_IMAGE_VIEW_TYPE_2D,
-                                          .format = kRgba8,
+                                          .format = VulkanFormat(desc.format),
                                           .subresourceRange = kColor};
     if (const VkResult result = vk.vkCreateImageView(core->device, &view_info, nullptr, &backing->view);
         result != VK_SUCCESS) {
@@ -393,7 +392,11 @@ class Translator {
         if (Status begun = BeginRendering(); !begun) {
             return begun;
         }
-        Result<VkPipeline> pipeline = PipelineFor(**program, static_cast<std::uint32_t>(impl_.state.targets.size()));
+        std::vector<VkFormat> formats;
+        for (const std::shared_ptr<Texture>& target : impl_.state.targets) {
+            formats.push_back(VulkanFormat(target->desc().format));
+        }
+        Result<VkPipeline> pipeline = PipelineFor(**program, formats);
         if (!pipeline) {
             return std::unexpected(std::move(pipeline).error());
         }

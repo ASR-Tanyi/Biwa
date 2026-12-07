@@ -478,6 +478,14 @@ TEST_F(NvnTest, StopsAtWhatItDoesNotKnowYet) {
 
 // ---- Recording
 
+TEST_F(NvnTest, MakesRgba8SrgbTexturesOfFourBytesATexel) {
+    const std::uint64_t builder = At(0x800);
+    Call("nvnTextureBuilderSetDefaults", {builder});
+    Call("nvnTextureBuilderSetFormat", {builder, 56});  // RGBA8_SRGB
+    Call("nvnTextureBuilderSetSize2D", {builder, 16, 8});
+    EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), 16U * 8 * 4);
+}
+
 TEST_F(NvnTest, RecordingCopiesWhatTheCallerGives) {
     const std::uint64_t device = Device();
     const std::uint64_t pool = MemoryPool(device);

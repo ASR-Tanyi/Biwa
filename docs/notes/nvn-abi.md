@@ -131,7 +131,7 @@ Confirmed against NVN:
 
 - `nvnDeviceGetInteger`: descriptor sizes (32 bytes each), reserved texture and sampler
   descriptors (256 each).
-- `NVN_FORMAT_RGBA8` = 37, `NVN_TEXTURE_TARGET_2D` = 1, `NVN_DEPTH_FUNC_LESS` = 2 (a depth-stencil
+- `NVN_FORMAT_RGBA8` = 37, `NVN_FORMAT_RGBA8_SRGB` = 56, `NVN_TEXTURE_TARGET_2D` = 1, `NVN_DEPTH_FUNC_LESS` = 2 (a depth-stencil
   state's default).
 
 Pending confirmation, each checked against the first game that relies on it:

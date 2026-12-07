@@ -125,6 +125,51 @@ TEST_F(DrawTest, DrawsTheTriangleInItsUniformColour) {
     }
 }
 
+// One program into a UNORM and an sRGB target: the same linear 0.5 grey, cleared and drawn, is 0x80
+// in the first and 0xBC (0.5 encoded) in the second; alpha is never encoded.
+TEST_F(DrawTest, DrawsIntoSrgbTargetsEncoded) {
+    auto srgb = std::make_shared<Texture>(
+        biwa::gpu::TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kRgba8Srgb});
+    const auto grey = [&](const std::shared_ptr<Texture>& target, std::uint64_t offset) {
+        return std::vector<biwa::gpu::Command>{
+            SetRenderTargets{.colors = {target}},
+            ClearColor{.color = {0.5F, 0.5F, 0.5F, 0.5F}, .mask = 0xF},
+            UpdateBuffer{.pool = pool_, .offset = kUniforms, .data = Floats({0.5F, 0.5F, 0.5F, 1.0F})},
+            BindProgram{.program = program_},
+            BindUniformBuffer{.stage = Stage::kFragment, .index = 0, .pool = pool_, .offset = kUniforms, .size = 16},
+            SetViewport{.width = kSize, .height = kSize},
+            SetScissor{.width = kSize, .height = kSize},
+            Draw{.first = 0, .count = 3},
+            CopyTextureToBuffer{.texture = target, .width = kSize, .height = kSize, .pool = pool_, .offset = offset}};
+    };
+    std::vector<biwa::gpu::Command> both = grey(texture_, kReadback);
+    for (biwa::gpu::Command& command : grey(srgb, 0)) {
+        both.push_back(std::move(command));
+    }
+    const biwa::Result<std::uint64_t> number = Submit(std::move(both));
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    const auto near = [](std::uint32_t texel, std::uint32_t expected) {
+        for (int shift = 0; shift < 32; shift += 8) {
+            const int a = static_cast<int>((texel >> shift) & 0xFF);
+            const int b = static_cast<int>((expected >> shift) & 0xFF);
+            if (a - b > 1 || b - a > 1) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto srgb_texel = [&](std::uint32_t x, std::uint32_t y) {
+        std::uint32_t texel = 0;
+        std::memcpy(&texel, storage_.data() + (std::uint64_t{4} * ((y * kSize) + x)), sizeof texel);
+        return texel;
+    };
+    EXPECT_PRED2(near, Texel(0, 0), 0xFF80'8080U);                  // drawn
+    EXPECT_PRED2(near, Texel(kSize - 1, kSize - 1), 0x8080'8080U);  // cleared
+    EXPECT_PRED2(near, srgb_texel(0, 0), 0xFFBC'BCBCU);
+    EXPECT_PRED2(near, srgb_texel(kSize - 1, kSize - 1), 0x80BC'BCBCU);
+}
+
 TEST_F(DrawTest, DrawsOnlyInsideTheScissor) {
     const biwa::Result<std::uint64_t> number = Submit(Triangle(SetScissor{.x = 4, .y = 2, .width = 3, .height = 20}));
     ASSERT_TRUE(number) << number.error();

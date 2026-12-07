@@ -89,14 +89,17 @@ struct ProgramBacking final : Backing {
         std::uint32_t binding = 0;  // the shader's
     };
     std::vector<Uniform> uniforms;
-    std::map<std::uint32_t, VkPipeline> pipelines;
+    std::map<std::vector<VkFormat>, VkPipeline> pipelines;  // by the colour targets' formats
     ~ProgramBacking() override;
 };
 
 // The program's modules and layout, made the first time a submission draws with it.
 Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& program);
-// Its pipeline for `targets` RGBA8 colour targets, made the first time it is needed.
-Result<VkPipeline> PipelineFor(ProgramBacking& program, std::uint32_t targets);
+// Its pipeline for colour targets of `formats`, made the first time it is needed.
+Result<VkPipeline> PipelineFor(ProgramBacking& program, const std::vector<VkFormat>& formats);
+
+// A texture format's Vulkan format.
+VkFormat VulkanFormat(Format format);
 
 // Bytes the GPU writes into a pool, copied back to the game's memory when the submission is done.
 struct WriteBack {

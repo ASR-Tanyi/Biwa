@@ -40,6 +40,7 @@ constexpr Address kBuilderSettings = 0x8;
 
 // NVN values Biwa reads (pending confirmation, docs/notes/nvn-abi.md).
 constexpr std::uint32_t kFormatRgba8 = 37;
+constexpr std::uint32_t kFormatRgba8Srgb = 56;
 constexpr std::uint32_t kTarget2D = 1;
 constexpr std::uint64_t kPoolAlignment = 0x1000;
 constexpr std::uint64_t kTextureAlignment = 0x200;
@@ -476,10 +477,20 @@ void TextureBuilderSetStorage(Nvn& /*nvn*/, Address builder, Address pool, std::
 
 // A texture's bytes in its pool: each level's texels, the whole a multiple of the alignment. (NVN's
 // block-linear sizes differ; the storage holds the texture's bytes only when the game reads them.)
-std::uint64_t TextureStorageSize(const TextureSettings& settings, std::string_view function) {
-    if (settings.format != kFormatRgba8) {
-        Stop(std::format("{}: texture format {} is not known yet", function, settings.format));
+// The GPU's format of an NVN format Biwa knows; stops at any other.
+gpu::Format TextureFormat(std::uint32_t format, std::string_view function) {
+    switch (format) {
+        case kFormatRgba8:
+            return gpu::Format::kRgba8Unorm;
+        case kFormatRgba8Srgb:
+            return gpu::Format::kRgba8Srgb;
+        default:
+            Stop(std::format("{}: texture format {} is not known yet", function, format));
     }
+}
+
+std::uint64_t TextureStorageSize(const TextureSettings& settings, std::string_view function) {
+    TextureFormat(settings.format, function);  // 4 bytes a texel, as every format Biwa knows
     constexpr std::uint64_t kBytesPerTexel = 4;
     std::uint64_t size = 0;
     std::uint64_t width = settings.width;
@@ -503,12 +514,13 @@ std::int32_t TextureInitialize(Nvn& nvn, Address texture, Address builder) {
     const TextureSettings settings = LoadTexture(builder);
     const std::uint64_t size = TextureStorageSize(settings, "nvnTextureInitialize");
     const MemoryPool& pool = PoolRange(StateOf(nvn), settings.pool, settings.offset, size, "nvnTextureInitialize");
-    StateOf(nvn).Add(
-        Kind::kTexture, texture,
-        Texture{.settings = settings,
-                .address = pool.storage + settings.offset,
-                .gpu = std::make_shared<gpu::Texture>(gpu::TextureDesc{
-                    .width = settings.width, .height = settings.height, .format = gpu::Format::kRgba8Unorm})});
+    StateOf(nvn).Add(Kind::kTexture, texture,
+                     Texture{.settings = settings,
+                             .address = pool.storage + settings.offset,
+                             .gpu = std::make_shared<gpu::Texture>(
+                                 gpu::TextureDesc{.width = settings.width,
+                                                  .height = settings.height,
+                                                  .format = TextureFormat(settings.format, "nvnTextureInitialize")})});
     return 1;
 }
 void TextureFinalize(Nvn& nvn, Address texture) {

@@ -32,8 +32,11 @@ class Backing {
     Backing& operator=(Backing&&) = delete;
 };
 
+// A texture's format: 4 bytes a texel, R, G, B, A in memory order; sRGB-encoded colour in kRgba8Srgb
+// (shaders read and write linear values).
 enum class Format : std::uint8_t {
     kRgba8Unorm,
+    kRgba8Srgb,
 };
 
 struct TextureDesc {
