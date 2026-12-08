@@ -1191,7 +1191,7 @@ void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t i
 std::int32_t ProgramInitialize(Nvn& nvn, Address program, Address device) {
     const Lock lock(StateOf(nvn).mutex);
     StateOf(nvn).Get<Device>(Kind::kDevice, device, "nvnProgramInitialize");
-    StateOf(nvn).Add(Kind::kProgram, program, Program{});
+    StateOf(nvn).Add(Kind::kProgram, program, Program{.device = device});
     return 1;
 }
 void ProgramFinalize(Nvn& nvn, Address program) {
@@ -1279,8 +1279,8 @@ GameStage ReadGameStage(State& state, Address data, Address control, std::string
 // constants as constant buffer 1; the other constant buffers are the game's uniform buffers, whose
 // slots are not known yet, so a stage reading one stops. Every generic attribute the vertex stage
 // reads is a float one; the draw's vertex attributes must give it each.
-std::shared_ptr<gpu::Program> GameProgram(State& state, std::int32_t count, Address stages, std::uint64_t stride,
-                                          std::string_view function) {
+std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int32_t count, Address stages,
+                                          std::uint64_t stride, std::string_view function) {
     std::vector<GameStage> game;
     std::vector<shader::StageCode> codes;
     for (std::int32_t i = 0; i < count; ++i) {
@@ -1298,7 +1298,11 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, std::int32_t count, Addr
         }
         codes.push_back(stage.code);
     }
-    Result<std::vector<shader::Translated>> program = shader::TranslateProgram(codes);
+    constexpr std::uint32_t kNearIsZero = 1;
+    const shader::DepthMode depth = state.Get<Device>(Kind::kDevice, device, function).depth_mode == kNearIsZero
+                                        ? shader::DepthMode::kNearIsZero
+                                        : shader::DepthMode::kNearIsMinusW;
+    Result<std::vector<shader::Translated>> program = shader::TranslateProgram(codes, depth);
     if (!program) {
         Stop(std::format("{}: {}", function, program.error().message()));
     }
@@ -1341,7 +1345,7 @@ std::int32_t SetShaders(Nvn& nvn, Address program, std::int32_t count, Address s
     };
     for (std::int32_t i = 0; i < count; ++i) {
         if (control_of(i).magic != kShaderMagic) {
-            entry.gpu = GameProgram(StateOf(nvn), count, stages, stride, function);
+            entry.gpu = GameProgram(StateOf(nvn), entry.device, count, stages, stride, function);
             return 1;
         }
     }
@@ -1475,10 +1479,18 @@ void CommandBufferSetRenderTargets(Nvn& nvn, Address buffer, std::int32_t count,
     if (count < 0 || count > kColorTargets) {
         Stop(std::format("{}: {} colour targets", kFunction, count));
     }
-    if (depth != 0 || depth_view != 0) {
-        Stop(std::format("{}: depth targets are not handled yet", kFunction));
-    }
     gpu::SetRenderTargets targets;
+    if (depth != 0) {
+        const Texture& target = state.Get<Texture>(Kind::kTexture, depth, kFunction);
+        if (target.gpu->desc().format != gpu::Format::kDepth24Stencil8) {
+            Stop(std::format("{}: a depth target in format {}, not a depth-stencil one", kFunction,
+                             target.settings.format));
+        }
+        RequireWholeTexture(target.settings, depth_view, kFunction);
+        targets.depth_stencil = target.gpu;
+    } else if (depth_view != 0) {
+        Stop(std::format("{}: a depth target's view with no depth target", kFunction));
+    }
     for (std::int32_t i = 0; i < count; ++i) {
         const auto texture = Load<Address>(colors + (8 * static_cast<std::uint64_t>(i)));
         if (texture == 0) {
@@ -1503,6 +1515,15 @@ void CommandBufferClearColor(Nvn& nvn, Address buffer, std::int32_t index, Addre
         .commands.emplace_back(gpu::ClearColor{.index = static_cast<std::uint32_t>(index),
                                                .color = Load<std::array<float, 4>>(color),
                                                .mask = static_cast<std::uint32_t>(mask)});
+}
+void CommandBufferClearDepthStencil(Nvn& nvn, Address buffer, float depth, std::int32_t write_depth,
+                                    std::int32_t stencil, std::int32_t stencil_mask) {
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, "nvnCommandBufferClearDepthStencil")
+        .commands.emplace_back(gpu::ClearDepthStencil{.depth = depth,
+                                                      .write_depth = write_depth != 0,
+                                                      .stencil = static_cast<std::uint32_t>(stencil),
+                                                      .stencil_mask = static_cast<std::uint32_t>(stencil_mask)});
 }
 void CommandBufferUpdateUniformBuffer(Nvn& nvn, Address buffer, Address uniforms, std::uint64_t size,
                                       std::int64_t offset, std::uint64_t data_size, Address data) {
@@ -2251,11 +2272,19 @@ void CommandBufferBindChannelMaskState(Nvn& nvn, Address buffer, Address state) 
     Unsupported(nvn, buffer, Load<std::uint32_t>(state) != ~std::uint32_t{0}, "nvnCommandBufferBindChannelMaskState",
                 "channel masks");
 }
+// The depth test, write and function (NVNdepthFunc: NEVER = 1 … ALWAYS = 8, in Vulkan's order
+// from 1); the stencil test is not drawn yet.
 void CommandBufferBindDepthStencilState(Nvn& nvn, Address buffer, Address state) {
-    // Depth writes happen only with the depth test on.
+    constexpr std::string_view kFunction = "nvnCommandBufferBindDepthStencilState";
     const auto bytes = Load<std::array<std::uint8_t, 4>>(state);
-    Unsupported(nvn, buffer, bytes[0] != 0 || bytes[3] != 0, "nvnCommandBufferBindDepthStencilState",
-                "depth and stencil tests");
+    Unsupported(nvn, buffer, bytes[3] != 0, kFunction, "stencil tests");
+    if (bytes[2] < 1 || bytes[2] > 8) {
+        Stop(std::format("{}: depth function {}", kFunction, bytes[2]));
+    }
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, kFunction)
+        .commands.emplace_back(gpu::SetDepthState{
+            .test = bytes[0] != 0, .write = bytes[1] != 0, .compare = static_cast<gpu::CompareOp>(bytes[2] - 1)});
 }
 void CommandBufferBindPolygonState(Nvn& nvn, Address buffer, Address state) {
     const auto bytes = Load<std::array<std::uint8_t, 4>>(state);
@@ -2449,6 +2478,7 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnCommandBufferEndRecording", CommandBufferEndRecording),
     BIWA_NVN("nvnCommandBufferSetRenderTargets", CommandBufferSetRenderTargets),
     BIWA_NVN("nvnCommandBufferClearColor", CommandBufferClearColor),
+    BIWA_NVN("nvnCommandBufferClearDepthStencil", CommandBufferClearDepthStencil),
     BIWA_NVN("nvnCommandBufferUpdateUniformBuffer", CommandBufferUpdateUniformBuffer),
     BIWA_NVN("nvnCommandBufferCallCommands", CommandBufferCallCommands),
     BIWA_NVN("nvnCommandBufferCopyTextureToBuffer", CommandBufferCopyTextureToBuffer),

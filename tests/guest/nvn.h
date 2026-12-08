@@ -82,7 +82,7 @@ enum { NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE = 0 };
 enum { NVN_SHADER_STAGE_VERTEX = 0, NVN_SHADER_STAGE_FRAGMENT = 1 };
 enum { NVN_SHADER_STAGE_VERTEX_BIT = 1, NVN_SHADER_STAGE_FRAGMENT_BIT = 2 };
 enum { NVN_DRAW_PRIMITIVE_TRIANGLES = 4 };
-enum { NVN_INDEX_TYPE_UNSIGNED_SHORT = 1, NVN_FORMAT_RG32F = 0x16 };
+enum { NVN_INDEX_TYPE_UNSIGNED_SHORT = 1, NVN_FORMAT_RG32F = 0x16, NVN_FORMAT_DEPTH24_STENCIL8 = 53 };
 enum { NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS = 0 };
 enum {
     NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED = 0,
@@ -187,6 +187,7 @@ typedef NVNgenericFuncPtr (*PFNNVNDEVICEGETPROCADDRESSPROC)(const NVNdevice* dev
     X(nvnCommandBufferSetRenderTargets, void,                                                             \
       (NVNcommandBuffer*, int, NVNtexture* const*, const void* const*, NVNtexture*, const void*))         \
     X(nvnCommandBufferClearColor, void, (NVNcommandBuffer*, int, const float*, int))                      \
+    X(nvnCommandBufferClearDepthStencil, void, (NVNcommandBuffer*, float, int, int, int))                 \
     X(nvnCommandBufferUpdateUniformBuffer, void,                                                          \
       (NVNcommandBuffer*, uint64_t, uint64_t, int64_t, uint64_t, const void*))                            \
     X(nvnCommandBufferCallCommands, void, (NVNcommandBuffer*, int, const uint64_t*))                      \

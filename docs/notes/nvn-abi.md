@@ -132,7 +132,9 @@ colour in the uniform buffer at fragment index 0). `nvnProgramSetShaders` and
 `nvnProgramSetShadersExt` with any other control data translate the game's vertex and fragment
 shaders together (`biwa::shader::TranslateProgram`, docs/design/07-shaders.md) into the program;
 what the recompiler cannot translate stops there, and so do other stages. Every generic attribute
-the vertex stage reads is taken as a float one, which the draw's vertex attributes must give it.
+the vertex stage reads is taken as a float one, which the draw's vertex attributes must give it. The
+vertex stage converts the depth it writes from OpenGL's range to Vulkan's when the program's device
+is in `NVN_DEPTH_MODE_NEAR_IS_MINUS_W` (0, the default), and not in `NEAR_IS_ZERO` (1).
 Each stage reads its compiler's constants as constant buffer 1, which Biwa binds itself; a stage
 reading any other constant buffer (the game's uniform buffers, whose slots are not known yet)
 stops.
@@ -157,9 +159,13 @@ size) bind a stream's buffer. `nvnCommandBufferDrawElements` and `DrawElementsBa
 triangles through 16- or 32-bit indices (8-bit ones fail as the list is submitted).
 `nvnCommandBufferSetViewports` and `SetScissors` keep the first viewport and scissor (the others
 are for shaders that pick one, not translated yet), a viewport in whole texels;
-`nvnCommandBufferSetDepthRange` sets the depth range. Fixed-function state Biwa does not draw with
-yet records nothing while it is off and stops when it is on: blending (`NVNcolorState`), channel
-masks other than all channels, the depth and stencil tests, culling, polygon modes other than
+`nvnCommandBufferSetDepthRange` sets the depth range. `nvnCommandBufferSetRenderTargets` takes a
+`DEPTH24_STENCIL8` depth target (its view selecting the whole texture), which
+`nvnCommandBufferClearDepthStencil` clears (its stencil whole or not at all);
+`nvnCommandBufferBindDepthStencilState` sets the depth test, write and function (`NVNdepthFunc`
+`NEVER` = 1 … `ALWAYS` = 8, GL's order, from the SDK's enums). Fixed-function state Biwa does not
+draw with yet records nothing while it is off and stops when it is on: blending (`NVNcolorState`),
+channel masks other than all channels, the stencil test, culling, polygon modes other than
 fill and polygon offsets, alpha to coverage, coverage to colour, programmable sample locations,
 multisampled targets, the depth bounds test, depth clamping, rasterizer discard and conservative
 rasterization. The blend state, blend colour, stencil masks and reference and the polygon offset

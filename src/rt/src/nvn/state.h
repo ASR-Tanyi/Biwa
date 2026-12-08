@@ -146,6 +146,7 @@ struct CommandBuffer {
     std::uint64_t sampler_pool = 0;
 };
 struct Program {
+    std::uint64_t device = 0;             // whose depth mode the game's shaders are translated for
     std::shared_ptr<gpu::Program> gpu{};  // none until nvnProgramSetShaders
 };
 struct Sync {

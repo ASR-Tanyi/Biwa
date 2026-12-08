@@ -29,7 +29,7 @@
 enum { kPoolSize = 0x10000, kA = 0x0, kB = 0x400, kC = 0x800, kD = 0x1000, kE = 0x1400, kF = 0x1800 };
 enum { kUniforms = 0x2000, kColor = 0x2100, kTimedOut = 0xEA01 };
 enum { kReadA = 0x4000, kReadC = 0x5000, kReadB = 0x6000, kReadD = 0x7000, kCommands = 0xC000 };
-enum { kVertexShader = 0x9000, kFragmentShader = 0x9200, kVertices = 0x9400, kIndices = 0x9500 };
+enum { kVertexShader = 0x9000, kFragmentShader = 0x9200, kVertices = 0x9400, kIndices = 0x9500, kDepth = 0xA000 };
 // RGBA8 texels as little-endian words: red in the low byte.
 static const uint32_t kRed = 0xFF0000FFu;
 static const uint32_t kBlue = 0xFFFF0000u;
@@ -53,6 +53,7 @@ static NVNtexture e;  // 16 x 16 each, the window's
 static NVNtexture f;
 static NVNprogram program;
 static NVNprogram game_program;
+static NVNtexture depth_target;  // 16 x 16, DEPTH24_STENCIL8
 static uint32_t shader_control[NVN_SHADER_CONTROL_SIZE / 4];
 static NVNwindow window;
 static NVNsync acquired;
@@ -71,15 +72,18 @@ static uint32_t Texel(uint32_t offset) { return *(volatile const uint32_t*)(pool
 static void SetTexel(uint32_t offset, uint32_t value) { *(volatile uint32_t*)(pool_memory + offset) = value; }
 static uint64_t Gpu(uint32_t offset) { return nvnMemoryPoolGetBufferAddress(&pool) + offset; }
 
-static int InitTexture(NVNtexture* texture, int width, int height, int offset) {
+static int InitTextureIn(NVNtexture* texture, int format, int width, int height, int offset) {
     NVNtextureBuilder builder;
     nvnTextureBuilderSetDevice(&builder, &device);
     nvnTextureBuilderSetDefaults(&builder);
     nvnTextureBuilderSetTarget(&builder, NVN_TEXTURE_TARGET_2D);
-    nvnTextureBuilderSetFormat(&builder, NVN_FORMAT_RGBA8);
+    nvnTextureBuilderSetFormat(&builder, format);
     nvnTextureBuilderSetSize2D(&builder, width, height);
     nvnTextureBuilderSetStorage(&builder, &pool, offset);
     return nvnTextureInitialize(texture, &builder);
+}
+static int InitTexture(NVNtexture* texture, int width, int height, int offset) {
+    return InitTextureIn(texture, NVN_FORMAT_RGBA8, width, height, offset);
 }
 
 static uint8_t graphics_memory[0x1000] __attribute__((aligned(0x1000)));
@@ -280,8 +284,9 @@ static void PutShader(uint32_t offset, uint32_t header, uint32_t outputs, const 
 // places generic attribute 0 (x, y), the fragment stage writes the colour in its compiler's
 // constants (constant buffer 1). Two triangles through six 16-bit indices, each plus base vertex 1
 // (vertex 0 is never drawn), cover the left half of D, cleared blue, in red; with NVN's default
-// colour, channel mask and depth-stencil states, the viewport and scissor set as arrays, and a
-// depth range (no depth target: no effect).
+// colour and channel mask states, the viewport and scissor set as arrays, and a depth-stencil
+// target with the depth test on. The vertices' depth, 0 in OpenGL's range (NVN's default), is 0.5
+// in Vulkan's: behind a depth cleared to 0.25, nothing is drawn; in front of 1, the quad is.
 static int GameShaders(void) {
     const uint64_t vertex[] = {Ald(0, 0x80, 2), Mov32i(2, 0), Mov32i(3, 0x3F800000u), Ast4(0, 0x70), kExit};
     const uint64_t fragment[] = {MovCbuf(0, 1, 0), MovCbuf(1, 1, 4), MovCbuf(2, 1, 8), MovCbuf(3, 1, 12), kExit};
@@ -321,36 +326,44 @@ static int GameShaders(void) {
     NVNdepthStencilState depth;
     nvnDepthStencilStateSetDefaults(&depth);
 
+    CHECK(72, InitTextureIn(&depth_target, NVN_FORMAT_DEPTH24_STENCIL8, 16, 16, kDepth) == 1);
+    nvnDepthStencilStateSetDepthTestEnable(&depth, 1);  // LESS, writing
+
     const float blue[4] = {0.0f, 0.0f, 1.0f, 1.0f};
     const float viewport[4] = {0.0f, 0.0f, 16.0f, 16.0f};
     const int scissor[4] = {0, 0, 16, 16};
     NVNtexture* const to_d[1] = {&d};
     const NVNcopyRegion all_of_d = {0, 0, 0, 16, 16, 1};
-    nvnCommandBufferBeginRecording(&commands);
-    nvnCommandBufferSetRenderTargets(&commands, 1, to_d, 0, 0, 0);
-    nvnCommandBufferSetViewports(&commands, 0, 1, viewport);
-    nvnCommandBufferSetScissors(&commands, 0, 1, scissor);
-    nvnCommandBufferSetDepthRange(&commands, 0.25f, 0.75f);
-    nvnCommandBufferClearColor(&commands, 0, blue, 0xF);
-    nvnCommandBufferBindProgram(&commands, &game_program, NVN_SHADER_STAGE_VERTEX_BIT | NVN_SHADER_STAGE_FRAGMENT_BIT);
-    nvnCommandBufferBindColorState(&commands, &color);
-    nvnCommandBufferBindChannelMaskState(&commands, &channels);
-    nvnCommandBufferBindDepthStencilState(&commands, &depth);
-    nvnCommandBufferBindVertexAttribState(&commands, 1, &attribute);
-    nvnCommandBufferBindVertexStreamState(&commands, 1, &stream);
-    nvnCommandBufferBindVertexBuffer(&commands, 0, Gpu(kVertices), sizeof vertices);
-    nvnCommandBufferDrawElementsBaseVertex(&commands, NVN_DRAW_PRIMITIVE_TRIANGLES, NVN_INDEX_TYPE_UNSIGNED_SHORT, 6,
-                                           Gpu(kIndices), 1);
-    nvnCommandBufferBarrier(&commands, 0);
-    nvnCommandBufferCopyTextureToBuffer(&commands, &d, 0, &all_of_d, Gpu(kReadD), 0);
-    const uint64_t list = nvnCommandBufferEndRecording(&commands);
-    nvnQueueSubmitCommands(&queue, 1, &list);
-    nvnQueueFinish(&queue);
-    for (uint32_t y = 0; y < 16; ++y) {
-        for (uint32_t x = 0; x < 16; ++x) {
-            CHECK(71, Texel(kReadD + (4 * ((16 * y) + x))) == (x < 8 ? kRed : kBlue));
+    for (int pass = 0; pass < 2; ++pass) {
+        nvnCommandBufferBeginRecording(&commands);
+        nvnCommandBufferSetRenderTargets(&commands, 1, to_d, 0, &depth_target, 0);
+        nvnCommandBufferSetViewports(&commands, 0, 1, viewport);
+        nvnCommandBufferSetScissors(&commands, 0, 1, scissor);
+        nvnCommandBufferSetDepthRange(&commands, 0.0f, 1.0f);
+        nvnCommandBufferClearColor(&commands, 0, blue, 0xF);
+        nvnCommandBufferClearDepthStencil(&commands, pass == 0 ? 0.25f : 1.0f, 1, 0, 0xFF);
+        nvnCommandBufferBindProgram(&commands, &game_program,
+                                    NVN_SHADER_STAGE_VERTEX_BIT | NVN_SHADER_STAGE_FRAGMENT_BIT);
+        nvnCommandBufferBindColorState(&commands, &color);
+        nvnCommandBufferBindChannelMaskState(&commands, &channels);
+        nvnCommandBufferBindDepthStencilState(&commands, &depth);
+        nvnCommandBufferBindVertexAttribState(&commands, 1, &attribute);
+        nvnCommandBufferBindVertexStreamState(&commands, 1, &stream);
+        nvnCommandBufferBindVertexBuffer(&commands, 0, Gpu(kVertices), sizeof vertices);
+        nvnCommandBufferDrawElementsBaseVertex(&commands, NVN_DRAW_PRIMITIVE_TRIANGLES, NVN_INDEX_TYPE_UNSIGNED_SHORT,
+                                               6, Gpu(kIndices), 1);
+        nvnCommandBufferBarrier(&commands, 0);
+        nvnCommandBufferCopyTextureToBuffer(&commands, &d, 0, &all_of_d, Gpu(kReadD), 0);
+        const uint64_t list = nvnCommandBufferEndRecording(&commands);
+        nvnQueueSubmitCommands(&queue, 1, &list);
+        nvnQueueFinish(&queue);
+        for (uint32_t y = 0; y < 16; ++y) {
+            for (uint32_t x = 0; x < 16; ++x) {
+                CHECK(71, Texel(kReadD + (4 * ((16 * y) + x))) == (pass == 1 && x < 8 ? kRed : kBlue));
+            }
         }
     }
+    nvnTextureFinalize(&depth_target);
     nvnProgramFinalize(&game_program);
     return 0;
 }

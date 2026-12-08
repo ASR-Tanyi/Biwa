@@ -146,11 +146,12 @@ class NvnTest : public ::testing::Test {
         return At(0x600);
     }
     // A 16 x 8 RGBA8 texture at `object`, its storage at `offset` in `pool`.
-    std::uint64_t Texture(std::uint64_t device, std::uint64_t pool, std::uint64_t object, std::uint64_t offset) {
+    std::uint64_t Texture(std::uint64_t device, std::uint64_t pool, std::uint64_t object, std::uint64_t offset,
+                          std::uint64_t format = 37) {  // RGBA8
         const std::uint64_t builder = At(0x880);
         Call("nvnTextureBuilderSetDevice", {builder, device});
         Call("nvnTextureBuilderSetDefaults", {builder});
-        Call("nvnTextureBuilderSetFormat", {builder, 37});
+        Call("nvnTextureBuilderSetFormat", {builder, format});
         Call("nvnTextureBuilderSetSize2D", {builder, 16, 8});
         Call("nvnTextureBuilderSetStorage", {builder, pool, offset});
         EXPECT_EQ(Call("nvnTextureInitialize", {object, builder}), 1U);
@@ -1025,7 +1026,7 @@ TEST_F(NvnTest, StopsAtRecordingItDoesNotHandleYet) {
     sem_write(At(0x200), 8, texture);
     sem_write(At(0x208), 8, 0);
     EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), 0, texture, 0}),
-              "[nvn] nvnCommandBufferSetRenderTargets: depth targets are not handled yet");
+              "[nvn] nvnCommandBufferSetRenderTargets: a depth target in format 37, not a depth-stencil one");
     // Views: one that selects the whole texture (none, nothing set, or every setting the texture's own,
     // as the SDK's graphics library fills them in) is the texture; one that selects part stops.
     const std::uint64_t view = At(0x400);
@@ -1321,6 +1322,44 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
     EXPECT_EQ(bound->vertex(), biwa::gpu::Shader::kCornerTriangle);
 }
 
+// A depth-stencil target (DEPTH24_STENCIL8), its clears, and the depth test as a depth-stencil
+// state sets it (LEQUAL: Vulkan's LESS_OR_EQUAL).
+TEST_F(NvnTest, RecordsDepthStencilTargetsAndTheDepthTest) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t color = Texture(device, pool, At(0xA00), 0);
+    const std::uint64_t depth = Texture(device, pool, At(0xB00), 0x1000, 53);
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    sem_write(At(0x200), 8, color);
+    Call("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), 0, depth, 0});
+    CallFloats("nvnCommandBufferClearDepthStencil", {commands, 1, 0x80, 0xFF}, {0.5F});
+    const std::uint64_t state = At(0x300);
+    Call("nvnDepthStencilStateSetDefaults", {state});
+    Call("nvnDepthStencilStateSetDepthTestEnable", {state, 1});
+    Call("nvnDepthStencilStateSetDepthFunc", {state, 4});
+    Call("nvnCommandBufferBindDepthStencilState", {commands, state});
+    EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), 0, 0, At(0x400)}),
+              "[nvn] nvnCommandBufferSetRenderTargets: a depth target's view with no depth target");
+    const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
+
+    const std::vector<biwa::gpu::Command>& list = nvn_->state().lists.at(handle)->commands;
+    ASSERT_EQ(list.size(), 3U);
+    const auto& targets = std::get<biwa::gpu::SetRenderTargets>(list[0]);
+    EXPECT_EQ(targets.colors, std::vector{GpuTexture(color)});
+    EXPECT_EQ(targets.depth_stencil, GpuTexture(depth));
+    EXPECT_EQ(targets.depth_stencil->desc().format, biwa::gpu::Format::kDepth24Stencil8);
+    const auto& clear = std::get<biwa::gpu::ClearDepthStencil>(list[1]);
+    EXPECT_EQ(clear.depth, 0.5F);
+    EXPECT_TRUE(clear.write_depth);
+    EXPECT_EQ(clear.stencil, 0x80U);
+    EXPECT_EQ(clear.stencil_mask, 0xFFU);
+    const auto& test = std::get<biwa::gpu::SetDepthState>(list[2]);
+    EXPECT_TRUE(test.test);
+    EXPECT_EQ(test.compare, biwa::gpu::CompareOp::kLessOrEqual);
+}
+
 // A command handle the game finalises is gone: calling it stops, as does finalising one no command
 // buffer gave; finalising one whose command buffer is finalised does nothing.
 TEST_F(NvnTest, FinalizesCommandHandles) {
@@ -1346,8 +1385,8 @@ TEST_F(NvnTest, FinalizesCommandHandles) {
 }
 
 // The draw path as a game's first draws take it: vertex attributes, streams and buffers, the
-// viewports, scissors and depth range, indexed draws; fixed-function state left off records
-// nothing, and turned on stops, as Biwa does not draw with it yet.
+// viewports, scissors and depth range, indexed draws, the depth state; fixed-function state left
+// off records nothing, and turned on stops, as Biwa does not draw with it yet.
 TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     const std::uint64_t device = Device();
     const std::uint64_t pool = MemoryPool(device);
@@ -1415,7 +1454,7 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     nvn::State& state = nvn_->state();
     const auto& game_pool = state.Get<nvn::MemoryPool>(nvn::Kind::kMemoryPool, pool, "test").gpu;
     const std::vector<biwa::gpu::Command>& list = state.lists.at(handle)->commands;
-    ASSERT_EQ(list.size(), 9U);
+    ASSERT_EQ(list.size(), 10U);
     const auto& set = std::get<biwa::gpu::SetVertexAttributes>(list[0]).attributes;
     ASSERT_EQ(set.size(), 2U);
     EXPECT_EQ(set[0], (biwa::gpu::VertexAttribute{
@@ -1449,6 +1488,10 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     EXPECT_EQ(plain.type, biwa::gpu::IndexType::kU16);
     EXPECT_EQ(plain.count, 3U);
     EXPECT_EQ(plain.base_vertex, 0);
+    const auto& depth = std::get<biwa::gpu::SetDepthState>(list[9]);  // NVN's defaults
+    EXPECT_FALSE(depth.test);
+    EXPECT_TRUE(depth.write);
+    EXPECT_EQ(depth.compare, biwa::gpu::CompareOp::kLess);
 
     Call("nvnCommandBufferBeginRecording", {commands});
     Call("nvnVertexAttribStateSetFormat", {attributes, 0x19, 0});  // RGB8
@@ -1473,9 +1516,9 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     Call("nvnChannelMaskStateSetChannelMask", {states + 0x20, 0, 1, 1, 1, 0});
     EXPECT_EQ(Stops("nvnCommandBufferBindChannelMaskState", {commands, states + 0x20}),
               "[nvn] nvnCommandBufferBindChannelMaskState: channel masks are not drawn yet");
-    Call("nvnDepthStencilStateSetDepthTestEnable", {states + 0x30, 1});
+    Call("nvnDepthStencilStateSetStencilTestEnable", {states + 0x30, 1});
     EXPECT_EQ(Stops("nvnCommandBufferBindDepthStencilState", {commands, states + 0x30}),
-              "[nvn] nvnCommandBufferBindDepthStencilState: depth and stencil tests are not drawn yet");
+              "[nvn] nvnCommandBufferBindDepthStencilState: stencil tests are not drawn yet");
     Call("nvnPolygonStateSetCullFace", {states + 0x40, 2});
     EXPECT_EQ(Stops("nvnCommandBufferBindPolygonState", {commands, states + 0x40}),
               "[nvn] nvnCommandBufferBindPolygonState: culling is not drawn yet");
