@@ -21,6 +21,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -33,6 +34,7 @@
 #include "nvn/adapter.h"
 #include "nvn/functions.h"
 #include "nvn/state.h"
+#include "shader/maxwell.h"
 
 #if defined(__x86_64__)
 #include <xmmintrin.h>
@@ -41,6 +43,7 @@
 namespace {
 
 namespace nvn = biwa::rt::nvn;
+namespace maxwell = biwa::test::maxwell;
 using biwa::platform::kPageSize;
 using biwa::rt::GuestStop;
 using biwa::rt::kHeapRegion;
@@ -1186,19 +1189,17 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
     sem_write(stages + 16, 8, kPoolStorage + 0x1100);
     sem_write(kPoolStorage + 0x1030, 4, 0x0206'0461);
     sem_write(kPoolStorage + 0x1130, 4, 0x0006'5462);
-    // Their code, from 0x80: a scheduling word, EXIT, then NOPs.
+    sem_write(kPoolStorage + 0x1130 + maxwell::kOmapTarget, 4, 0xF);  // writes render target 0
+    // Their code, from 0x80: a scheduling word, then the vertex stage's EXIT and NOPs, and the
+    // fragment stage's MOV R0, c1[0x0] (a word of the compiler's constants), EXIT and a NOP.
     for (const std::uint64_t code : {kPoolStorage + 0x1080, kPoolStorage + 0x1180}) {
-        sem_write(code, 8, 0x001F'8000'FC00'07E0);
-        sem_write(code + 8, 8, 0xE300'0000'0007'000F);
-        sem_write(code + 16, 8, 0x50B0'0000'0007'0F00);
-        sem_write(code + 24, 8, 0x50B0'0000'0007'0F00);
+        sem_write(code, 8, maxwell::kSchedule);
+        sem_write(code + 8, 8, maxwell::kExit);
+        sem_write(code + 16, 8, maxwell::kNop);
+        sem_write(code + 24, 8, maxwell::kNop);
     }
-    const auto translates = [](const std::string& stop, std::string_view function) {
-        const std::string prefix = std::format("[nvn] {}: the game's shaders translate to SPIR-V (vertex ", function);
-        EXPECT_TRUE(stop.starts_with(prefix)) << stop;
-        EXPECT_NE(stop.find(", fragment "), std::string::npos) << stop;
-        EXPECT_TRUE(stop.ends_with(") but are not drawn with yet")) << stop;
-    };
+    sem_write(kPoolStorage + 0x1188, 8, maxwell::MovCbuf(0, 1, 0));
+    sem_write(kPoolStorage + 0x1190, 8, maxwell::kExit);
     // Their control data (docs/notes/nvn-shader-control.md): the magic, the compiler's constants
     // from 0x100 to 0x110 of the data, the program header at 0x30.
     const std::uint64_t control = At(0xC00);
@@ -1211,9 +1212,25 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
         sem_write(game_stages + (16 * i), 8, kPoolStorage + 0x1000 + (0x100 * i));
         sem_write(game_stages + (16 * i) + 8, 8, control);
     }
-    translates(Stops("nvnProgramSetShaders", {program, 2, game_stages}), "nvnProgramSetShaders");
-    EXPECT_NE(Stops("nvnProgramSetShaders", {program, 2, game_stages}).find("(constants: 16 bytes)"),
-              std::string::npos);
+    // Translated: the fragment stage reads its constants, 0x10 bytes from 0x100 of its data.
+    ASSERT_EQ(Call("nvnProgramSetShaders", {program, 2, game_stages}), 1U);
+    {
+        nvn::State& state = nvn_->state();
+        const auto& gpu = state.Get<nvn::Program>(nvn::Kind::kProgram, program, "test").gpu;
+        ASSERT_TRUE(gpu);
+        const auto& translated = gpu->translated();
+        if (!translated) {
+            FAIL() << "the program's stages are not translated";
+        }
+        const auto& [vertex, fragment] = *translated;
+        EXPECT_FALSE(vertex.spirv.empty());
+        EXPECT_TRUE(vertex.inputs.empty() && vertex.constants.empty());
+        ASSERT_EQ(fragment.constants.size(), 1U);
+        EXPECT_EQ(fragment.constants[0].binding, 0U);
+        EXPECT_EQ(fragment.constants[0].pool, state.Get<nvn::MemoryPool>(nvn::Kind::kMemoryPool, pool, "test").gpu);
+        EXPECT_EQ(fragment.constants[0].offset, 0x1200U);
+        EXPECT_EQ(fragment.constants[0].size, 0x10U);
+    }
     // NVNshaderDataExt: 24 bytes a stage.
     const std::uint64_t ext = At(0x480);
     for (std::uint64_t i = 0; i < 2; ++i) {
@@ -1221,7 +1238,7 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
         sem_write(ext + (24 * i) + 8, 8, control);
         sem_write(ext + (24 * i) + 16, 8, 0);
     }
-    translates(Stops("nvnProgramSetShadersExt", {program, 2, ext}), "nvnProgramSetShadersExt");
+    EXPECT_EQ(Call("nvnProgramSetShadersExt", {program, 2, ext}), 1U);
     // Control data Biwa does not understand stops, and so does mixing its own shaders with a game's.
     EXPECT_EQ(Stops("nvnProgramSetShaders", {program, 2, stages}),
               "[nvn] nvnProgramSetShaders: control data starting 0x41574942 is not one Biwa knows");  // "BIWA"
@@ -1232,7 +1249,16 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
     sem_write(control + 0x704, 4, 0xF0);
     EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 2, ext}),
               "[nvn] nvnProgramSetShadersExt: the compiler's constants from 0x100 to 0xf0 of the shader's data");
+    sem_write(control + 0x704, 4, 0x100);
+    EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 2, ext}),
+              "[nvn] nvnProgramSetShadersExt: the fragment shader reads its compiler's constants, and has none");
     sem_write(control + 0x704, 4, 0x110);
+    sem_write(kPoolStorage + 0x1188, 8, maxwell::MovCbuf(0, 3, 0));
+    EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 2, ext}),
+              "[nvn] nvnProgramSetShadersExt: the fragment shader reads constant buffer 3, a uniform buffer Biwa "
+              "does not bind yet");
+    EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 1, ext}),
+              "[nvn] nvnProgramSetShadersExt: a program needs a vertex and a fragment shader");
     // An instruction the recompiler does not handle stops there.
     sem_write(kPoolStorage + 0x1188, 8, 0xF0B8'0000'0007'0000);  // B2R, then EXIT
     sem_write(kPoolStorage + 0x1190, 8, 0xE300'0000'0007'000F);
@@ -1254,7 +1280,9 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
     const std::uint64_t commands = At(0x100);
     ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
     Call("nvnCommandBufferBeginRecording", {commands});
-    EXPECT_EQ(Stops("nvnCommandBufferBindProgram", {commands, program, 3}),
+    const std::uint64_t unset = At(0x780);
+    ASSERT_EQ(Call("nvnProgramInitialize", {unset, device}), 1U);
+    EXPECT_EQ(Stops("nvnCommandBufferBindProgram", {commands, unset, 3}),
               "[nvn] nvnCommandBufferBindProgram: the program has no shaders");
     set_control(controls + 16, "BIWASHDR", 1, 2);
     EXPECT_EQ(Call("nvnProgramSetShaders", {program, 2, stages}), 1U);
@@ -1291,6 +1319,147 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
 
     Call("nvnProgramFinalize", {program});  // the list keeps its program
     EXPECT_EQ(bound->vertex(), biwa::gpu::Shader::kCornerTriangle);
+}
+
+// The draw path as a game's first draws take it: vertex attributes, streams and buffers, the
+// viewports, scissors and depth range, indexed draws; fixed-function state left off records
+// nothing, and turned on stops, as Biwa does not draw with it yet.
+TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+
+    // NVNvertexAttribState: RG32F from stream 0, then one off, then RGBA8 8 bytes into stream 1.
+    const std::uint64_t attributes = At(0x400);
+    for (std::uint64_t i = 0; i < 3; ++i) {
+        Call("nvnVertexAttribStateSetDefaults", {attributes + (4 * i)});
+    }
+    Call("nvnVertexAttribStateSetFormat", {attributes, 0x16, 0});
+    Call("nvnVertexAttribStateSetFormat", {attributes + 8, 0x25, 8});
+    Call("nvnVertexAttribStateSetStreamIndex", {attributes + 8, 1});
+    Call("nvnCommandBufferBindVertexAttribState", {commands, 3, attributes});
+    const std::uint64_t streams = At(0x440);
+    for (std::uint64_t i = 0; i < 2; ++i) {
+        Call("nvnVertexStreamStateSetDefaults", {streams + (8 * i)});
+        Call("nvnVertexStreamStateSetStride", {streams + (8 * i), 8 * (i + 1)});
+    }
+    Call("nvnCommandBufferBindVertexStreamState", {commands, 2, streams});
+    Call("nvnCommandBufferBindVertexBuffer", {commands, 1, kPoolStorage + 0x300, 0x40});
+    const std::uint64_t ranges = At(0x480);  // NVNbufferRange: address, size
+    sem_write(ranges, 8, kPoolStorage + 0x340);
+    sem_write(ranges + 8, 8, 0x20);
+    Call("nvnCommandBufferBindVertexBuffers", {commands, 2, 1, ranges});
+    const std::uint64_t rectangles = At(0x4C0);
+    for (std::uint64_t i = 0; i < 4; ++i) {
+        const std::array<float, 4> viewport = {0.0F, 0.0F, 1280.0F, 720.0F};
+        std::memcpy(sem_host(rectangles + (4 * i)), &viewport.at(i), 4);
+        sem_write(rectangles + 0x10 + (4 * i), 4, std::array<std::uint32_t, 4>{1, 2, 3, 4}.at(i));
+    }
+    Call("nvnCommandBufferSetViewports", {commands, 0, 1, rectangles});
+    Call("nvnCommandBufferSetViewports", {commands, 1, 1, rectangles});  // for shaders that pick one: kept out
+    Call("nvnCommandBufferSetScissors", {commands, 0, 1, rectangles + 0x10});
+    CallFloats("nvnCommandBufferSetDepthRange", {commands}, {0.25F, 0.75F});
+    Call("nvnCommandBufferDrawElementsBaseVertex", {commands, 4, 2, 6, kPoolStorage + 0x400, 0xFFFF'FFFF});
+    Call("nvnCommandBufferDrawElements", {commands, 4, 1, 3, kPoolStorage + 0x420});
+
+    // Fixed-function state at NVN's defaults.
+    const std::uint64_t states = At(0x500);
+    for (const auto& [name, at] : std::to_array<std::pair<std::string_view, std::uint64_t>>({{"Blend", 0x0},
+                                                                                             {"Color", 0x10},
+                                                                                             {"ChannelMask", 0x20},
+                                                                                             {"DepthStencil", 0x30},
+                                                                                             {"Polygon", 0x40},
+                                                                                             {"Multisample", 0x50}})) {
+        Call(std::format("nvn{}StateSetDefaults", name), {states + at});
+        Call(std::format("nvnCommandBufferBind{}State", name), {commands, states + at});
+    }
+    CallFloats("nvnCommandBufferSetDepthBounds", {commands, 0}, {0.0F, 1.0F});
+    for (const std::string_view name : {"nvnCommandBufferSetDepthClamp", "nvnCommandBufferSetRasterizerDiscard",
+                                        "nvnCommandBufferSetConservativeRasterEnable"}) {
+        Call(name, {commands, 0});
+    }
+    Call("nvnCommandBufferSetBlendColor", {commands, rectangles});
+    CallFloats("nvnCommandBufferSetPolygonOffsetClamp", {commands}, {1.0F, 2.0F, 3.0F});
+    for (const std::string_view name :
+         {"nvnCommandBufferSetStencilValueMask", "nvnCommandBufferSetStencilMask", "nvnCommandBufferSetStencilRef"}) {
+        Call(name, {commands, 3, 0xFF});
+    }
+    const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
+
+    nvn::State& state = nvn_->state();
+    const auto& game_pool = state.Get<nvn::MemoryPool>(nvn::Kind::kMemoryPool, pool, "test").gpu;
+    const std::vector<biwa::gpu::Command>& list = state.lists.at(handle)->commands;
+    ASSERT_EQ(list.size(), 9U);
+    const auto& set = std::get<biwa::gpu::SetVertexAttributes>(list[0]).attributes;
+    ASSERT_EQ(set.size(), 2U);
+    EXPECT_EQ(set[0], (biwa::gpu::VertexAttribute{
+                          .location = 0, .stream = 0, .offset = 0, .format = biwa::gpu::VertexFormat::kFloat2}));
+    EXPECT_EQ(set[1], (biwa::gpu::VertexAttribute{
+                          .location = 2, .stream = 1, .offset = 8, .format = biwa::gpu::VertexFormat::kRgba8Unorm}));
+    EXPECT_EQ(std::get<biwa::gpu::SetVertexStreams>(list[1]).streams,
+              (std::vector<biwa::gpu::VertexStream>{{.stride = 8}, {.stride = 16}}));
+    const auto& first_buffer = std::get<biwa::gpu::BindVertexBuffer>(list[2]);
+    EXPECT_EQ(first_buffer.stream, 1U);
+    EXPECT_EQ(first_buffer.pool, game_pool);
+    EXPECT_EQ(first_buffer.offset, 0x300U);
+    EXPECT_EQ(first_buffer.size, 0x40U);
+    const auto& second_buffer = std::get<biwa::gpu::BindVertexBuffer>(list[3]);
+    EXPECT_EQ(second_buffer.stream, 2U);
+    EXPECT_EQ(second_buffer.offset, 0x340U);
+    EXPECT_EQ(second_buffer.size, 0x20U);
+    const auto& viewport = std::get<biwa::gpu::SetViewport>(list[4]);
+    EXPECT_EQ(viewport.width, 1280);
+    EXPECT_EQ(viewport.height, 720);
+    EXPECT_EQ(std::get<biwa::gpu::SetScissor>(list[5]).height, 4);
+    EXPECT_EQ(std::get<biwa::gpu::SetDepthRange>(list[6]).min_depth, 0.25F);
+    EXPECT_EQ(std::get<biwa::gpu::SetDepthRange>(list[6]).max_depth, 0.75F);
+    const auto& based = std::get<biwa::gpu::DrawIndexed>(list[7]);
+    EXPECT_EQ(based.type, biwa::gpu::IndexType::kU32);
+    EXPECT_EQ(based.count, 6U);
+    EXPECT_EQ(based.pool, game_pool);
+    EXPECT_EQ(based.offset, 0x400U);
+    EXPECT_EQ(based.base_vertex, -1);
+    const auto& plain = std::get<biwa::gpu::DrawIndexed>(list[8]);
+    EXPECT_EQ(plain.type, biwa::gpu::IndexType::kU16);
+    EXPECT_EQ(plain.count, 3U);
+    EXPECT_EQ(plain.base_vertex, 0);
+
+    Call("nvnCommandBufferBeginRecording", {commands});
+    Call("nvnVertexAttribStateSetFormat", {attributes, 0x19, 0});  // RGB8
+    EXPECT_EQ(Stops("nvnCommandBufferBindVertexAttribState", {commands, 1, attributes}),
+              "[nvn] nvnCommandBufferBindVertexAttribState: vertex attribute 0 in format 0x19, which Biwa does not "
+              "read yet");
+    Call("nvnVertexStreamStateSetDivisor", {streams, 1});
+    EXPECT_EQ(Stops("nvnCommandBufferBindVertexStreamState", {commands, 1, streams}),
+              "[nvn] nvnCommandBufferBindVertexStreamState: vertex stream 0 with divisor 1: instanced streams are "
+              "not handled yet");
+    EXPECT_EQ(Stops("nvnCommandBufferBindVertexBuffer", {commands, 16, kPoolStorage, 0x10}),
+              "[nvn] nvnCommandBufferBindVertexBuffer: vertex buffer 16");
+    EXPECT_EQ(Stops("nvnCommandBufferDrawElements", {commands, 4, 3, 3, kPoolStorage}),
+              "[nvn] nvnCommandBufferDrawElements: 3 indices of type 3");
+    const float half = 0.5F;
+    std::memcpy(sem_host(rectangles), &half, 4);
+    EXPECT_EQ(Stops("nvnCommandBufferSetViewports", {commands, 0, 1, rectangles}),
+              "[nvn] nvnCommandBufferSetViewports: a viewport of 1280 x 720 at (0.5, 0), not in whole texels");
+    Call("nvnColorStateSetBlendEnable", {states + 0x10, 0, 1});
+    EXPECT_EQ(Stops("nvnCommandBufferBindColorState", {commands, states + 0x10}),
+              "[nvn] nvnCommandBufferBindColorState: blending is not drawn yet");
+    Call("nvnChannelMaskStateSetChannelMask", {states + 0x20, 0, 1, 1, 1, 0});
+    EXPECT_EQ(Stops("nvnCommandBufferBindChannelMaskState", {commands, states + 0x20}),
+              "[nvn] nvnCommandBufferBindChannelMaskState: channel masks are not drawn yet");
+    Call("nvnDepthStencilStateSetDepthTestEnable", {states + 0x30, 1});
+    EXPECT_EQ(Stops("nvnCommandBufferBindDepthStencilState", {commands, states + 0x30}),
+              "[nvn] nvnCommandBufferBindDepthStencilState: depth and stencil tests are not drawn yet");
+    Call("nvnPolygonStateSetCullFace", {states + 0x40, 2});
+    EXPECT_EQ(Stops("nvnCommandBufferBindPolygonState", {commands, states + 0x40}),
+              "[nvn] nvnCommandBufferBindPolygonState: culling is not drawn yet");
+    Call("nvnMultisampleStateSetAlphaToCoverageEnable", {states + 0x50, 1});
+    EXPECT_EQ(Stops("nvnCommandBufferBindMultisampleState", {commands, states + 0x50}),
+              "[nvn] nvnCommandBufferBindMultisampleState: alpha to coverage is not drawn yet");
+    EXPECT_EQ(Stops("nvnCommandBufferSetRasterizerDiscard", {commands, 1}),
+              "[nvn] nvnCommandBufferSetRasterizerDiscard: rasterizer discard is not drawn yet");
 }
 
 // Windows: their textures given in turn, the sync fenced for each, and what stops; none of it

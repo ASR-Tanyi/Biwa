@@ -8,8 +8,9 @@
 // after recording, and one rendering to a texture finalised after recording and before submitting;
 // nvnQueueFenceSync and nvnSyncWait, then nvnQueueFinish, before reading what the GPU wrote; pool
 // memory the GPU did not write left as the program wrote it; a triangle drawn with Biwa's test
-// shaders in the colour of a uniform buffer; then, after the SDK's graphics memory (taken over), a
-// window as a game sets one up through vi and NVN, two frames acquired, rendered, presented and
+// shaders in the colour of a uniform buffer; a game's own compiled shaders (synthetic Maxwell code,
+// translated) drawing indexed vertices from a vertex buffer in their constants' colour; then, after the SDK's graphics
+// memory (taken over), a window as a game sets one up through vi and NVN, two frames acquired, rendered, presented and
 // waited for on the display's vsync event, each frame checked as presented. The program's FPCR is its own again
 // after every call. Returns 0 when all is as NVN does it, else the number of the check that failed.
 // Without a Vulkan device the game stops ("no Vulkan 1.3 device"), and the test is skipped.
@@ -28,6 +29,7 @@
 enum { kPoolSize = 0x10000, kA = 0x0, kB = 0x400, kC = 0x800, kD = 0x1000, kE = 0x1400, kF = 0x1800 };
 enum { kUniforms = 0x2000, kColor = 0x2100, kTimedOut = 0xEA01 };
 enum { kReadA = 0x4000, kReadC = 0x5000, kReadB = 0x6000, kReadD = 0x7000, kCommands = 0xC000 };
+enum { kVertexShader = 0x9000, kFragmentShader = 0x9200, kVertices = 0x9400, kIndices = 0x9500 };
 // RGBA8 texels as little-endian words: red in the low byte.
 static const uint32_t kRed = 0xFF0000FFu;
 static const uint32_t kBlue = 0xFFFF0000u;
@@ -50,6 +52,8 @@ static NVNtexture d;  // 16 x 16, drawn to
 static NVNtexture e;  // 16 x 16 each, the window's
 static NVNtexture f;
 static NVNprogram program;
+static NVNprogram game_program;
+static uint32_t shader_control[NVN_SHADER_CONTROL_SIZE / 4];
 static NVNwindow window;
 static NVNsync acquired;
 static uint8_t native_window[0x100];
@@ -231,6 +235,126 @@ static int ThirdSubmission(void) {
     return 0;
 }
 
+// Maxwell instructions as a game's compiled shaders hold them, predicated on PT (always): MOV32I
+// Rd, imm; MOV Rd, c[index][offset]; ALD Rd..Rd+n-1, a[attribute]; AST Rs..Rs+3, a[attribute]
+// (0x70 the position, 0x80 generic attribute 0); EXIT; NOP. Bundles of three, after a scheduling
+// word the translation ignores.
+enum { kRz = 255 };
+static const uint64_t kPt = 7ULL << 16;
+static uint64_t Mov32i(uint32_t reg, uint32_t imm) {
+    return (0x010ULL << 52) | ((uint64_t)imm << 20) | kPt | (0xFULL << 12) | reg;
+}
+static uint64_t MovCbuf(uint32_t reg, uint32_t index, uint32_t offset) {
+    return (0x4C98ULL << 48) | (0xFULL << 39) | ((uint64_t)index << 34) | ((uint64_t)(offset / 4) << 20) | kPt | reg;
+}
+static uint64_t Ald(uint32_t reg, uint32_t attribute, uint32_t words) {
+    return (0xEFD8ULL << 48) | ((uint64_t)(words - 1) << 47) | ((uint64_t)kRz << 39) | ((uint64_t)attribute << 20) |
+           ((uint64_t)kRz << 8) | kPt | reg;
+}
+static uint64_t Ast4(uint32_t reg, uint32_t attribute) {
+    return (0xEFF0ULL << 48) | (3ULL << 47) | ((uint64_t)kRz << 39) | ((uint64_t)attribute << 20) |
+           ((uint64_t)kRz << 8) | kPt | reg;
+}
+static const uint64_t kExit = 0xE300000000070000ULL | 0xF;
+static const uint64_t kNop = 0x50B0000000070F00ULL;
+static const uint64_t kSchedule = 0x001F8000FC0007E0ULL;
+
+// A stage's data at `offset` of the pool: its program header's first word (and, for a fragment
+// stage, the render target components it writes), then its code.
+static void PutShader(uint32_t offset, uint32_t header, uint32_t outputs, const uint64_t* code, int count) {
+    for (uint32_t i = 0; i < NVN_SHADER_CODE_OFFSET; i += 4) {
+        *(volatile uint32_t*)(pool_memory + offset + i) = 0;
+    }
+    *(volatile uint32_t*)(pool_memory + offset + NVN_SHADER_HEADER_OFFSET) = header;
+    *(volatile uint32_t*)(pool_memory + offset + NVN_SHADER_HEADER_OFFSET + 0x48) = outputs;
+    volatile uint64_t* bundle = (volatile uint64_t*)(pool_memory + offset + NVN_SHADER_CODE_OFFSET);
+    for (int i = 0; i < count || i % 3 != 0; ++i) {
+        if (i % 3 == 0) {
+            *bundle++ = kSchedule;
+        }
+        *bundle++ = i < count ? code[i] : kNop;
+    }
+}
+
+// A game's own shaders, as its compiler lays them out, translated and drawn: the vertex stage
+// places generic attribute 0 (x, y), the fragment stage writes the colour in its compiler's
+// constants (constant buffer 1). Two triangles through six 16-bit indices, each plus base vertex 1
+// (vertex 0 is never drawn), cover the left half of D, cleared blue, in red; with NVN's default
+// colour, channel mask and depth-stencil states, the viewport and scissor set as arrays, and a
+// depth range (no depth target: no effect).
+static int GameShaders(void) {
+    const uint64_t vertex[] = {Ald(0, 0x80, 2), Mov32i(2, 0), Mov32i(3, 0x3F800000u), Ast4(0, 0x70), kExit};
+    const uint64_t fragment[] = {MovCbuf(0, 1, 0), MovCbuf(1, 1, 4), MovCbuf(2, 1, 8), MovCbuf(3, 1, 12), kExit};
+    PutShader(kVertexShader, 0x02060461u, 0, vertex, 5);        // VTG, vertex
+    PutShader(kFragmentShader, 0x00065462u, 0xF, fragment, 5);  // PS, fragment: writes target 0
+    const float red[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+    for (uint32_t i = 0; i < 4; ++i) {
+        *(volatile float*)(pool_memory + kFragmentShader + 0x100 + (4 * i)) = red[i];
+    }
+    shader_control[0] = NVN_SHADER_CONTROL_MAGIC;
+    shader_control[NVN_SHADER_CONTROL_CONSTANTS_BEGIN / 4] = 0x100;
+    shader_control[NVN_SHADER_CONTROL_CONSTANTS_END / 4] = 0x110;
+    shader_control[NVN_SHADER_CONTROL_HEADER_OFFSET / 4] = NVN_SHADER_HEADER_OFFSET;
+    const NVNshaderData shaders[2] = {{Gpu(kVertexShader), shader_control}, {Gpu(kFragmentShader), shader_control}};
+    CHECK(70,
+          nvnProgramInitialize(&game_program, &device) == 1 && nvnProgramSetShaders(&game_program, 2, shaders) == 1);
+
+    const float vertices[10] = {9.0f, 9.0f, -1.0f, -1.0f, 0.0f, -1.0f, -1.0f, 1.0f, 0.0f, 1.0f};
+    for (uint32_t i = 0; i < 10; ++i) {
+        *(volatile float*)(pool_memory + kVertices + (4 * i)) = vertices[i];
+    }
+    const uint16_t indices[6] = {0, 1, 2, 2, 1, 3};
+    for (uint32_t i = 0; i < 6; ++i) {
+        *(volatile uint16_t*)(pool_memory + kIndices + (2 * i)) = indices[i];
+    }
+    NVNvertexAttribState attribute;
+    nvnVertexAttribStateSetDefaults(&attribute);
+    nvnVertexAttribStateSetFormat(&attribute, NVN_FORMAT_RG32F, 0);
+    nvnVertexAttribStateSetStreamIndex(&attribute, 0);
+    NVNvertexStreamState stream;
+    nvnVertexStreamStateSetDefaults(&stream);
+    nvnVertexStreamStateSetStride(&stream, 8);
+    NVNcolorState color;
+    nvnColorStateSetDefaults(&color);
+    NVNchannelMaskState channels;
+    nvnChannelMaskStateSetDefaults(&channels);
+    NVNdepthStencilState depth;
+    nvnDepthStencilStateSetDefaults(&depth);
+
+    const float blue[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    const float viewport[4] = {0.0f, 0.0f, 16.0f, 16.0f};
+    const int scissor[4] = {0, 0, 16, 16};
+    NVNtexture* const to_d[1] = {&d};
+    const NVNcopyRegion all_of_d = {0, 0, 0, 16, 16, 1};
+    nvnCommandBufferBeginRecording(&commands);
+    nvnCommandBufferSetRenderTargets(&commands, 1, to_d, 0, 0, 0);
+    nvnCommandBufferSetViewports(&commands, 0, 1, viewport);
+    nvnCommandBufferSetScissors(&commands, 0, 1, scissor);
+    nvnCommandBufferSetDepthRange(&commands, 0.25f, 0.75f);
+    nvnCommandBufferClearColor(&commands, 0, blue, 0xF);
+    nvnCommandBufferBindProgram(&commands, &game_program, NVN_SHADER_STAGE_VERTEX_BIT | NVN_SHADER_STAGE_FRAGMENT_BIT);
+    nvnCommandBufferBindColorState(&commands, &color);
+    nvnCommandBufferBindChannelMaskState(&commands, &channels);
+    nvnCommandBufferBindDepthStencilState(&commands, &depth);
+    nvnCommandBufferBindVertexAttribState(&commands, 1, &attribute);
+    nvnCommandBufferBindVertexStreamState(&commands, 1, &stream);
+    nvnCommandBufferBindVertexBuffer(&commands, 0, Gpu(kVertices), sizeof vertices);
+    nvnCommandBufferDrawElementsBaseVertex(&commands, NVN_DRAW_PRIMITIVE_TRIANGLES, NVN_INDEX_TYPE_UNSIGNED_SHORT, 6,
+                                           Gpu(kIndices), 1);
+    nvnCommandBufferBarrier(&commands, 0);
+    nvnCommandBufferCopyTextureToBuffer(&commands, &d, 0, &all_of_d, Gpu(kReadD), 0);
+    const uint64_t list = nvnCommandBufferEndRecording(&commands);
+    nvnQueueSubmitCommands(&queue, 1, &list);
+    nvnQueueFinish(&queue);
+    for (uint32_t y = 0; y < 16; ++y) {
+        for (uint32_t x = 0; x < 16; ++x) {
+            CHECK(71, Texel(kReadD + (4 * ((16 * y) + x))) == (x < 8 ? kRed : kBlue));
+        }
+    }
+    nvnProgramFinalize(&game_program);
+    return 0;
+}
+
 static uint32_t WaitFor(uint32_t handle, uint64_t timeout_ns) {
     register uint64_t x0 __asm__("x0");
     register uint64_t x1 __asm__("x1") = (uint64_t)&handle;
@@ -355,6 +479,9 @@ int main(void) {
     }
     if (failed == 0) {
         failed = ThirdSubmission();
+    }
+    if (failed == 0) {
+        failed = GameShaders();
     }
     if (failed == 0) {
         failed = Frames();

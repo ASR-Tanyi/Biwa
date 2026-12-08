@@ -1185,7 +1185,8 @@ void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t i
     services::SignalVsync(nvn.kernel());  // after the lock: the kernel's comes after NVN's
 }
 
-// ---- Programs: Biwa's own shaders until the game's are translated (docs/notes/nvn-abi.md)
+// ---- Programs: the game's shaders, translated (docs/design/07-shaders.md), or Biwa's own for its
+// test programs (docs/notes/nvn-abi.md)
 
 std::int32_t ProgramInitialize(Nvn& nvn, Address program, Address device) {
     const Lock lock(StateOf(nvn).mutex);
@@ -1238,6 +1239,7 @@ constexpr std::uint64_t kControlHeaderOffset = 0x708;
 
 struct GameStage {
     shader::StageCode code;
+    State::PoolOffset data;  // where the code is
     std::uint32_t constants_offset = 0;
     std::uint32_t constants_size = 0;
 };
@@ -1268,39 +1270,62 @@ GameStage ReadGameStage(State& state, Address data, Address control, std::string
     }
     return {.code = {.stage = type == kVertexType ? shader::Stage::kVertex : shader::Stage::kFragment,
                      .bytes = code.pool->storage().subspan(code.offset)},
+            .data = code,
             .constants_offset = begin,
             .constants_size = end - begin};
 }
 
-// Translates the game's own shaders, then stops: what was translated is not drawn with yet. A
-// stage the recompiler cannot translate stops there, saying where.
-[[noreturn]] void StopAtGameShaders(State& state, std::int32_t count, Address stages, std::uint64_t stride,
-                                    std::string_view function) {
+// The game's own shaders, translated: a vertex and a fragment stage. A stage reads its compiler's
+// constants as constant buffer 1; the other constant buffers are the game's uniform buffers, whose
+// slots are not known yet, so a stage reading one stops. Every generic attribute the vertex stage
+// reads is a float one; the draw's vertex attributes must give it each.
+std::shared_ptr<gpu::Program> GameProgram(State& state, std::int32_t count, Address stages, std::uint64_t stride,
+                                          std::string_view function) {
     std::vector<GameStage> game;
     std::vector<shader::StageCode> codes;
     for (std::int32_t i = 0; i < count; ++i) {
         const Address stage = stages + (stride * static_cast<std::uint64_t>(i));
         game.push_back(ReadGameStage(state, Load<Address>(stage), Load<Address>(stage + 8), function));
-        codes.push_back(game.back().code);
     }
-    const Result<std::vector<shader::Translated>> program = shader::TranslateProgram(codes);
+    std::ranges::sort(game, {}, [](const GameStage& stage) { return stage.code.stage; });
+    if (game.size() != 2 || game[0].code.stage != shader::Stage::kVertex ||
+        game[1].code.stage != shader::Stage::kFragment) {
+        Stop(std::format("{}: a program needs a vertex and a fragment shader", function));
+    }
+    for (GameStage& stage : game) {
+        if (stage.code.stage == shader::Stage::kVertex) {
+            stage.code.inputs.fill(shader::InputType::kFloat);
+        }
+        codes.push_back(stage.code);
+    }
+    Result<std::vector<shader::Translated>> program = shader::TranslateProgram(codes);
     if (!program) {
         Stop(std::format("{}: {}", function, program.error().message()));
     }
-    std::string translated;
-    for (std::size_t i = 0; i < program->size(); ++i) {
-        const shader::Translated& stage = (*program)[i];
-        translated += std::format("{}{} {} words", translated.empty() ? "" : ", ",
-                                  stage.stage == shader::Stage::kVertex ? "vertex" : "fragment", stage.spirv.size());
+    std::array<gpu::TranslatedStage, 2> translated;
+    for (std::size_t i = 0; i < 2; ++i) {
+        shader::Translated& stage = (*program)[i];
+        const GameStage& source = game[i];
+        const std::string_view name = i == 0 ? "vertex" : "fragment";
         for (const shader::ConstantBuffer& buffer : stage.constant_buffers) {
-            translated += std::format(" (c{}: {} bytes)", buffer.index, buffer.size);
+            if (buffer.index != 1) {
+                Stop(
+                    std::format("{}: the {} shader reads constant buffer {}, a uniform buffer Biwa does not bind "
+                                "yet",
+                                function, name, buffer.index));
+            }
+            if (source.constants_size == 0) {
+                Stop(std::format("{}: the {} shader reads its compiler's constants, and has none", function, name));
+            }
+            translated.at(i).constants.push_back({.binding = buffer.binding,
+                                                  .pool = source.data.pool,
+                                                  .offset = source.data.offset + source.constants_offset,
+                                                  .size = source.constants_size});
         }
-        if (game[i].constants_size != 0) {
-            translated += std::format(" (constants: {} bytes)", game[i].constants_size);
-        }
+        translated.at(i).spirv = std::move(stage.spirv);
+        translated.at(i).inputs = std::move(stage.inputs);
     }
-    Stop(std::format("{}: the game's shaders translate to SPIR-V ({}) but are not drawn with yet", function,
-                     translated));
+    return std::make_shared<gpu::Program>(std::move(translated[0]), std::move(translated[1]));
 }
 
 // nvnProgramSetShaders and SetShadersExt: `count` stages, each `stride` bytes.
@@ -1316,7 +1341,8 @@ std::int32_t SetShaders(Nvn& nvn, Address program, std::int32_t count, Address s
     };
     for (std::int32_t i = 0; i < count; ++i) {
         if (control_of(i).magic != kShaderMagic) {
-            StopAtGameShaders(StateOf(nvn), count, stages, stride, function);
+            entry.gpu = GameProgram(StateOf(nvn), count, stages, stride, function);
+            return 1;
         }
     }
     std::optional<gpu::Shader> vertex;
@@ -1584,6 +1610,212 @@ void CommandBufferDrawArrays(Nvn& nvn, Address buffer, std::int32_t mode, std::i
                                          .count = static_cast<std::uint32_t>(count)});
 }
 
+// NVNindexType: UNSIGNED_BYTE = 0, UNSIGNED_SHORT = 1, UNSIGNED_INT = 2.
+void DrawElements(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t type, std::int32_t count, Address indices,
+                  std::int32_t base_vertex, std::string_view function) {
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    gpu::CommandList& list = Recording(state, buffer, function);
+    if (mode != kTriangles) {
+        Stop(std::format("{}: draw primitive {} is not handled yet", function, mode));
+    }
+    if (type < 0 || type > 2 || count < 0) {
+        Stop(std::format("{}: {} indices of type {}", function, count, type));
+    }
+    const std::uint64_t size = std::uint64_t{static_cast<std::uint32_t>(count)} << static_cast<unsigned>(type);
+    State::PoolOffset at = state.PoolAt(indices, size, function);
+    list.commands.emplace_back(gpu::DrawIndexed{.primitive = gpu::Primitive::kTriangles,
+                                                .type = static_cast<gpu::IndexType>(type),
+                                                .count = static_cast<std::uint32_t>(count),
+                                                .pool = std::move(at.pool),
+                                                .offset = at.offset,
+                                                .base_vertex = base_vertex});
+}
+void CommandBufferDrawElements(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t type, std::int32_t count,
+                               Address indices) {
+    DrawElements(nvn, buffer, mode, type, count, indices, 0, "nvnCommandBufferDrawElements");
+}
+void CommandBufferDrawElementsBaseVertex(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t type,
+                                         std::int32_t count, Address indices, std::int32_t base_vertex) {
+    DrawElements(nvn, buffer, mode, type, count, indices, base_vertex, "nvnCommandBufferDrawElementsBaseVertex");
+}
+
+// Vertex attributes (NVNvertexAttribState, as the state objects below lay it out) and streams
+// (NVNvertexStreamState), bound by index from 0, and vertex buffers per stream.
+constexpr std::int32_t kVertexAttributes = 16;
+constexpr std::int32_t kVertexStreams = 16;
+
+std::optional<gpu::VertexFormat> VertexFormatOf(std::uint32_t format) {
+    switch (format) {
+        case 0x0A:  // NVN_FORMAT_R32F
+            return gpu::VertexFormat::kFloat1;
+        case 0x16:  // NVN_FORMAT_RG32F
+            return gpu::VertexFormat::kFloat2;
+        case 0x22:  // NVN_FORMAT_RGB32F
+            return gpu::VertexFormat::kFloat3;
+        case 0x2E:  // NVN_FORMAT_RGBA32F
+            return gpu::VertexFormat::kFloat4;
+        case 0x25:  // NVN_FORMAT_RGBA8
+            return gpu::VertexFormat::kRgba8Unorm;
+        default:
+            return std::nullopt;
+    }
+}
+
+void CommandBufferBindVertexAttribState(Nvn& nvn, Address buffer, std::int32_t count, Address states) {
+    constexpr std::string_view kFunction = "nvnCommandBufferBindVertexAttribState";
+    const Lock lock(StateOf(nvn).mutex);
+    gpu::CommandList& list = Recording(StateOf(nvn), buffer, kFunction);
+    if (count < 0 || count > kVertexAttributes) {
+        Stop(std::format("{}: {} vertex attributes", kFunction, count));
+    }
+    gpu::SetVertexAttributes set;
+    for (std::int32_t i = 0; i < count; ++i) {
+        const auto bits = Load<std::uint32_t>(states + (4 * static_cast<std::uint64_t>(i)));
+        const std::uint32_t format = bits & 0xFFF;
+        if (format == 0) {  // NVN_FORMAT_NONE: the attribute is off
+            continue;
+        }
+        const std::optional<gpu::VertexFormat> vertex = VertexFormatOf(format);
+        if (!vertex) {
+            Stop(std::format("{}: vertex attribute {} in format {:#x}, which Biwa does not read yet", kFunction, i,
+                             format));
+        }
+        set.attributes.push_back({.location = static_cast<std::uint32_t>(i),
+                                  .stream = (bits >> 12) & 0x1F,
+                                  .offset = bits >> 17,
+                                  .format = *vertex});
+    }
+    list.commands.emplace_back(std::move(set));
+}
+
+void CommandBufferBindVertexStreamState(Nvn& nvn, Address buffer, std::int32_t count, Address states) {
+    constexpr std::string_view kFunction = "nvnCommandBufferBindVertexStreamState";
+    const Lock lock(StateOf(nvn).mutex);
+    gpu::CommandList& list = Recording(StateOf(nvn), buffer, kFunction);
+    if (count < 0 || count > kVertexStreams) {
+        Stop(std::format("{}: {} vertex streams", kFunction, count));
+    }
+    gpu::SetVertexStreams set;
+    for (std::int32_t i = 0; i < count; ++i) {
+        const Address state = states + (8 * static_cast<std::uint64_t>(i));
+        if (const auto divisor = Load<std::int32_t>(state + 0x4); divisor != 0) {
+            Stop(std::format("{}: vertex stream {} with divisor {}: instanced streams are not handled yet", kFunction,
+                             i, divisor));
+        }
+        set.streams.push_back({.stride = Load<std::uint32_t>(state)});
+    }
+    list.commands.emplace_back(std::move(set));
+}
+
+void BindVertexBuffer(State& state, gpu::CommandList& list, std::int32_t stream, Address address, std::uint64_t size,
+                      std::string_view function) {
+    if (stream < 0 || stream >= kVertexStreams) {
+        Stop(std::format("{}: vertex buffer {}", function, stream));
+    }
+    State::PoolOffset at = state.PoolAt(address, size, function);
+    list.commands.emplace_back(gpu::BindVertexBuffer{
+        .stream = static_cast<std::uint32_t>(stream), .pool = std::move(at.pool), .offset = at.offset, .size = size});
+}
+void CommandBufferBindVertexBuffer(Nvn& nvn, Address buffer, std::int32_t stream, Address address, std::uint64_t size) {
+    constexpr std::string_view kFunction = "nvnCommandBufferBindVertexBuffer";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    BindVertexBuffer(state, Recording(state, buffer, kFunction), stream, address, size, kFunction);
+}
+// NVNbufferRange: the address, then the size.
+void CommandBufferBindVertexBuffers(Nvn& nvn, Address buffer, std::int32_t first, std::int32_t count, Address ranges) {
+    constexpr std::string_view kFunction = "nvnCommandBufferBindVertexBuffers";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    gpu::CommandList& list = Recording(state, buffer, kFunction);
+    if (first < 0 || count < 0 || count > kVertexStreams - first) {
+        Stop(std::format("{}: {} vertex buffers from {}", kFunction, count, first));
+    }
+    for (std::int32_t i = 0; i < count; ++i) {
+        const Address range = ranges + (16 * static_cast<std::uint64_t>(i));
+        BindVertexBuffer(state, list, first + i, Load<Address>(range), Load<std::uint64_t>(range + 8), kFunction);
+    }
+}
+
+// Viewports and scissors past the first are for shaders that pick one, which are not translated
+// yet; Biwa keeps the first.
+void CommandBufferSetViewports(Nvn& nvn, Address buffer, std::int32_t first, std::int32_t count, Address values) {
+    constexpr std::string_view kFunction = "nvnCommandBufferSetViewports";
+    const Lock lock(StateOf(nvn).mutex);
+    gpu::CommandList& list = Recording(StateOf(nvn), buffer, kFunction);
+    if (first < 0 || count < 0) {
+        Stop(std::format("{}: {} viewports from {}", kFunction, count, first));
+    }
+    if (first != 0 || count == 0) {
+        return;
+    }
+    const auto viewport = Load<std::array<float, 4>>(values);
+    std::array<std::int32_t, 4> whole{};
+    for (std::size_t i = 0; i < 4; ++i) {
+        whole.at(i) = static_cast<std::int32_t>(viewport.at(i));
+        if (static_cast<float>(whole.at(i)) != viewport.at(i)) {
+            Stop(std::format("{}: a viewport of {} x {} at ({}, {}), not in whole texels", kFunction, viewport[2],
+                             viewport[3], viewport[0], viewport[1]));
+        }
+    }
+    list.commands.emplace_back(gpu::SetViewport{.x = whole[0], .y = whole[1], .width = whole[2], .height = whole[3]});
+}
+void CommandBufferSetScissors(Nvn& nvn, Address buffer, std::int32_t first, std::int32_t count, Address values) {
+    constexpr std::string_view kFunction = "nvnCommandBufferSetScissors";
+    const Lock lock(StateOf(nvn).mutex);
+    gpu::CommandList& list = Recording(StateOf(nvn), buffer, kFunction);
+    if (first < 0 || count < 0) {
+        Stop(std::format("{}: {} scissors from {}", kFunction, count, first));
+    }
+    if (first != 0 || count == 0) {
+        return;
+    }
+    const auto scissor = Load<std::array<std::int32_t, 4>>(values);
+    list.commands.emplace_back(
+        gpu::SetScissor{.x = scissor[0], .y = scissor[1], .width = scissor[2], .height = scissor[3]});
+}
+void CommandBufferSetDepthRange(Nvn& nvn, Address buffer, float near_depth, float far_depth) {
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, "nvnCommandBufferSetDepthRange")
+        .commands.emplace_back(gpu::SetDepthRange{.min_depth = near_depth, .max_depth = far_depth});
+}
+
+// Fixed-function state Biwa does not draw with yet: a call that leaves it off is recorded as
+// nothing; one that turns it on stops, saying what. The values that only matter while it is on
+// (the blend colour, the stencil masks and reference, the polygon offset clamp) are taken as they
+// come.
+void Unsupported(Nvn& nvn, Address buffer, bool on, std::string_view function, std::string_view what) {
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, function);
+    if (on) {
+        Stop(std::format("{}: {} {} not drawn yet", function, what, what.ends_with('s') ? "are" : "is"));
+    }
+}
+void CommandBufferSetDepthBounds(Nvn& nvn, Address buffer, std::int32_t enable, float /*min*/, float /*max*/) {
+    Unsupported(nvn, buffer, enable != 0, "nvnCommandBufferSetDepthBounds", "the depth bounds test");
+}
+void CommandBufferSetDepthClamp(Nvn& nvn, Address buffer, std::int32_t enable) {
+    Unsupported(nvn, buffer, enable != 0, "nvnCommandBufferSetDepthClamp", "depth clamping");
+}
+void CommandBufferSetRasterizerDiscard(Nvn& nvn, Address buffer, std::int32_t enable) {
+    Unsupported(nvn, buffer, enable != 0, "nvnCommandBufferSetRasterizerDiscard", "rasterizer discard");
+}
+void CommandBufferSetConservativeRasterEnable(Nvn& nvn, Address buffer, std::int32_t enable) {
+    Unsupported(nvn, buffer, enable != 0, "nvnCommandBufferSetConservativeRasterEnable", "conservative rasterization");
+}
+void CommandBufferSetBlendColor(Nvn& nvn, Address buffer, Address /*color*/) {
+    Unsupported(nvn, buffer, false, "nvnCommandBufferSetBlendColor", "");
+}
+void CommandBufferSetPolygonOffsetClamp(Nvn& nvn, Address buffer, float /*factor*/, float /*units*/, float /*clamp*/) {
+    Unsupported(nvn, buffer, false, "nvnCommandBufferSetPolygonOffsetClamp", "");
+}
+template <int kWhich>
+void CommandBufferSetStencilValue(Nvn& nvn, Address buffer, std::int32_t /*face*/, std::int32_t /*value*/) {
+    constexpr std::string_view kNames[] = {"nvnCommandBufferSetStencilValueMask", "nvnCommandBufferSetStencilMask",
+                                           "nvnCommandBufferSetStencilRef"};
+    Unsupported(nvn, buffer, false, kNames[kWhich], "");
+}
 // NVNcopyRegion: x, y, z, width, height, depth.
 struct CopyRegion {
     std::int32_t x = 0;
@@ -1995,6 +2227,41 @@ std::int64_t VertexStreamStateGetStride(Nvn& /*nvn*/, Address state) { return Lo
 void VertexStreamStateSetDivisor(Nvn& /*nvn*/, Address state, std::int32_t divisor) { Store(state + 0x4, divisor); }
 std::int32_t VertexStreamStateGetDivisor(Nvn& /*nvn*/, Address state) { return Load<std::int32_t>(state + 0x4); }
 
+// Binding the state objects, read as they are laid out above.
+void CommandBufferBindBlendState(Nvn& nvn, Address buffer, Address /*state*/) {
+    Unsupported(nvn, buffer, false, "nvnCommandBufferBindBlendState", "");  // matters only with blending on
+}
+void CommandBufferBindColorState(Nvn& nvn, Address buffer, Address state) {
+    Unsupported(nvn, buffer, Load<std::uint32_t>(state) != 0, "nvnCommandBufferBindColorState", "blending");
+}
+void CommandBufferBindChannelMaskState(Nvn& nvn, Address buffer, Address state) {
+    Unsupported(nvn, buffer, Load<std::uint32_t>(state) != ~std::uint32_t{0}, "nvnCommandBufferBindChannelMaskState",
+                "channel masks");
+}
+void CommandBufferBindDepthStencilState(Nvn& nvn, Address buffer, Address state) {
+    // Depth writes happen only with the depth test on.
+    const auto bytes = Load<std::array<std::uint8_t, 4>>(state);
+    Unsupported(nvn, buffer, bytes[0] != 0 || bytes[3] != 0, "nvnCommandBufferBindDepthStencilState",
+                "depth and stencil tests");
+}
+void CommandBufferBindPolygonState(Nvn& nvn, Address buffer, Address state) {
+    const auto bytes = Load<std::array<std::uint8_t, 4>>(state);
+    Unsupported(nvn, buffer, bytes[0] != 0, "nvnCommandBufferBindPolygonState", "culling");
+    Unsupported(nvn, buffer, bytes[2] != kPolygonModeFill, "nvnCommandBufferBindPolygonState",
+                "polygons other than filled ones");
+    Unsupported(nvn, buffer, bytes[3] != 0, "nvnCommandBufferBindPolygonState", "polygon offsets");
+}
+void CommandBufferBindMultisampleState(Nvn& nvn, Address buffer, Address state) {
+    // Multisampling (on by default) does nothing with single-sample targets.
+    constexpr std::string_view kFunction = "nvnCommandBufferBindMultisampleState";
+    const auto flags = Load<std::array<std::uint8_t, 6>>(state);
+    Unsupported(nvn, buffer, flags[1] != 0, kFunction, "alpha to coverage");
+    Unsupported(nvn, buffer, flags[3] != 0, kFunction, "coverage to colour");
+    Unsupported(nvn, buffer, flags[4] != 0, kFunction, "programmable sample locations");
+    Unsupported(nvn, buffer, Load<std::int32_t>(state + 0x8) > 1 || Load<std::int32_t>(state + 0xC) > 1, kFunction,
+                "multisampled targets");
+}
+
 #define BIWA_NVN(name, function) \
     Function { name, &Adapter<&(function)>::Call }
 
@@ -2185,6 +2452,30 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnCommandBufferSetViewport", CommandBufferSetViewport),
     BIWA_NVN("nvnCommandBufferSetScissor", CommandBufferSetScissor),
     BIWA_NVN("nvnCommandBufferDrawArrays", CommandBufferDrawArrays),
+    BIWA_NVN("nvnCommandBufferDrawElements", CommandBufferDrawElements),
+    BIWA_NVN("nvnCommandBufferDrawElementsBaseVertex", CommandBufferDrawElementsBaseVertex),
+    BIWA_NVN("nvnCommandBufferBindVertexAttribState", CommandBufferBindVertexAttribState),
+    BIWA_NVN("nvnCommandBufferBindVertexStreamState", CommandBufferBindVertexStreamState),
+    BIWA_NVN("nvnCommandBufferBindVertexBuffer", CommandBufferBindVertexBuffer),
+    BIWA_NVN("nvnCommandBufferBindVertexBuffers", CommandBufferBindVertexBuffers),
+    BIWA_NVN("nvnCommandBufferSetViewports", CommandBufferSetViewports),
+    BIWA_NVN("nvnCommandBufferSetScissors", CommandBufferSetScissors),
+    BIWA_NVN("nvnCommandBufferSetDepthRange", CommandBufferSetDepthRange),
+    BIWA_NVN("nvnCommandBufferSetDepthBounds", CommandBufferSetDepthBounds),
+    BIWA_NVN("nvnCommandBufferSetDepthClamp", CommandBufferSetDepthClamp),
+    BIWA_NVN("nvnCommandBufferSetRasterizerDiscard", CommandBufferSetRasterizerDiscard),
+    BIWA_NVN("nvnCommandBufferSetConservativeRasterEnable", CommandBufferSetConservativeRasterEnable),
+    BIWA_NVN("nvnCommandBufferSetBlendColor", CommandBufferSetBlendColor),
+    BIWA_NVN("nvnCommandBufferSetPolygonOffsetClamp", CommandBufferSetPolygonOffsetClamp),
+    BIWA_NVN("nvnCommandBufferSetStencilValueMask", CommandBufferSetStencilValue<0>),
+    BIWA_NVN("nvnCommandBufferSetStencilMask", CommandBufferSetStencilValue<1>),
+    BIWA_NVN("nvnCommandBufferSetStencilRef", CommandBufferSetStencilValue<2>),
+    BIWA_NVN("nvnCommandBufferBindBlendState", CommandBufferBindBlendState),
+    BIWA_NVN("nvnCommandBufferBindColorState", CommandBufferBindColorState),
+    BIWA_NVN("nvnCommandBufferBindChannelMaskState", CommandBufferBindChannelMaskState),
+    BIWA_NVN("nvnCommandBufferBindDepthStencilState", CommandBufferBindDepthStencilState),
+    BIWA_NVN("nvnCommandBufferBindPolygonState", CommandBufferBindPolygonState),
+    BIWA_NVN("nvnCommandBufferBindMultisampleState", CommandBufferBindMultisampleState),
     BIWA_NVN("nvnColorStateSetDefaults", ColorStateSetDefaults),
     BIWA_NVN("nvnColorStateSetBlendEnable", ColorStateSetBlendEnable),
     BIWA_NVN("nvnColorStateGetBlendEnable", ColorStateGetBlendEnable),

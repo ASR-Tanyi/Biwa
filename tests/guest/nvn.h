@@ -57,6 +57,18 @@ typedef struct NVNshaderData {
     uint64_t data;        // the code's GPU address
     const void* control;  // the control data (for Biwa's own shaders, a BiwaShaderControl)
 } NVNshaderData;
+// A game's compiled shader (docs/notes/nvn-shader-control.md): its data in GPU memory, 0x30 bytes,
+// the program header, the code from 0x80 and the compiler's constants after it; its control data,
+// of which Biwa reads these words.
+enum {
+    NVN_SHADER_HEADER_OFFSET = 0x30,
+    NVN_SHADER_CODE_OFFSET = 0x80,
+    NVN_SHADER_CONTROL_SIZE = 0x880,
+    NVN_SHADER_CONTROL_MAGIC = 0x98761234,
+    NVN_SHADER_CONTROL_CONSTANTS_BEGIN = 0x700,
+    NVN_SHADER_CONTROL_CONSTANTS_END = 0x704,
+    NVN_SHADER_CONTROL_HEADER_OFFSET = 0x708,
+};
 // What names one of Biwa's own shaders (docs/notes/nvn-abi.md), in NVNshaderData's control.
 typedef struct BiwaShaderControl {
     char magic[8];  // "BIWASHDR"
@@ -70,6 +82,7 @@ enum { NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE = 0 };
 enum { NVN_SHADER_STAGE_VERTEX = 0, NVN_SHADER_STAGE_FRAGMENT = 1 };
 enum { NVN_SHADER_STAGE_VERTEX_BIT = 1, NVN_SHADER_STAGE_FRAGMENT_BIT = 2 };
 enum { NVN_DRAW_PRIMITIVE_TRIANGLES = 4 };
+enum { NVN_INDEX_TYPE_UNSIGNED_SHORT = 1, NVN_FORMAT_RG32F = 0x16 };
 enum { NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS = 0 };
 enum {
     NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED = 0,
@@ -185,6 +198,16 @@ typedef NVNgenericFuncPtr (*PFNNVNDEVICEGETPROCADDRESSPROC)(const NVNdevice* dev
     X(nvnCommandBufferSetViewport, void, (NVNcommandBuffer*, int, int, int, int))                         \
     X(nvnCommandBufferSetScissor, void, (NVNcommandBuffer*, int, int, int, int))                          \
     X(nvnCommandBufferDrawArrays, void, (NVNcommandBuffer*, int, int, int))                               \
+    X(nvnCommandBufferDrawElementsBaseVertex, void, (NVNcommandBuffer*, int, int, int, uint64_t, int))    \
+    X(nvnCommandBufferBindVertexAttribState, void, (NVNcommandBuffer*, int, const NVNvertexAttribState*)) \
+    X(nvnCommandBufferBindVertexStreamState, void, (NVNcommandBuffer*, int, const NVNvertexStreamState*)) \
+    X(nvnCommandBufferBindVertexBuffer, void, (NVNcommandBuffer*, int, uint64_t, uint64_t))               \
+    X(nvnCommandBufferSetViewports, void, (NVNcommandBuffer*, int, int, const float*))                    \
+    X(nvnCommandBufferSetScissors, void, (NVNcommandBuffer*, int, int, const int*))                       \
+    X(nvnCommandBufferSetDepthRange, void, (NVNcommandBuffer*, float, float))                             \
+    X(nvnCommandBufferBindColorState, void, (NVNcommandBuffer*, const NVNcolorState*))                    \
+    X(nvnCommandBufferBindChannelMaskState, void, (NVNcommandBuffer*, const NVNchannelMaskState*))        \
+    X(nvnCommandBufferBindDepthStencilState, void, (NVNcommandBuffer*, const NVNdepthStencilState*))      \
     X(nvnColorStateSetDefaults, void, (NVNcolorState*))                                                   \
     X(nvnColorStateSetBlendEnable, void, (NVNcolorState*, int, int))                                      \
     X(nvnColorStateGetBlendEnable, int, (const NVNcolorState*, int))                                      \

@@ -123,16 +123,19 @@ the array of `NVNtexture` pointers at 0x10, the native window at 0x18, the prese
 `NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS` = 0 (pending confirmation). Biwa's NVN draws the window itself and never transacts on the binder; a game that
 does stops (`vi: binder <n>: transaction <code> (TransactParcel) is not implemented`).
 
-## Biwa's own shaders
+## Programs
 
-Until the game's shaders are translated, a program can only hold Biwa's own shaders
-(`src/gpu/shaders/`), which test programs name in `NVNshaderData`'s control: `"BIWASHDR"`, then the
-stage (`u32`, 0 vertex, 1 fragment) and the shader (`u32`: 1, the triangle with corners (-1, -1),
-(1, -1), (-1, 1); 2, the colour in the uniform buffer at fragment index 0). `nvnProgramSetShaders`
-and `nvnProgramSetShadersExt` with any other control data translate the game's vertex and fragment
-shaders (`biwa::shader::Translate`, docs/design/07-shaders.md), then stop: `... the game's shaders
-translate to SPIR-V (vertex N words, fragment M words) but are not drawn with yet`, or where the
-recompiler stops; other stages stop.
+A program holds the game's own shaders, translated, or Biwa's own (`src/gpu/shaders/`), which test
+programs name in `NVNshaderData`'s control: `"BIWASHDR"`, then the stage (`u32`, 0 vertex, 1
+fragment) and the shader (`u32`: 1, the triangle with corners (-1, -1), (1, -1), (-1, 1); 2, the
+colour in the uniform buffer at fragment index 0). `nvnProgramSetShaders` and
+`nvnProgramSetShadersExt` with any other control data translate the game's vertex and fragment
+shaders together (`biwa::shader::TranslateProgram`, docs/design/07-shaders.md) into the program;
+what the recompiler cannot translate stops there, and so do other stages. Every generic attribute
+the vertex stage reads is taken as a float one, which the draw's vertex attributes must give it.
+Each stage reads its compiler's constants as constant buffer 1, which Biwa binds itself; a stage
+reading any other constant buffer (the game's uniform buffers, whose slots are not known yet)
+stops.
 
 A retail game sets its shaders with `nvnProgramSetShadersExt`, whose `NVNshaderDataExt` is 24
 bytes: an `NVNshaderData`, then 8 bytes (0 in that game's). Each stage's data in GPU memory is 0x30
@@ -141,6 +144,26 @@ first word the stage: 1 vertex, 5 fragment), then the code. Its control data beg
 0x98761234; what Biwa has learned of the control data, and reads (the program header's offset,
 the compiler's constants, which the stage reads as constant buffer 1), is in
 `docs/notes/nvn-shader-control.md`.
+
+## Draws
+
+`nvnCommandBufferBindVertexAttribState` binds attributes 0 to n-1 (`NVNvertexAttribState` in
+Biwa's layout: the format in bits 0-11, the stream in bits 12-16, the offset in bits 17-31; format
+0 leaves the attribute off), in R32F, RG32F, RGB32F, RGBA32F or RGBA8 so far;
+`nvnCommandBufferBindVertexStreamState` binds streams 0 to n-1 (`NVNvertexStreamState`: the stride
+at 0x0, the divisor at 0x4, which must be 0: instanced streams are not drawn yet);
+`nvnCommandBufferBindVertexBuffer` and `BindVertexBuffers` (`NVNbufferRange`: the address, then the
+size) bind a stream's buffer. `nvnCommandBufferDrawElements` and `DrawElementsBaseVertex` draw
+triangles through 16- or 32-bit indices (8-bit ones fail as the list is submitted).
+`nvnCommandBufferSetViewports` and `SetScissors` keep the first viewport and scissor (the others
+are for shaders that pick one, not translated yet), a viewport in whole texels;
+`nvnCommandBufferSetDepthRange` sets the depth range. Fixed-function state Biwa does not draw with
+yet records nothing while it is off and stops when it is on: blending (`NVNcolorState`), channel
+masks other than all channels, the depth and stencil tests, culling, polygon modes other than
+fill and polygon offsets, alpha to coverage, coverage to colour, programmable sample locations,
+multisampled targets, the depth bounds test, depth clamping, rasterizer discard and conservative
+rasterization. The blend state, blend colour, stencil masks and reference and the polygon offset
+clamp matter only while those are on, and are not read yet.
 
 ## Constant buffers (P6.2)
 
@@ -194,7 +217,9 @@ Pending confirmation, each checked against the first game that relies on it:
   for the whole submission for both). `NVNsyncWaitResult`: `ALREADY_SIGNALED` = 0,
   `CONDITION_SATISFIED` = 1, `TIMEOUT_EXPIRED` = 2, `FAILED` = 3.
 - `NVNshaderStage`: `VERTEX` = 0, `FRAGMENT` = 1 (the stage bits 1 and 2); `NVNdrawPrimitive`:
-  `TRIANGLES` = 4, as GL's. `NVNshaderData`: the code's GPU address (`u64`), then the control's
+  `TRIANGLES` = 4, as GL's; `NVNindexType`: `UNSIGNED_BYTE` = 0, `UNSIGNED_SHORT` = 1,
+  `UNSIGNED_INT` = 2; vertex formats `NVN_FORMAT_R32F` = 0xA, `RG32F` = 0x16, `RGB32F` = 0x22,
+  `RGBA32F` = 0x2E (from the SDK's enums). `NVNshaderData`: the code's GPU address (`u64`), then the control's
   address.
 - Block-linear sizes of mipmapped, array and 1D textures (computed by the same rules, not yet
   checked against a package that has them); 3D textures' storage, whose blocks also have a depth,

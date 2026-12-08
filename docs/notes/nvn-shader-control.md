@@ -53,5 +53,6 @@ Every other word is 0 in both.
 ## What Biwa reads
 
 `nvnProgramSetShaders` and `nvnProgramSetShadersExt` read the SPH offset (0x708), which must be
-0x30, and the constants' start and end (0x700, 0x704). Anything else in the control data is not
-read yet.
+0x30, and the constants' start and end (0x700, 0x704); draws with the program bind each stage's
+constants, from 0x700 to 0x704 of its data, as its constant buffer 1. Anything else in the control
+data is not read yet.
