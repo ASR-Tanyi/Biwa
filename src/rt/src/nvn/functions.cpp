@@ -1228,36 +1228,75 @@ std::string StageName(std::uint32_t type) {
     }
 }
 
+// A game's shader stage, as its control data places it (docs/notes/nvn-shader-control.md): the
+// program header at 0x30 of the data, the code after it, and the compiler's constants, which the
+// stage reads as constant buffer 1.
+constexpr std::uint32_t kControlMagic = 0x9876'1234;
+constexpr std::uint64_t kControlConstantsBegin = 0x700;
+constexpr std::uint64_t kControlConstantsEnd = 0x704;
+constexpr std::uint64_t kControlHeaderOffset = 0x708;
+
+struct GameStage {
+    shader::StageCode code;
+    std::uint32_t constants_offset = 0;
+    std::uint32_t constants_size = 0;
+};
+
+GameStage ReadGameStage(State& state, Address data, Address control, std::string_view function) {
+    if (const auto magic = Load<std::uint32_t>(control); magic != kControlMagic) {
+        Stop(std::format("{}: control data starting {:#010x} is not one Biwa knows", function, magic));
+    }
+    if (const auto header = Load<std::uint32_t>(control + kControlHeaderOffset);
+        header != shader::kProgramHeaderOffset) {
+        Stop(std::format("{}: a program header at {:#x} of the shader's data, not {:#x}", function, header,
+                         shader::kProgramHeaderOffset));
+    }
+    const auto begin = Load<std::uint32_t>(control + kControlConstantsBegin);
+    const auto end = Load<std::uint32_t>(control + kControlConstantsEnd);
+    if (end < begin || begin < shader::kCodeOffset) {
+        Stop(
+            std::format("{}: the compiler's constants from {:#x} to {:#x} of the shader's data", function, begin, end));
+    }
+    const State::PoolOffset code = state.PoolAt(data, end, function);
+    constexpr std::uint32_t kStageShift = 10;
+    constexpr std::uint32_t kStageMask = 0xF;
+    constexpr std::uint32_t kVertexType = 1;
+    constexpr std::uint32_t kFragmentType = 5;
+    const std::uint32_t type = (Load<std::uint32_t>(data + shader::kProgramHeaderOffset) >> kStageShift) & kStageMask;
+    if (type != kVertexType && type != kFragmentType) {
+        Stop(std::format("{}: {} shaders are not translated yet", function, StageName(type)));
+    }
+    return {.code = {.stage = type == kVertexType ? shader::Stage::kVertex : shader::Stage::kFragment,
+                     .bytes = code.pool->storage().subspan(code.offset)},
+            .constants_offset = begin,
+            .constants_size = end - begin};
+}
+
 // Translates the game's own shaders, then stops: what was translated is not drawn with yet. A
 // stage the recompiler cannot translate stops there, saying where.
 [[noreturn]] void StopAtGameShaders(State& state, std::int32_t count, Address stages, std::uint64_t stride,
                                     std::string_view function) {
+    std::vector<GameStage> game;
     std::vector<shader::StageCode> codes;
     for (std::int32_t i = 0; i < count; ++i) {
-        const auto data = Load<Address>(stages + (stride * static_cast<std::uint64_t>(i)));
-        const State::PoolOffset code = state.PoolAt(data, shader::kCodeOffset, function);
-        constexpr std::uint32_t kStageShift = 10;
-        constexpr std::uint32_t kStageMask = 0xF;
-        constexpr std::uint32_t kVertexType = 1;
-        constexpr std::uint32_t kFragmentType = 5;
-        const std::uint32_t type =
-            (Load<std::uint32_t>(data + shader::kProgramHeaderOffset) >> kStageShift) & kStageMask;
-        if (type != kVertexType && type != kFragmentType) {
-            Stop(std::format("{}: {} shaders are not translated yet", function, StageName(type)));
-        }
-        codes.push_back({.stage = type == kVertexType ? shader::Stage::kVertex : shader::Stage::kFragment,
-                         .bytes = code.pool->storage().subspan(code.offset)});
+        const Address stage = stages + (stride * static_cast<std::uint64_t>(i));
+        game.push_back(ReadGameStage(state, Load<Address>(stage), Load<Address>(stage + 8), function));
+        codes.push_back(game.back().code);
     }
     const Result<std::vector<shader::Translated>> program = shader::TranslateProgram(codes);
     if (!program) {
         Stop(std::format("{}: {}", function, program.error().message()));
     }
     std::string translated;
-    for (const shader::Translated& stage : *program) {
+    for (std::size_t i = 0; i < program->size(); ++i) {
+        const shader::Translated& stage = (*program)[i];
         translated += std::format("{}{} {} words", translated.empty() ? "" : ", ",
                                   stage.stage == shader::Stage::kVertex ? "vertex" : "fragment", stage.spirv.size());
         for (const shader::ConstantBuffer& buffer : stage.constant_buffers) {
             translated += std::format(" (c{}: {} bytes)", buffer.index, buffer.size);
+        }
+        if (game[i].constants_size != 0) {
+            translated += std::format(" (constants: {} bytes)", game[i].constants_size);
         }
     }
     Stop(std::format("{}: the game's shaders translate to SPIR-V ({}) but are not drawn with yet", function,

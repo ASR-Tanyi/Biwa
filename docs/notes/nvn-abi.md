@@ -138,7 +138,9 @@ A retail game sets its shaders with `nvnProgramSetShadersExt`, whose `NVNshaderD
 bytes: an `NVNshaderData`, then 8 bytes (0 in that game's). Each stage's data in GPU memory is 0x30
 bytes (the first word 0x12345678), the Maxwell shader program header (0x50 bytes; bits 10-13 of its
 first word the stage: 1 vertex, 5 fragment), then the code. Its control data begins with the word
-0x98761234 (pending: the control's layout, read in P6.2).
+0x98761234; what Biwa has learned of the control data, and reads (the program header's offset,
+the compiler's constants, which the stage reads as constant buffer 1), is in
+`docs/notes/nvn-shader-control.md`.
 
 ## Constant buffers (P6.2)
 

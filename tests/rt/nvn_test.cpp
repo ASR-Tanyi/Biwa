@@ -1196,18 +1196,43 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
     const auto translates = [](const std::string& stop, std::string_view function) {
         const std::string prefix = std::format("[nvn] {}: the game's shaders translate to SPIR-V (vertex ", function);
         EXPECT_TRUE(stop.starts_with(prefix)) << stop;
-        EXPECT_NE(stop.find(" words, fragment "), std::string::npos) << stop;
-        EXPECT_TRUE(stop.ends_with(" words) but are not drawn with yet")) << stop;
+        EXPECT_NE(stop.find(", fragment "), std::string::npos) << stop;
+        EXPECT_TRUE(stop.ends_with(") but are not drawn with yet")) << stop;
     };
-    translates(Stops("nvnProgramSetShaders", {program, 2, stages}), "nvnProgramSetShaders");
+    // Their control data (docs/notes/nvn-shader-control.md): the magic, the compiler's constants
+    // from 0x100 to 0x110 of the data, the program header at 0x30.
+    const std::uint64_t control = At(0xC00);
+    sem_write(control, 4, 0x9876'1234);
+    sem_write(control + 0x700, 4, 0x100);
+    sem_write(control + 0x704, 4, 0x110);
+    sem_write(control + 0x708, 4, 0x30);
+    const std::uint64_t game_stages = At(0x4C0);
+    for (std::uint64_t i = 0; i < 2; ++i) {
+        sem_write(game_stages + (16 * i), 8, kPoolStorage + 0x1000 + (0x100 * i));
+        sem_write(game_stages + (16 * i) + 8, 8, control);
+    }
+    translates(Stops("nvnProgramSetShaders", {program, 2, game_stages}), "nvnProgramSetShaders");
+    EXPECT_NE(Stops("nvnProgramSetShaders", {program, 2, game_stages}).find("(constants: 16 bytes)"),
+              std::string::npos);
     // NVNshaderDataExt: 24 bytes a stage.
     const std::uint64_t ext = At(0x480);
     for (std::uint64_t i = 0; i < 2; ++i) {
         sem_write(ext + (24 * i), 8, kPoolStorage + 0x1000 + (0x100 * i));
-        sem_write(ext + (24 * i) + 8, 8, controls + 16);
+        sem_write(ext + (24 * i) + 8, 8, control);
         sem_write(ext + (24 * i) + 16, 8, 0);
     }
     translates(Stops("nvnProgramSetShadersExt", {program, 2, ext}), "nvnProgramSetShadersExt");
+    // Control data Biwa does not understand stops, and so does mixing its own shaders with a game's.
+    EXPECT_EQ(Stops("nvnProgramSetShaders", {program, 2, stages}),
+              "[nvn] nvnProgramSetShaders: control data starting 0x41574942 is not one Biwa knows");  // "BIWA"
+    sem_write(control + 0x708, 4, 0x40);
+    EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 2, ext}),
+              "[nvn] nvnProgramSetShadersExt: a program header at 0x40 of the shader's data, not 0x30");
+    sem_write(control + 0x708, 4, 0x30);
+    sem_write(control + 0x704, 4, 0xF0);
+    EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 2, ext}),
+              "[nvn] nvnProgramSetShadersExt: the compiler's constants from 0x100 to 0xf0 of the shader's data");
+    sem_write(control + 0x704, 4, 0x110);
     // An instruction the recompiler does not handle stops there.
     sem_write(kPoolStorage + 0x1188, 8, 0xF0B8'0000'0007'0000);  // B2R, then EXIT
     sem_write(kPoolStorage + 0x1190, 8, 0xE300'0000'0007'000F);
@@ -1216,7 +1241,7 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
               "Instruction B2R is not implemented is not implemented");
     sem_write(ext + 24, 8, 0x10);
     EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 2, ext}),
-              "[nvn] nvnProgramSetShadersExt: 0x80 bytes at GPU address 0x10, which no memory pool holds");
+              "[nvn] nvnProgramSetShadersExt: 0x110 bytes at GPU address 0x10, which no memory pool holds");
     set_control(controls + 16, "BIWASHDR", 1, 1);
     EXPECT_EQ(Stops("nvnProgramSetShaders", {program, 2, stages}),
               "[nvn] nvnProgramSetShaders: Biwa has no shader 1 for stage 1");
