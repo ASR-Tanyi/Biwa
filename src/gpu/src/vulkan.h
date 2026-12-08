@@ -151,6 +151,7 @@ struct Device::Impl {
         std::vector<std::shared_ptr<Texture>> targets;
         std::shared_ptr<Program> program;
         std::optional<SetViewport> viewport;
+        SetDepthRange depth_range;
         std::optional<SetScissor> scissor;
         std::array<std::array<std::optional<BindUniformBuffer>, kUniformBuffersPerStage>, kStages> uniforms;
         std::vector<VertexAttribute> vertex_attributes;

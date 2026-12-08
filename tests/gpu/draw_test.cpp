@@ -235,6 +235,7 @@ TEST_F(DrawTest, RefusesDrawsItCannotMake) {
                        SetViewport{.width = 1, .height = 1}, SetScissor{.width = 1, .height = 1},
                        BindUniformBuffer{.stage = Stage::kFragment, .pool = pool_, .size = 16}, Draw{.count = 3}}),
               "a program of shaders 2 and 2, not a vertex and a fragment one");
+    EXPECT_EQ(refused({biwa::gpu::SetDepthRange{.min_depth = -1.0F, .max_depth = 1.0F}}), "a depth range from -1 to 1");
     const std::uint64_t alignment = device_->uniform_alignment();
     if (alignment > 1) {
         EXPECT_EQ(

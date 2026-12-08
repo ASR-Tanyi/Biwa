@@ -106,6 +106,7 @@ class TranslatedDrawTest : public ::testing::Test {
                 ClearColor{.color = {0.0F, 0.0F, 1.0F, 1.0F}, .mask = 0xF},
                 BindProgram{.program = program_},
                 SetViewport{.width = kSize, .height = kSize},
+                biwa::gpu::SetDepthRange{.min_depth = 1.0F, .max_depth = 0.0F},  // no depth target: no effect
                 SetScissor{.width = kSize, .height = kSize},
                 SetVertexAttributes{
                     .attributes = {{.location = 0, .stream = 0, .offset = 0, .format = VertexFormat::kFloat2}}},

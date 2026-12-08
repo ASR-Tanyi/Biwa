@@ -233,6 +233,11 @@ struct SetViewport {
     std::int32_t width = 0;
     std::int32_t height = 0;
 };
+// The depths the viewport maps the near and far planes to, each in [0, 1].
+struct SetDepthRange {
+    float min_depth = 0.0F;  // the near plane's
+    float max_depth = 1.0F;  // the far plane's
+};
 struct SetScissor {
     std::int32_t x = 0;
     std::int32_t y = 0;
@@ -305,8 +310,8 @@ struct Call {
 };
 
 using Command = std::variant<SetRenderTargets, ClearColor, UpdateBuffer, CopyTextureToBuffer, ClearTexture, BlitTexture,
-                             Barrier, BindProgram, BindUniformBuffer, SetViewport, SetScissor, SetVertexAttributes,
-                             SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Call>;
+                             Barrier, BindProgram, BindUniformBuffer, SetViewport, SetDepthRange, SetScissor,
+                             SetVertexAttributes, SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

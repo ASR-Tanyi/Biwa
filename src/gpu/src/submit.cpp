@@ -454,6 +454,16 @@ class Translator {
         return {};
     }
 
+    Status Do(const SetDepthRange& range, int /*depth*/) {
+        const auto inside = [](float depth) { return depth >= 0.0F && depth <= 1.0F; };
+        if (!inside(range.min_depth) || !inside(range.max_depth)) {
+            return Fail(Errc::kUnsupported,
+                        std::format("a depth range from {} to {}", range.min_depth, range.max_depth));
+        }
+        impl_.state.depth_range = range;
+        return {};
+    }
+
     Status Do(const SetScissor& scissor, int /*depth*/) {
         if (scissor.x < 0 || scissor.y < 0 || scissor.width < 0 || scissor.height < 0) {
             return Fail(Errc::kInvalidArgument, std::format("a scissor of {} x {} at ({}, {})", scissor.width,
@@ -639,8 +649,8 @@ class Translator {
                                   .y = static_cast<float>(state.viewport->y),
                                   .width = static_cast<float>(state.viewport->width),
                                   .height = static_cast<float>(state.viewport->height),
-                                  .minDepth = 0.0F,
-                                  .maxDepth = 1.0F};
+                                  .minDepth = state.depth_range.min_depth,
+                                  .maxDepth = state.depth_range.max_depth};
         vk_.vkCmdSetViewport(commands_, 0, 1, &viewport);
         const VkRect2D scissor{.offset = {state.scissor->x, state.scissor->y},
                                .extent = {static_cast<std::uint32_t>(state.scissor->width),
