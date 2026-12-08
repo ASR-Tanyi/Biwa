@@ -6,6 +6,7 @@
 #include <array>
 #include <cstring>
 #include <format>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -27,6 +28,7 @@
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
 #include "shader_recompiler/shader_info.h"
+#include "shader_recompiler/varying_state.h"
 
 namespace biwa::shader {
 namespace {
@@ -151,12 +153,50 @@ void RequireOnlyConstantBuffers(const Shader::Info& info) {
     }
 }
 
+// What the recompiler needs to know of the pipeline around a stage: which generic attributes reach
+// it, and of what type. A vertex stage's come from the draw; a later stage's from the stage before
+// (yuzu's pipeline caches do the same).
+struct Previous {
+    Shader::VaryingState stores;
+    std::map<Shader::IR::Attribute, Shader::IR::Attribute> legacy;
+};
+
+Shader::RuntimeInfo RuntimeFor(const StageCode& code, const std::optional<Previous>& previous) {
+    Shader::RuntimeInfo runtime{};
+    if (previous) {
+        runtime.previous_stage_stores = previous->stores;
+        runtime.previous_stage_legacy_stores_mapping = previous->legacy;
+        return runtime;
+    }
+    for (std::size_t i = 0; i < kGenericAttributes; ++i) {
+        switch (code.inputs.at(i)) {
+            case InputType::kNone:
+                runtime.generic_input_types.at(i) = Shader::AttributeType::Disabled;
+                continue;
+            case InputType::kFloat:
+                runtime.generic_input_types.at(i) = Shader::AttributeType::Float;
+                break;
+            case InputType::kSignedInt:
+                runtime.generic_input_types.at(i) = Shader::AttributeType::SignedInt;
+                break;
+            case InputType::kUnsignedInt:
+                runtime.generic_input_types.at(i) = Shader::AttributeType::UnsignedInt;
+                break;
+        }
+        for (std::size_t component = 0; component < 4; ++component) {
+            runtime.previous_stage_stores.Set(Shader::IR::Attribute::Generic0X + (i * 4) + component);
+        }
+    }
+    return runtime;
+}
+
 }  // namespace
 
 Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stages) {
     std::vector<Translated> translated;
     translated.reserve(stages.size());
     Shader::Backend::Bindings bindings;
+    std::optional<Previous> previous;
     for (const StageCode& code : stages) {
         std::optional<Environment> environment;
         try {
@@ -172,7 +212,7 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
                                                  .support_conditional_barrier = true};
             Shader::IR::Program program =
                 Shader::Maxwell::TranslateProgram(instructions, blocks, *environment, flow, host);
-            const Shader::RuntimeInfo runtime{};
+            const Shader::RuntimeInfo runtime = RuntimeFor(code, previous);
             Shader::Maxwell::ConvertLegacyToGeneric(program, runtime);
             RequireOnlyConstantBuffers(program.info);
             // The constant buffers take the bindings from here on, in index order (as the
@@ -186,10 +226,19 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
                                                 .size = program.info.constant_buffer_used_sizes[buffer.index + i]});
                 }
             }
+            std::vector<std::uint32_t> inputs;
+            for (std::uint32_t i = 0; i < kGenericAttributes; ++i) {
+                if (program.info.loads.Generic(i) && runtime.previous_stage_stores.Generic(i) &&
+                    runtime.generic_input_types.at(i) != Shader::AttributeType::Disabled) {
+                    inputs.push_back(i);
+                }
+            }
             translated.push_back(
                 {.stage = code.stage,
                  .spirv = Shader::Backend::SPIRV::EmitSPIRV(VulkanProfile(), runtime, program, bindings),
-                 .constant_buffers = std::move(constant_buffers)});
+                 .constant_buffers = std::move(constant_buffers),
+                 .inputs = std::move(inputs)});
+            previous = Previous{.stores = program.info.stores, .legacy = program.info.legacy_stores_mapping};
         } catch (const Shader::Exception& error) {
             const std::string where =
                 environment ? Where(code.stage, *environment) : std::string(StageName(code.stage));

@@ -38,9 +38,19 @@ constexpr std::uint64_t MovCbuf(std::uint32_t reg, std::uint32_t index, std::uin
            (std::uint64_t{offset / 4} << 20) | kPt | reg;
 }
 constexpr std::uint64_t kRz = 255;
-constexpr std::uint64_t AstPosition(std::uint32_t reg) {
-    return (std::uint64_t{0xEFF0} << 48) | (std::uint64_t{3} << 47) | (kRz << 39) | (std::uint64_t{0x70} << 20) |
+constexpr std::uint64_t Ast(std::uint32_t reg, std::uint32_t offset) {
+    return (std::uint64_t{0xEFF0} << 48) | (std::uint64_t{3} << 47) | (kRz << 39) | (std::uint64_t{offset} << 20) |
            (kRz << 8) | kPt | reg;
+}
+constexpr std::uint64_t AstPosition(std::uint32_t reg) { return Ast(reg, 0x70); }
+// AST Rsrc..Rsrc+3 into the attribute at `offset`; IPA Rd, a[offset] (passed through as it is).
+constexpr std::uint64_t Ipa(std::uint32_t reg, std::uint32_t offset) {
+    return (std::uint64_t{0xE0} << 56) | (std::uint64_t{offset / 4} << 30) | (kRz << 20) | (kRz << 8) | kPt | reg;
+}
+// ALD Rd..Rd+n-1, a[offset]: n words of an attribute (generic attribute i is at 0x80 + 0x10 * i).
+constexpr std::uint64_t Ald(std::uint32_t reg, std::uint32_t offset, std::uint32_t words) {
+    return (std::uint64_t{0xEFD8} << 48) | (std::uint64_t{words - 1} << 47) | (kRz << 39) |
+           (std::uint64_t{offset} << 20) | (kRz << 8) | kPt | reg;
 }
 constexpr std::uint64_t kExit = 0xE300'0000'0007'000F;  // flow test T
 constexpr std::uint64_t kNop = 0x50B0'0000'0007'0F00;
@@ -116,6 +126,48 @@ TEST(TranslateTest, TranslatesAVertexProgramThatOnlyExits) {
         biwa::shader::Translate({.stage = Stage::kVertex, .bytes = code});
     ASSERT_TRUE(translated) << translated.error();
     ExpectValid(translated->spirv, "vertex");
+}
+
+// A vertex program reads generic attribute 0 only when the draw feeds it; else the attribute reads
+// as zero.
+TEST(TranslateTest, ReadsTheVertexAttributesTheDrawFeeds) {
+    const std::vector<std::byte> code =
+        Program(kVertexHeader, 0, {Ald(0, 0x80, 2), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), AstPosition(0), kExit});
+    biwa::shader::StageCode fed{.stage = Stage::kVertex, .bytes = code};
+    fed.inputs[0] = biwa::shader::InputType::kFloat;
+    fed.inputs[1] = biwa::shader::InputType::kFloat;  // fed, but not read
+    const biwa::Result<biwa::shader::Translated> reads = biwa::shader::Translate(fed);
+    ASSERT_TRUE(reads) << reads.error();
+    EXPECT_EQ(reads->inputs, std::vector<std::uint32_t>{0});
+    ExpectValid(reads->spirv, "vertex_inputs");
+
+    const biwa::Result<biwa::shader::Translated> unfed =
+        biwa::shader::Translate({.stage = Stage::kVertex, .bytes = code});
+    ASSERT_TRUE(unfed) << unfed.error();
+    EXPECT_TRUE(unfed->inputs.empty());
+    ExpectValid(unfed->spirv, "vertex_unfed");
+}
+
+// A fragment program reads what the vertex program writes: generic attribute 0 here, which it
+// does not read when the vertex program leaves it out.
+TEST(TranslateTest, PassesWhatTheVertexStageWritesToTheFragmentStage) {
+    const std::vector<std::byte> writes =
+        Program(kVertexHeader, 0,
+                {Mov32i(0, 0), Mov32i(1, 0), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), AstPosition(0), Ast(0, 0x80), kExit});
+    const std::vector<std::byte> silent = Program(
+        kVertexHeader, 0, {Mov32i(0, 0), Mov32i(1, 0), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), AstPosition(0), kExit});
+    const std::vector<std::byte> fragment =
+        Program(kFragmentHeader, 0xF, {Ipa(0, 0x80), Mov32i(1, 0), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), kExit});
+    for (const bool written : {true, false}) {
+        const std::array<biwa::shader::StageCode, 2> stages = {
+            biwa::shader::StageCode{.stage = Stage::kVertex, .bytes = written ? writes : silent},
+            biwa::shader::StageCode{.stage = Stage::kFragment, .bytes = fragment}};
+        const biwa::Result<std::vector<biwa::shader::Translated>> program = biwa::shader::TranslateProgram(stages);
+        ASSERT_TRUE(program) << program.error();
+        EXPECT_EQ((*program)[1].inputs, written ? std::vector<std::uint32_t>{0} : std::vector<std::uint32_t>{});
+        ExpectValid((*program)[0].spirv, written ? "varying_vertex" : "silent_vertex");
+        ExpectValid((*program)[1].spirv, written ? "varying_fragment" : "silent_fragment");
+    }
 }
 
 // A program's stages read constant buffers at bindings that follow on from stage to stage. The sizes

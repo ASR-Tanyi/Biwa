@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -27,9 +28,22 @@ inline constexpr std::size_t kProgramHeaderOffset = 0x30;
 inline constexpr std::size_t kProgramHeaderSize = 0x50;
 inline constexpr std::size_t kCodeOffset = kProgramHeaderOffset + kProgramHeaderSize;
 
+// How a vertex stage receives one generic attribute: as the draw's vertex attribute format
+// gives it to the shader, or not at all.
+enum class InputType : std::uint8_t {
+    kNone,
+    kFloat,  // float formats, and normalised integer ones
+    kSignedInt,
+    kUnsignedInt,
+};
+inline constexpr std::size_t kGenericAttributes = 32;
+
 struct StageCode {
     Stage stage = Stage::kVertex;
     std::span<const std::byte> bytes;
+    // The vertex stage's: the type of each generic attribute the draw feeds it. An attribute the
+    // draw does not feed reads as zero. A fragment stage receives what the vertex stage writes.
+    std::array<InputType, kGenericAttributes> inputs{};
 };
 
 // A constant buffer a stage reads: the GPU's slot c[index], at this binding of descriptor set 0,
@@ -46,10 +60,12 @@ struct Translated {
     Stage stage = Stage::kVertex;
     std::vector<std::uint32_t> spirv;
     std::vector<ConstantBuffer> constant_buffers;  // by index
+    std::vector<std::uint32_t> inputs;             // the generic attributes it reads, as locations
 };
 
-// Translates the stages of one program to SPIR-V for Vulkan 1.3. Their descriptor bindings follow
-// on from stage to stage, so no two stages share one. Code the recompiler does not handle fails
+// Translates the stages of one program, in pipeline order, to SPIR-V for Vulkan 1.3. Their
+// descriptor bindings follow on from stage to stage, so no two stages share one, and each stage
+// after the first receives what the one before it writes. Code the recompiler does not handle fails
 // with Errc::kUnsupported, naming the stage, the instruction's offset, its word and its opcode:
 // "fragment, at 0x88: 0x… (OPCODE): <the recompiler's message>".
 Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stages);
