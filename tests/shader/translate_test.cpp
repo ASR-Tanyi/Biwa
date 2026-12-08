@@ -32,6 +32,16 @@ constexpr std::uint64_t kPt = std::uint64_t{7} << 16;
 constexpr std::uint64_t Mov32i(std::uint32_t reg, std::uint32_t imm) {
     return (std::uint64_t{0x010} << 52) | (std::uint64_t{imm} << 20) | kPt | (std::uint64_t{0xF} << 12) | reg;
 }
+// MOV Rd, c[index][offset]; AST Rsrc..Rsrc+3 into the position (attribute offset 0x70).
+constexpr std::uint64_t MovCbuf(std::uint32_t reg, std::uint32_t index, std::uint32_t offset) {
+    return (std::uint64_t{0x4C98} << 48) | (std::uint64_t{0xF} << 39) | (std::uint64_t{index} << 34) |
+           (std::uint64_t{offset / 4} << 20) | kPt | reg;
+}
+constexpr std::uint64_t kRz = 255;
+constexpr std::uint64_t AstPosition(std::uint32_t reg) {
+    return (std::uint64_t{0xEFF0} << 48) | (std::uint64_t{3} << 47) | (kRz << 39) | (std::uint64_t{0x70} << 20) |
+           (kRz << 8) | kPt | reg;
+}
 constexpr std::uint64_t kExit = 0xE300'0000'0007'000F;  // flow test T
 constexpr std::uint64_t kNop = 0x50B0'0000'0007'0F00;
 constexpr std::uint64_t kB2r = (std::uint64_t{0xF0B8} << 48) | kPt;
@@ -67,7 +77,8 @@ std::vector<std::byte> Program(std::uint32_t header, std::uint32_t omap_target,
     return bytes;
 }
 
-// spirv-val --target-env vulkan1.3 on the words; skips the test where spirv-val is not installed.
+// spirv-val --target-env vulkan1.3 --uniform-buffer-standard-layout on the words; skips the test where
+// spirv-val is not installed.
 void ExpectValid(const std::vector<std::uint32_t>& spirv, const std::string& name) {
     ASSERT_FALSE(spirv.empty());
     EXPECT_EQ(spirv.front(), 0x0723'0203U);  // SPIR-V's magic
@@ -77,7 +88,10 @@ void ExpectValid(const std::vector<std::uint32_t>& spirv, const std::string& nam
         out.write(reinterpret_cast<const char*>(spirv.data()),
                   static_cast<std::streamsize>(spirv.size() * sizeof(std::uint32_t)));
     }
-    const std::array<std::string, 4> args = {"spirv-val", "--target-env", "vulkan1.3", path.string()};
+    // The recompiler reads constant buffers as arrays of 4-byte words: the device enables
+    // uniformBufferStandardLayout for them.
+    const std::array<std::string, 5> args = {"spirv-val", "--target-env", "vulkan1.3",
+                                             "--uniform-buffer-standard-layout", path.string()};
     const biwa::Result<int> result = biwa::platform::RunProgram(args);
     std::filesystem::remove(path);
     if (!result) {
@@ -102,6 +116,28 @@ TEST(TranslateTest, TranslatesAVertexProgramThatOnlyExits) {
         biwa::shader::Translate({.stage = Stage::kVertex, .bytes = code});
     ASSERT_TRUE(translated) << translated.error();
     ExpectValid(translated->spirv, "vertex");
+}
+
+// A program's stages read constant buffers at bindings that follow on from stage to stage. The sizes
+// read are in whole 16-byte rows: a word at 0x10 is 0x20 bytes.
+TEST(TranslateTest, GivesAProgramsConstantBuffersBindingsOfTheirOwn) {
+    const std::vector<std::byte> vertex =
+        Program(kVertexHeader, 0,
+                {MovCbuf(0, 3, 0x10), Mov32i(1, 0), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), AstPosition(0), kExit});
+    const std::vector<std::byte> fragment = Program(
+        kFragmentHeader, 0xF, {MovCbuf(0, 1, 0), MovCbuf(1, 3, 0x24), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), kExit});
+    const std::array<biwa::shader::StageCode, 2> stages = {
+        biwa::shader::StageCode{.stage = Stage::kVertex, .bytes = vertex},
+        biwa::shader::StageCode{.stage = Stage::kFragment, .bytes = fragment}};
+    const biwa::Result<std::vector<biwa::shader::Translated>> program = biwa::shader::TranslateProgram(stages);
+    ASSERT_TRUE(program) << program.error();
+    ASSERT_EQ(program->size(), 2U);
+    using biwa::shader::ConstantBuffer;
+    EXPECT_EQ((*program)[0].constant_buffers, (std::vector<ConstantBuffer>{{.index = 3, .binding = 0, .size = 0x20}}));
+    EXPECT_EQ((*program)[1].constant_buffers, (std::vector<ConstantBuffer>{{.index = 1, .binding = 1, .size = 0x10},
+                                                                           {.index = 3, .binding = 2, .size = 0x30}}));
+    ExpectValid((*program)[0].spirv, "program_vertex");
+    ExpectValid((*program)[1].spirv, "program_fragment");
 }
 
 // What the recompiler does not handle stops at the instruction: the stage, its offset from the

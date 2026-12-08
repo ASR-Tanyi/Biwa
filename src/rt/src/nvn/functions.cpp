@@ -1232,7 +1232,7 @@ std::string StageName(std::uint32_t type) {
 // stage the recompiler cannot translate stops there, saying where.
 [[noreturn]] void StopAtGameShaders(State& state, std::int32_t count, Address stages, std::uint64_t stride,
                                     std::string_view function) {
-    std::string translated;
+    std::vector<shader::StageCode> codes;
     for (std::int32_t i = 0; i < count; ++i) {
         const auto data = Load<Address>(stages + (stride * static_cast<std::uint64_t>(i)));
         const State::PoolOffset code = state.PoolAt(data, shader::kCodeOffset, function);
@@ -1245,14 +1245,20 @@ std::string StageName(std::uint32_t type) {
         if (type != kVertexType && type != kFragmentType) {
             Stop(std::format("{}: {} shaders are not translated yet", function, StageName(type)));
         }
-        const Result<shader::Translated> spirv =
-            shader::Translate({.stage = type == kVertexType ? shader::Stage::kVertex : shader::Stage::kFragment,
-                               .bytes = code.pool->storage().subspan(code.offset)});
-        if (!spirv) {
-            Stop(std::format("{}: {}", function, spirv.error().message()));
+        codes.push_back({.stage = type == kVertexType ? shader::Stage::kVertex : shader::Stage::kFragment,
+                         .bytes = code.pool->storage().subspan(code.offset)});
+    }
+    const Result<std::vector<shader::Translated>> program = shader::TranslateProgram(codes);
+    if (!program) {
+        Stop(std::format("{}: {}", function, program.error().message()));
+    }
+    std::string translated;
+    for (const shader::Translated& stage : *program) {
+        translated += std::format("{}{} {} words", translated.empty() ? "" : ", ",
+                                  stage.stage == shader::Stage::kVertex ? "vertex" : "fragment", stage.spirv.size());
+        for (const shader::ConstantBuffer& buffer : stage.constant_buffers) {
+            translated += std::format(" (c{}: {} bytes)", buffer.index, buffer.size);
         }
-        translated +=
-            std::format("{}{} {} words", translated.empty() ? "" : ", ", StageName(type), spirv->spirv.size());
     }
     Stop(std::format("{}: the game's shaders translate to SPIR-V ({}) but are not drawn with yet", function,
                      translated));

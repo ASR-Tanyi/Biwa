@@ -32,13 +32,28 @@ struct StageCode {
     std::span<const std::byte> bytes;
 };
 
-struct Translated {
-    std::vector<std::uint32_t> spirv;
+// A constant buffer a stage reads: the GPU's slot c[index], at this binding of descriptor set 0,
+// and how many bytes from its start the stage reads.
+struct ConstantBuffer {
+    std::uint32_t index = 0;
+    std::uint32_t binding = 0;
+    std::uint32_t size = 0;
+
+    bool operator==(const ConstantBuffer&) const = default;
 };
 
-// Translates one stage to SPIR-V for Vulkan 1.3. Code the recompiler does not handle fails with
-// Errc::kUnsupported, naming the stage, the instruction's offset, its word and its opcode:
+struct Translated {
+    Stage stage = Stage::kVertex;
+    std::vector<std::uint32_t> spirv;
+    std::vector<ConstantBuffer> constant_buffers;  // by index
+};
+
+// Translates the stages of one program to SPIR-V for Vulkan 1.3. Their descriptor bindings follow
+// on from stage to stage, so no two stages share one. Code the recompiler does not handle fails
+// with Errc::kUnsupported, naming the stage, the instruction's offset, its word and its opcode:
 // "fragment, at 0x88: 0x… (OPCODE): <the recompiler's message>".
+Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stages);
+// One stage on its own: its bindings start at 0.
 Result<Translated> Translate(const StageCode& code);
 
 }  // namespace biwa::shader

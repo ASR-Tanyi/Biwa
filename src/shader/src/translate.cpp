@@ -7,7 +7,10 @@
 #include <cstring>
 #include <format>
 #include <optional>
+#include <span>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
@@ -23,6 +26,7 @@
 #include "shader_recompiler/object_pool.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
+#include "shader_recompiler/shader_info.h"
 
 namespace biwa::shader {
 namespace {
@@ -134,30 +138,73 @@ std::string Where(Stage stage, const Environment& environment) {
     return text;
 }
 
+// Constant buffers are the only resources Biwa binds for now.
+void RequireOnlyConstantBuffers(const Shader::Info& info) {
+    if (!info.storage_buffers_descriptors.empty()) {
+        throw Shader::NotImplementedException("storage buffers (global memory)");
+    }
+    if (!info.texture_descriptors.empty() || !info.texture_buffer_descriptors.empty()) {
+        throw Shader::NotImplementedException("textures");
+    }
+    if (!info.image_descriptors.empty() || !info.image_buffer_descriptors.empty()) {
+        throw Shader::NotImplementedException("images");
+    }
+}
+
 }  // namespace
 
-Result<Translated> Translate(const StageCode& code) {
-    std::optional<Environment> environment;
-    try {
-        environment.emplace(code);
-        Shader::ObjectPool<Shader::Maxwell::Flow::Block> flow_blocks;
-        Shader::ObjectPool<Shader::IR::Inst> instructions;
-        Shader::ObjectPool<Shader::IR::Block> blocks;
-        Shader::Maxwell::Flow::CFG flow(*environment, flow_blocks, static_cast<std::uint32_t>(kCodeOffset));
-        const Shader::HostTranslateInfo host{.support_float64 = false,
-                                             .support_float16 = false,
-                                             .support_int64 = true,
-                                             .min_ssbo_alignment = 16,
-                                             .support_conditional_barrier = true};
-        Shader::IR::Program program = Shader::Maxwell::TranslateProgram(instructions, blocks, *environment, flow, host);
-        const Shader::RuntimeInfo runtime{};
-        Shader::Maxwell::ConvertLegacyToGeneric(program, runtime);
-        Shader::Backend::Bindings bindings;
-        return Translated{.spirv = Shader::Backend::SPIRV::EmitSPIRV(VulkanProfile(), runtime, program, bindings)};
-    } catch (const Shader::Exception& error) {
-        const std::string where = environment ? Where(code.stage, *environment) : std::string(StageName(code.stage));
-        return Fail(Errc::kUnsupported, std::format("{}: {}", where, error.what()));
+Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stages) {
+    std::vector<Translated> translated;
+    translated.reserve(stages.size());
+    Shader::Backend::Bindings bindings;
+    for (const StageCode& code : stages) {
+        std::optional<Environment> environment;
+        try {
+            environment.emplace(code);
+            Shader::ObjectPool<Shader::Maxwell::Flow::Block> flow_blocks;
+            Shader::ObjectPool<Shader::IR::Inst> instructions;
+            Shader::ObjectPool<Shader::IR::Block> blocks;
+            Shader::Maxwell::Flow::CFG flow(*environment, flow_blocks, static_cast<std::uint32_t>(kCodeOffset));
+            const Shader::HostTranslateInfo host{.support_float64 = false,
+                                                 .support_float16 = false,
+                                                 .support_int64 = true,
+                                                 .min_ssbo_alignment = 16,
+                                                 .support_conditional_barrier = true};
+            Shader::IR::Program program =
+                Shader::Maxwell::TranslateProgram(instructions, blocks, *environment, flow, host);
+            const Shader::RuntimeInfo runtime{};
+            Shader::Maxwell::ConvertLegacyToGeneric(program, runtime);
+            RequireOnlyConstantBuffers(program.info);
+            // The constant buffers take the bindings from here on, in index order (as the
+            // recompiler's SPIR-V back end gives them out).
+            std::uint32_t binding = bindings.unified;
+            std::vector<ConstantBuffer> constant_buffers;
+            for (const Shader::ConstantBufferDescriptor& buffer : program.info.constant_buffer_descriptors) {
+                for (std::uint32_t i = 0; i < buffer.count; ++i) {
+                    constant_buffers.push_back({.index = buffer.index + i,
+                                                .binding = binding++,
+                                                .size = program.info.constant_buffer_used_sizes[buffer.index + i]});
+                }
+            }
+            translated.push_back(
+                {.stage = code.stage,
+                 .spirv = Shader::Backend::SPIRV::EmitSPIRV(VulkanProfile(), runtime, program, bindings),
+                 .constant_buffers = std::move(constant_buffers)});
+        } catch (const Shader::Exception& error) {
+            const std::string where =
+                environment ? Where(code.stage, *environment) : std::string(StageName(code.stage));
+            return Fail(Errc::kUnsupported, std::format("{}: {}", where, error.what()));
+        }
     }
+    return translated;
+}
+
+Result<Translated> Translate(const StageCode& code) {
+    Result<std::vector<Translated>> translated = TranslateProgram(std::span(&code, 1));
+    if (!translated) {
+        return std::unexpected(std::move(translated).error());
+    }
+    return std::move(translated->front());
 }
 
 }  // namespace biwa::shader
