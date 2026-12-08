@@ -1440,6 +1440,19 @@ std::uint64_t CommandBufferEndRecording(Nvn& nvn, Address buffer) {
     return handle;
 }
 
+// A list the game is done with. Its command buffer's finalisation may have freed it already; the
+// GPU keeps what it still runs.
+void DeviceFinalizeCommandHandle(Nvn& nvn, Address device, std::uint64_t handle) {
+    constexpr std::string_view kFunction = "nvnDeviceFinalizeCommandHandle";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    state.Get<Device>(Kind::kDevice, device, kFunction);
+    if (handle == 0 || handle >= state.next_handle) {
+        Stop(std::format("{}: {:#x} is not a handle a command buffer gave", kFunction, handle));
+    }
+    state.lists.erase(handle);
+}
+
 // The list `buffer` records (Stop when it is not recording); under the state's lock.
 gpu::CommandList& Recording(State& state, Address buffer, std::string_view function) {
     CommandBuffer& commands = state.Get<CommandBuffer>(Kind::kCommandBuffer, buffer, function);
@@ -2423,6 +2436,7 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnProgramFinalize", ProgramFinalize),
     BIWA_NVN("nvnProgramSetShaders", ProgramSetShaders),
     BIWA_NVN("nvnProgramSetShadersExt", ProgramSetShadersExt),
+    BIWA_NVN("nvnDeviceFinalizeCommandHandle", DeviceFinalizeCommandHandle),
     BIWA_NVN("nvnCommandBufferInitialize", CommandBufferInitialize),
     BIWA_NVN("nvnCommandBufferFinalize", CommandBufferFinalize),
     BIWA_NVN("nvnCommandBufferAddCommandMemory", CommandBufferAddCommandMemory),

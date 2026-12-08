@@ -1321,6 +1321,30 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
     EXPECT_EQ(bound->vertex(), biwa::gpu::Shader::kCornerTriangle);
 }
 
+// A command handle the game finalises is gone: calling it stops, as does finalising one no command
+// buffer gave; finalising one whose command buffer is finalised does nothing.
+TEST_F(NvnTest, FinalizesCommandHandles) {
+    const std::uint64_t device = Device();
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    const std::uint64_t first = Call("nvnCommandBufferEndRecording", {commands});
+    Call("nvnCommandBufferBeginRecording", {commands});
+    const std::uint64_t second = Call("nvnCommandBufferEndRecording", {commands});
+    Call("nvnDeviceFinalizeCommandHandle", {device, first});
+    const std::uint64_t handles = At(0x200);
+    sem_write(handles, 8, first);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    EXPECT_EQ(Stops("nvnCommandBufferCallCommands", {commands, 1, handles}),
+              std::format("[nvn] nvnCommandBufferCallCommands: {:#x} is not a recorded command list", first));
+    EXPECT_EQ(
+        Stops("nvnDeviceFinalizeCommandHandle", {device, second + 1}),
+        std::format("[nvn] nvnDeviceFinalizeCommandHandle: {:#x} is not a handle a command buffer gave", second + 1));
+    Call("nvnCommandBufferFinalize", {commands});
+    Call("nvnDeviceFinalizeCommandHandle", {device, second});
+    EXPECT_FALSE(nvn_->state().lists.contains(second));
+}
+
 // The draw path as a game's first draws take it: vertex attributes, streams and buffers, the
 // viewports, scissors and depth range, indexed draws; fixed-function state left off records
 // nothing, and turned on stops, as Biwa does not draw with it yet.
