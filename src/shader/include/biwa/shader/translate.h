@@ -63,12 +63,20 @@ struct Translated {
     std::vector<std::uint32_t> inputs;             // the generic attributes it reads, as locations
 };
 
+// The clip-space depth range the game's device uses (NVNdepthMode): Vulkan's, near at 0, or
+// OpenGL's, near at -w, which the vertex stage converts to Vulkan's as it writes the position.
+enum class DepthMode : std::uint8_t {
+    kNearIsZero,
+    kNearIsMinusW,
+};
+
 // Translates the stages of one program, in pipeline order, to SPIR-V for Vulkan 1.3. Their
 // descriptor bindings follow on from stage to stage, so no two stages share one, and each stage
 // after the first receives what the one before it writes. Code the recompiler does not handle fails
 // with Errc::kUnsupported, naming the stage, the instruction's offset, its word and its opcode:
 // "fragment, at 0x88: 0x… (OPCODE): <the recompiler's message>".
-Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stages);
+Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stages,
+                                                 DepthMode depth = DepthMode::kNearIsZero);
 // One stage on its own: its bindings start at 0.
 Result<Translated> Translate(const StageCode& code);
 

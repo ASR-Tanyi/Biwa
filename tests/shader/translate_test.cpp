@@ -85,6 +85,21 @@ TEST(TranslateTest, ReadsTheVertexAttributesTheDrawFeeds) {
     ExpectValid(unfed->spirv, "vertex_unfed");
 }
 
+// With OpenGL's depth range, the vertex stage converts the depth it writes to Vulkan's.
+TEST(TranslateTest, ConvertsTheDepthOfOpenGlsDepthRange) {
+    const std::vector<std::byte> code =
+        StageBytes(kVertexHeader, 0,
+                   {Mov32i(0, 0), Mov32i(1, 0), Mov32i(2, Bits(0.5F)), Mov32i(3, Bits(1.0F)), AstPosition(0), kExit});
+    const std::array<biwa::shader::StageCode, 1> stages = {
+        biwa::shader::StageCode{.stage = Stage::kVertex, .bytes = code}};
+    const auto zero = biwa::shader::TranslateProgram(stages);
+    const auto minus_w = biwa::shader::TranslateProgram(stages, biwa::shader::DepthMode::kNearIsMinusW);
+    ASSERT_TRUE(zero) << zero.error();
+    ASSERT_TRUE(minus_w) << minus_w.error();
+    EXPECT_GT(minus_w->front().spirv.size(), zero->front().spirv.size());  // the conversion's instructions
+    ExpectValid(minus_w->front().spirv, "vertex_minus_w");
+}
+
 // A fragment program reads what the vertex program writes: generic attribute 0 here, which it
 // does not read when the vertex program leaves it out.
 TEST(TranslateTest, PassesWhatTheVertexStageWritesToTheFragmentStage) {

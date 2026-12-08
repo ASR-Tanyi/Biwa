@@ -192,7 +192,7 @@ Shader::RuntimeInfo RuntimeFor(const StageCode& code, const std::optional<Previo
 
 }  // namespace
 
-Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stages) {
+Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stages, DepthMode depth) {
     std::vector<Translated> translated;
     translated.reserve(stages.size());
     Shader::Backend::Bindings bindings;
@@ -212,7 +212,9 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
                                                  .support_conditional_barrier = true};
             Shader::IR::Program program =
                 Shader::Maxwell::TranslateProgram(instructions, blocks, *environment, flow, host);
-            const Shader::RuntimeInfo runtime = RuntimeFor(code, previous);
+            Shader::RuntimeInfo runtime = RuntimeFor(code, previous);
+            // The vertex stage is the last before rasterization: it places the depth.
+            runtime.convert_depth_mode = code.stage == Stage::kVertex && depth == DepthMode::kNearIsMinusW;
             Shader::Maxwell::ConvertLegacyToGeneric(program, runtime);
             RequireOnlyConstantBuffers(program.info);
             // The constant buffers take the bindings from here on, in index order (as the
