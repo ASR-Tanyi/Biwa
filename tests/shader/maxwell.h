@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+// Synthetic Maxwell programs for tests, encoded instruction by instruction and laid out as an NVN
+// game gives them (biwa::shader::StageCode).
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+#include "biwa/shader/translate.h"
+
+namespace biwa::test::maxwell {
+
+// The program header's first word: its type, version 3, the stage, and what a retail game's carry.
+inline constexpr std::uint32_t kVertexHeader = 0x0206'0461;    // VTG, vertex
+inline constexpr std::uint32_t kFragmentHeader = 0x0006'5462;  // PS, fragment, MRT enabled
+inline constexpr std::size_t kOmapTarget = 0x48;               // in a fragment header: the output components
+
+// Instructions, predicated on PT (always): MOV32I Rd, imm32 (all four bytes), EXIT, NOP, B2R.
+inline constexpr std::uint64_t kPt = std::uint64_t{7} << 16;
+inline constexpr std::uint64_t Mov32i(std::uint32_t reg, std::uint32_t imm) {
+    return (std::uint64_t{0x010} << 52) | (std::uint64_t{imm} << 20) | kPt | (std::uint64_t{0xF} << 12) | reg;
+}
+// MOV Rd, c[index][offset]; AST Rsrc..Rsrc+3 into the position (attribute offset 0x70).
+inline constexpr std::uint64_t MovCbuf(std::uint32_t reg, std::uint32_t index, std::uint32_t offset) {
+    return (std::uint64_t{0x4C98} << 48) | (std::uint64_t{0xF} << 39) | (std::uint64_t{index} << 34) |
+           (std::uint64_t{offset / 4} << 20) | kPt | reg;
+}
+inline constexpr std::uint64_t kRz = 255;
+inline constexpr std::uint64_t Ast(std::uint32_t reg, std::uint32_t offset) {
+    return (std::uint64_t{0xEFF0} << 48) | (std::uint64_t{3} << 47) | (kRz << 39) | (std::uint64_t{offset} << 20) |
+           (kRz << 8) | kPt | reg;
+}
+inline constexpr std::uint64_t AstPosition(std::uint32_t reg) { return Ast(reg, 0x70); }
+// AST Rsrc..Rsrc+3 into the attribute at `offset`; IPA Rd, a[offset] (passed through as it is).
+inline constexpr std::uint64_t Ipa(std::uint32_t reg, std::uint32_t offset) {
+    return (std::uint64_t{0xE0} << 56) | (std::uint64_t{offset / 4} << 30) | (kRz << 20) | (kRz << 8) | kPt | reg;
+}
+// ALD Rd..Rd+n-1, a[offset]: n words of an attribute (generic attribute i is at 0x80 + 0x10 * i).
+inline constexpr std::uint64_t Ald(std::uint32_t reg, std::uint32_t offset, std::uint32_t words) {
+    return (std::uint64_t{0xEFD8} << 48) | (std::uint64_t{words - 1} << 47) | (kRz << 39) |
+           (std::uint64_t{offset} << 20) | (kRz << 8) | kPt | reg;
+}
+inline constexpr std::uint64_t kExit = 0xE300'0000'0007'000F;  // flow test T
+inline constexpr std::uint64_t kNop = 0x50B0'0000'0007'0F00;
+inline constexpr std::uint64_t kB2r = (std::uint64_t{0xF0B8} << 48) | kPt;
+inline constexpr std::uint64_t kSchedule = 0x001F'8000'FC00'07E0;  // ignored by the recompiler
+
+inline std::uint32_t Bits(float value) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+
+// NVN's 0x30 bytes, the header, then the instructions in bundles of a scheduling word and three
+// instructions.
+inline std::vector<std::byte> StageBytes(std::uint32_t header, std::uint32_t omap_target,
+                                         const std::vector<std::uint64_t>& code) {
+    std::vector<std::byte> bytes(biwa::shader::kCodeOffset);
+    std::memcpy(bytes.data() + biwa::shader::kProgramHeaderOffset, &header, sizeof header);
+    std::memcpy(bytes.data() + biwa::shader::kProgramHeaderOffset + kOmapTarget, &omap_target, sizeof omap_target);
+    const auto put = [&](std::uint64_t word) {
+        const std::size_t at = bytes.size();
+        bytes.resize(at + sizeof word);
+        std::memcpy(bytes.data() + at, &word, sizeof word);
+    };
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        if (i % 3 == 0) {
+            put(kSchedule);
+        }
+        put(code[i]);
+    }
+    while (bytes.size() % 32 != 0) {
+        put(kNop);
+    }
+    return bytes;
+}
+
+}  // namespace biwa::test::maxwell

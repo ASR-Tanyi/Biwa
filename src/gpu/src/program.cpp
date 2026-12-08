@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
-// Programs on the device: Biwa's own shaders as shader modules, a layout with push descriptors for
-// the uniform buffers they read, and a graphics pipeline per set of colour target formats, with dynamic
-// rendering and the viewport and scissor as dynamic state.
+// Programs on the device: their shaders (Biwa's own, or translated) as shader modules, a layout with
+// push descriptors for the uniform buffers they read, and a graphics pipeline per set of colour
+// target formats and vertex input, with dynamic rendering and the viewport and scissor as dynamic
+// state.
 
 #include <algorithm>
 #include <array>
@@ -43,16 +44,82 @@ VkShaderStageFlags StageFlags(Stage stage) {
     return stage == Stage::kVertex ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
 }
 
-Result<VkShaderModule> MakeModule(const Core& core, const BuiltinShader& shader) {
-    const VkShaderModuleCreateInfo info{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-                                        .codeSize = shader.spirv.size_bytes(),
-                                        .pCode = shader.spirv.data()};
+Result<VkShaderModule> MakeModule(const Core& core, std::span<const std::uint32_t> spirv, std::string_view name) {
+    const VkShaderModuleCreateInfo info{
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = spirv.size_bytes(), .pCode = spirv.data()};
     VkShaderModule module = VK_NULL_HANDLE;
     if (const VkResult result = core.vk.vkCreateShaderModule(core.device, &info, nullptr, &module);
         result != VK_SUCCESS) {
-        return std::unexpected(VulkanError(std::format("vkCreateShaderModule ({})", shader.source), result));
+        return std::unexpected(VulkanError(std::format("vkCreateShaderModule ({})", name), result));
     }
     return module;
+}
+
+// One stage of a program, Biwa's own or translated, as the device makes it.
+struct StageSource {
+    Stage stage = Stage::kVertex;
+    std::span<const std::uint32_t> spirv;
+    std::string_view name;
+    std::vector<ProgramBacking::Uniform> uniforms;
+    std::vector<StageConstants> constants;
+    std::span<const std::uint32_t> inputs;
+};
+
+Result<std::array<StageSource, kStages>> SourcesOf(const Program& program) {
+    if (const auto& translated = program.translated(); translated) {
+        std::array<StageSource, kStages> sources;
+        for (std::uint32_t i = 0; i < kStages; ++i) {
+            const TranslatedStage& stage = translated->at(i);
+            StageSource& source = sources.at(i);
+            source.stage = static_cast<Stage>(i);
+            source.spirv = stage.spirv;
+            source.name = source.stage == Stage::kVertex ? "translated vertex shader" : "translated fragment shader";
+            for (const StageUniform& uniform : stage.uniforms) {
+                if (uniform.index >= kUniformBuffersPerStage) {
+                    return Fail(Errc::kInvalidArgument, std::format("a {} reading uniform buffer {} of {}", source.name,
+                                                                    uniform.index, kUniformBuffersPerStage));
+                }
+                source.uniforms.push_back({.stage = source.stage, .index = uniform.index, .binding = uniform.binding});
+            }
+            for (const StageConstants& constants : stage.constants) {
+                const std::uint64_t pool_size = constants.pool ? constants.pool->storage().size() : 0;
+                if (constants.offset > pool_size || constants.size > pool_size - constants.offset) {
+                    return Fail(Errc::kInvalidArgument,
+                                std::format("a {}'s constants: {:#x} bytes at {:#x} of a pool "
+                                            "of {:#x}",
+                                            source.name, constants.size, constants.offset, pool_size));
+                }
+            }
+            source.constants = stage.constants;
+            source.inputs = stage.inputs;
+        }
+        return sources;
+    }
+    const BuiltinShader* const vertex = program.vertex() ? FindShader(*program.vertex()) : nullptr;
+    const BuiltinShader* const fragment = program.fragment() ? FindShader(*program.fragment()) : nullptr;
+    if (vertex == nullptr || vertex->stage != Stage::kVertex || fragment == nullptr ||
+        fragment->stage != Stage::kFragment) {
+        const auto number = [](std::optional<Shader> shader) { return shader ? static_cast<int>(*shader) : 0; };
+        return Fail(Errc::kInvalidArgument,
+                    std::format("a program of shaders {} and {}, not a vertex and a fragment one",
+                                number(program.vertex()), number(program.fragment())));
+    }
+    std::array<StageSource, kStages> sources;
+    bool reading = false;
+    for (const BuiltinShader* shader : {vertex, fragment}) {
+        StageSource& source = sources.at(static_cast<std::uint32_t>(shader->stage));
+        source.stage = shader->stage;
+        source.spirv = shader->spirv;
+        source.name = shader->source;
+        if (shader->reads_uniforms) {
+            if (reading) {
+                return Fail(Errc::kInvalidArgument, "a program whose two shaders read uniform buffers at one binding");
+            }
+            reading = true;
+            source.uniforms.push_back({.stage = shader->stage, .index = shader->uniform_index, .binding = 0});
+        }
+    }
+    return sources;
 }
 
 }  // namespace
@@ -88,42 +155,48 @@ Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& pr
         }
         return backing;
     }
-    const BuiltinShader* const vertex = FindShader(program.vertex());
-    const BuiltinShader* const fragment = FindShader(program.fragment());
-    if (vertex == nullptr || vertex->stage != Stage::kVertex || fragment == nullptr ||
-        fragment->stage != Stage::kFragment) {
-        return Fail(Errc::kInvalidArgument,
-                    std::format("a program of shaders {} and {}, not a vertex and a fragment one",
-                                static_cast<int>(program.vertex()), static_cast<int>(program.fragment())));
+    Result<std::array<StageSource, kStages>> sources = SourcesOf(program);
+    if (!sources) {
+        return std::unexpected(std::move(sources).error());
     }
     auto backing = std::make_unique<ProgramBacking>();
     backing->core = core;
     std::vector<VkDescriptorSetLayoutBinding> bindings;
-    for (const BuiltinShader* shader : {vertex, fragment}) {
-        if (!shader->reads_uniforms) {
-            continue;
+    const auto take = [&](std::uint32_t binding, Stage stage) -> Status {
+        if (std::ranges::any_of(bindings, [&](const auto& taken) { return taken.binding == binding; })) {
+            return Fail(Errc::kInvalidArgument,
+                        std::format("a program reading two uniform buffers at binding {}", binding));
         }
-        if (!backing->uniforms.empty()) {
-            return Fail(Errc::kInvalidArgument, "a program whose two shaders read uniform buffers at one binding");
-        }
-        backing->uniforms.push_back({.stage = shader->stage, .index = shader->uniform_index, .binding = 0});
-        bindings.push_back({.binding = 0,
+        bindings.push_back({.binding = binding,
                             .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                             .descriptorCount = 1,
-                            .stageFlags = StageFlags(shader->stage)});
+                            .stageFlags = StageFlags(stage)});
+        return {};
+    };
+    for (const StageSource& source : *sources) {
+        for (const ProgramBacking::Uniform& uniform : source.uniforms) {
+            if (Status taken = take(uniform.binding, source.stage); !taken) {
+                return std::unexpected(std::move(taken).error());
+            }
+            backing->uniforms.push_back(uniform);
+        }
+        for (const StageConstants& constants : source.constants) {
+            if (Status taken = take(constants.binding, source.stage); !taken) {
+                return std::unexpected(std::move(taken).error());
+            }
+            backing->constants.push_back(constants);
+        }
     }
+    backing->inputs.assign(sources->front().inputs.begin(), sources->front().inputs.end());
 
     const VolkDeviceTable& vk = core->vk;
-    Result<VkShaderModule> vertex_module = MakeModule(*core, *vertex);
-    if (!vertex_module) {
-        return std::unexpected(std::move(vertex_module).error());
+    for (const StageSource& source : *sources) {
+        Result<VkShaderModule> module = MakeModule(*core, source.spirv, source.name);
+        if (!module) {
+            return std::unexpected(std::move(module).error());
+        }
+        (source.stage == Stage::kVertex ? backing->vertex : backing->fragment) = *module;
     }
-    backing->vertex = *vertex_module;
-    Result<VkShaderModule> fragment_module = MakeModule(*core, *fragment);
-    if (!fragment_module) {
-        return std::unexpected(std::move(fragment_module).error());
-    }
-    backing->fragment = *fragment_module;
     const VkDescriptorSetLayoutCreateInfo set_info{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                                    .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
                                                    .bindingCount = static_cast<std::uint32_t>(bindings.size()),
@@ -166,10 +239,27 @@ VkFormat VulkanFormat(Format format) {
     return VK_FORMAT_R8G8B8A8_UNORM;
 }
 
-Result<VkPipeline> PipelineFor(ProgramBacking& program, const std::vector<VkFormat>& formats) {
-    if (const auto found = program.pipelines.find(formats); found != program.pipelines.end()) {
+VkFormat VulkanFormat(VertexFormat format) {
+    switch (format) {
+        case VertexFormat::kFloat1:
+            return VK_FORMAT_R32_SFLOAT;
+        case VertexFormat::kFloat2:
+            return VK_FORMAT_R32G32_SFLOAT;
+        case VertexFormat::kFloat3:
+            return VK_FORMAT_R32G32B32_SFLOAT;
+        case VertexFormat::kRgba8Unorm:
+            return VK_FORMAT_R8G8B8A8_UNORM;
+        case VertexFormat::kFloat4:
+            break;
+    }
+    return VK_FORMAT_R32G32B32A32_SFLOAT;
+}
+
+Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) {
+    if (const auto found = program.pipelines.find(key); found != program.pipelines.end()) {
         return found->second;
     }
+    const std::vector<VkFormat>& formats = key.formats;
     const auto targets = static_cast<std::uint32_t>(formats.size());
     const std::array<VkPipelineShaderStageCreateInfo, 2> stages = {{
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -181,8 +271,26 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, const std::vector<VkForm
          .module = program.fragment,
          .pName = "main"},
     }};
+    std::vector<VkVertexInputBindingDescription> vertex_bindings;
+    vertex_bindings.reserve(key.vertex.streams.size());
+    for (const auto& [binding, stream] : key.vertex.streams) {
+        vertex_bindings.push_back(
+            {.binding = binding, .stride = stream.stride, .inputRate = VK_VERTEX_INPUT_RATE_VERTEX});
+    }
+    std::vector<VkVertexInputAttributeDescription> vertex_attributes;
+    vertex_attributes.reserve(key.vertex.attributes.size());
+    for (const VertexAttribute& attribute : key.vertex.attributes) {
+        vertex_attributes.push_back({.location = attribute.location,
+                                     .binding = attribute.stream,
+                                     .format = VulkanFormat(attribute.format),
+                                     .offset = attribute.offset});
+    }
     const VkPipelineVertexInputStateCreateInfo vertex_input{
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = static_cast<std::uint32_t>(vertex_bindings.size()),
+        .pVertexBindingDescriptions = vertex_bindings.data(),
+        .vertexAttributeDescriptionCount = static_cast<std::uint32_t>(vertex_attributes.size()),
+        .pVertexAttributeDescriptions = vertex_attributes.data()};
     const VkPipelineInputAssemblyStateCreateInfo assembly{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
         .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
@@ -230,7 +338,7 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, const std::vector<VkForm
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkCreateGraphicsPipelines", result));
     }
-    program.pipelines.emplace(formats, pipeline);
+    program.pipelines.emplace(key, pipeline);
     return pipeline;
 }
 

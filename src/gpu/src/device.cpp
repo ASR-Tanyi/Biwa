@@ -99,6 +99,10 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device) {
         features12.timelineSemaphore == VK_FALSE) {
         return std::unexpected("no dynamic rendering, synchronization2 or timeline semaphores");
     }
+    // Translated shaders read uniform buffers as arrays of 4-byte words (docs/design/07-shaders.md).
+    if (features12.uniformBufferStandardLayout == VK_FALSE) {
+        return std::unexpected("no uniformBufferStandardLayout");
+    }
 
     vkGetPhysicalDeviceQueueFamilyProperties(device, &count, nullptr);
     std::vector<VkQueueFamilyProperties> families(count);
@@ -263,9 +267,15 @@ Result<std::unique_ptr<Device>> Device::Create() {
                                                 .dynamicRendering = VK_TRUE};
     VkPhysicalDeviceVulkan12Features features12{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                                 .pNext = &features13,
+                                                .uniformBufferStandardLayout = VK_TRUE,
                                                 .timelineSemaphore = VK_TRUE};
+    // Robust buffer access: a game's draw that reads past its vertex or uniform buffers reads
+    // zeros or bytes inside them, not other memory (every Vulkan device supports it).
+    const VkPhysicalDeviceFeatures2 features{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                             .pNext = &features12,
+                                             .features = {.robustBufferAccess = VK_TRUE}};
     const VkDeviceCreateInfo device_info{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-                                         .pNext = &features12,
+                                         .pNext = &features,
                                          .queueCreateInfoCount = 1,
                                          .pQueueCreateInfos = &queue_info,
                                          .enabledExtensionCount = static_cast<std::uint32_t>(kExtensions.size()),

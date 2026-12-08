@@ -4,11 +4,13 @@
 #pragma once
 
 #include <array>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -118,18 +120,45 @@ enum class Shader : std::uint8_t {
 // The stage `shader` is for, or none when it names none of Biwa's shaders.
 [[nodiscard]] std::optional<Stage> StageOf(Shader shader);
 
-// A program: a vertex and a fragment shader.
+// A uniform buffer a translated stage reads at `binding` of descriptor set 0: the one bound at
+// `index` of its stage (BindUniformBuffer).
+struct StageUniform {
+    std::uint32_t index = 0;
+    std::uint32_t binding = 0;
+};
+// Constants a translated stage carries with it, read at `binding` as a uniform buffer: `size` bytes
+// of a pool from `offset`.
+struct StageConstants {
+    std::uint32_t binding = 0;
+    std::shared_ptr<Pool> pool{};
+    std::uint64_t offset = 0;
+    std::uint64_t size = 0;
+};
+// A stage translated to SPIR-V (biwa::shader), and what it reads.
+struct TranslatedStage {
+    std::vector<std::uint32_t> spirv{};
+    std::vector<StageUniform> uniforms{};
+    std::vector<StageConstants> constants{};
+    std::vector<std::uint32_t> inputs{};  // a vertex stage's: the vertex attribute locations it reads
+};
+
+// A program: a vertex and a fragment shader, Biwa's own or translated.
 class Program {
    public:
     Program(Shader vertex, Shader fragment) : vertex_(vertex), fragment_(fragment) {}
-    [[nodiscard]] Shader vertex() const { return vertex_; }
-    [[nodiscard]] Shader fragment() const { return fragment_; }
+    Program(TranslatedStage vertex, TranslatedStage fragment) : translated_{{std::move(vertex), std::move(fragment)}} {}
+    // Biwa's own shaders, if it uses them.
+    [[nodiscard]] std::optional<Shader> vertex() const { return vertex_; }
+    [[nodiscard]] std::optional<Shader> fragment() const { return fragment_; }
+    // The translated stages, vertex then fragment, if it has them.
+    [[nodiscard]] const std::optional<std::array<TranslatedStage, kStages>>& translated() const { return translated_; }
 
     std::unique_ptr<Backing> backing;  // the device's; only the device touches it
 
    private:
-    Shader vertex_;
-    Shader fragment_;
+    std::optional<Shader> vertex_;
+    std::optional<Shader> fragment_;
+    std::optional<std::array<TranslatedStage, kStages>> translated_;
 };
 
 struct CommandList;
@@ -210,14 +239,65 @@ struct SetScissor {
     std::int32_t width = 0;
     std::int32_t height = 0;
 };
+// The formats vertex attributes are read in; each reaches the shader as floats.
+enum class VertexFormat : std::uint8_t {
+    kFloat1,
+    kFloat2,
+    kFloat3,
+    kFloat4,
+    kRgba8Unorm,
+};
+inline constexpr std::uint32_t kVertexAttributes = 16;
+inline constexpr std::uint32_t kVertexStreams = 16;
+// A vertex attribute: the shader's location, read `offset` bytes into each vertex of a stream.
+struct VertexAttribute {
+    std::uint32_t location = 0;
+    std::uint32_t stream = 0;
+    std::uint32_t offset = 0;
+    VertexFormat format = VertexFormat::kFloat4;
+    auto operator<=>(const VertexAttribute&) const = default;
+};
+// A vertex stream: vertices `stride` bytes apart.
+struct VertexStream {
+    std::uint32_t stride = 0;
+    auto operator<=>(const VertexStream&) const = default;
+};
+// The vertex attributes later draws read, and the streams they read them from, by index.
+struct SetVertexAttributes {
+    std::vector<VertexAttribute> attributes{};
+};
+struct SetVertexStreams {
+    std::vector<VertexStream> streams{};
+};
+// The vertex buffer of stream `stream`: `size` bytes of a pool from `offset`.
+struct BindVertexBuffer {
+    std::uint32_t stream = 0;
+    std::shared_ptr<Pool> pool{};
+    std::uint64_t offset = 0;
+    std::uint64_t size = 0;
+};
 enum class Primitive : std::uint8_t {
     kTriangles,
 };
-// Draws `count` vertices from `first`, with no vertex buffers yet.
+// Draws `count` vertices from `first`.
 struct Draw {
     Primitive primitive = Primitive::kTriangles;
     std::uint32_t first = 0;
     std::uint32_t count = 0;
+};
+enum class IndexType : std::uint8_t {
+    kU8,
+    kU16,
+    kU32,
+};
+// Draws the vertices `count` indices name, read from a pool from `offset`, each plus `base_vertex`.
+struct DrawIndexed {
+    Primitive primitive = Primitive::kTriangles;
+    IndexType type = IndexType::kU32;
+    std::uint32_t count = 0;
+    std::shared_ptr<Pool> pool{};
+    std::uint64_t offset = 0;
+    std::int32_t base_vertex = 0;
 };
 // Runs another list here.
 struct Call {
@@ -225,7 +305,8 @@ struct Call {
 };
 
 using Command = std::variant<SetRenderTargets, ClearColor, UpdateBuffer, CopyTextureToBuffer, ClearTexture, BlitTexture,
-                             Barrier, BindProgram, BindUniformBuffer, SetViewport, SetScissor, Draw, Call>;
+                             Barrier, BindProgram, BindUniformBuffer, SetViewport, SetScissor, SetVertexAttributes,
+                             SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

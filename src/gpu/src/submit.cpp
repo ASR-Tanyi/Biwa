@@ -28,6 +28,9 @@ namespace {
 
 constexpr std::uint64_t kLargestUpdate = 65536;  // vkCmdUpdateBuffer's limit
 constexpr int kDeepestCall = 64;
+// What every Vulkan device allows: maxVertexInputAttributeOffset and maxVertexInputBindingStride.
+constexpr std::uint32_t kMostVertexOffset = 2047;
+constexpr std::uint32_t kMostVertexStride = 2048;
 constexpr VkImageSubresourceRange kColor{.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1};
 
 // How an image in a layout is used: what a barrier waits for before leaving it and makes the image
@@ -168,6 +171,36 @@ Result<PoolBacking*> BufferOf(const std::shared_ptr<Core>& core, Pool& pool) {
     return made;
 }
 
+// The pools a program's constants are in.
+void CollectPools(const Program& program, std::set<Pool*>& pools) {
+    if (program.translated()) {
+        for (const TranslatedStage& stage : *program.translated()) {
+            for (const StageConstants& constants : stage.constants) {
+                pools.insert(constants.pool.get());
+            }
+        }
+    }
+}
+
+// The pools the state left by earlier submissions reads.
+void CollectPools(const Device::Impl::State& state, std::set<Pool*>& pools) {
+    if (state.program) {
+        CollectPools(*state.program, pools);
+    }
+    for (const auto& stage : state.uniforms) {
+        for (const std::optional<BindUniformBuffer>& bound : stage) {
+            if (bound) {
+                pools.insert(bound->pool.get());
+            }
+        }
+    }
+    for (const std::optional<BindVertexBuffer>& bound : state.vertex_buffers) {
+        if (bound) {
+            pools.insert(bound->pool.get());
+        }
+    }
+}
+
 // Every pool the lists name, each once.
 void CollectPools(const CommandList& list, std::set<const CommandList*>& seen, std::set<Pool*>& pools) {
     if (!seen.insert(&list).second) {
@@ -180,6 +213,12 @@ void CollectPools(const CommandList& list, std::set<const CommandList*>& seen, s
             pools.insert(copy->pool.get());
         } else if (const auto* uniforms = std::get_if<BindUniformBuffer>(&command)) {
             pools.insert(uniforms->pool.get());
+        } else if (const auto* program = std::get_if<BindProgram>(&command)) {
+            CollectPools(*program->program, pools);
+        } else if (const auto* vertices = std::get_if<BindVertexBuffer>(&command)) {
+            pools.insert(vertices->pool.get());
+        } else if (const auto* draw = std::get_if<DrawIndexed>(&command)) {
+            pools.insert(draw->pool.get());
         } else if (const auto* call = std::get_if<Call>(&command)) {
             CollectPools(*call->list, seen, pools);
         }
@@ -424,74 +463,202 @@ class Translator {
         return {};
     }
 
+    Status Do(const SetVertexAttributes& set, int /*depth*/) {
+        if (set.attributes.size() > kVertexAttributes) {
+            return Fail(Errc::kUnsupported, std::format("{} vertex attributes", set.attributes.size()));
+        }
+        for (const VertexAttribute& attribute : set.attributes) {
+            if (attribute.location >= kVertexAttributes || attribute.stream >= kVertexStreams ||
+                attribute.offset > kMostVertexOffset ||
+                std::ranges::count(set.attributes, attribute.location, &VertexAttribute::location) > 1) {
+                return Fail(Errc::kInvalidArgument,
+                            std::format("a vertex attribute at location {}, {} bytes into stream {}",
+                                        attribute.location, attribute.offset, attribute.stream));
+            }
+        }
+        impl_.state.vertex_attributes = set.attributes;
+        return {};
+    }
+
+    Status Do(const SetVertexStreams& set, int /*depth*/) {
+        if (set.streams.size() > kVertexStreams) {
+            return Fail(Errc::kUnsupported, std::format("{} vertex streams", set.streams.size()));
+        }
+        for (const VertexStream& stream : set.streams) {
+            if (stream.stride > kMostVertexStride) {
+                return Fail(Errc::kUnsupported, std::format("vertices {} bytes apart", stream.stride));
+            }
+        }
+        impl_.state.vertex_streams = set.streams;
+        return {};
+    }
+
+    Status Do(const BindVertexBuffer& bind, int /*depth*/) {
+        const std::uint64_t pool_size = bind.pool ? bind.pool->storage().size() : 0;
+        if (bind.stream >= kVertexStreams || bind.offset > pool_size || bind.size > pool_size - bind.offset) {
+            return Fail(Errc::kInvalidArgument, std::format("vertex buffer {}: {:#x} bytes at {:#x} of a pool of {:#x}",
+                                                            bind.stream, bind.size, bind.offset, pool_size));
+        }
+        impl_.state.vertex_buffers.at(bind.stream) = bind;
+        return {};
+    }
+
     Status Do(const Draw& draw, int /*depth*/) {
-        if (!impl_.state.program) {
-            return Fail(Errc::kInvalidArgument, "a draw with no program bound");
-        }
-        if (!impl_.state.viewport || !impl_.state.scissor) {
-            return Fail(Errc::kInvalidArgument, "a draw before the viewport and the scissor were set");
-        }
-        if (draw.primitive != Primitive::kTriangles) {
-            return Fail(Errc::kUnsupported, "a draw of other primitives than triangles");
-        }
-        Result<ProgramBacking*> program = ProgramOf(impl_.core, *impl_.state.program);
-        if (!program) {
-            return std::unexpected(std::move(program).error());
-        }
-        std::vector<VkDescriptorBufferInfo> buffers;
-        std::vector<VkWriteDescriptorSet> writes;
-        buffers.reserve((*program)->uniforms.size());
-        for (const ProgramBacking::Uniform& uniform : (*program)->uniforms) {
-            const std::optional<BindUniformBuffer>& bound =
-                impl_.state.uniforms.at(static_cast<std::uint32_t>(uniform.stage)).at(uniform.index);
-            if (!bound) {
-                return Fail(Errc::kInvalidArgument, std::format("a draw with no uniform buffer at index {} of stage {}",
-                                                                uniform.index, static_cast<int>(uniform.stage)));
-            }
-            Result<PoolBacking*> buffer = BufferOf(impl_.core, *bound->pool);
-            if (!buffer) {
-                return std::unexpected(std::move(buffer).error());
-            }
-            buffers.push_back({.buffer = (*buffer)->buffer, .offset = bound->offset, .range = bound->size});
-            writes.push_back({.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                              .dstBinding = uniform.binding,
-                              .descriptorCount = 1,
-                              .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                              .pBufferInfo = &buffers.back()});
-        }
-        if (Status begun = BeginRendering(); !begun) {
-            return begun;
-        }
-        std::vector<VkFormat> formats;
-        formats.reserve(impl_.state.targets.size());
-        for (const std::shared_ptr<Texture>& target : impl_.state.targets) {
-            formats.push_back(VulkanFormat(target->desc().format));
-        }
-        Result<VkPipeline> pipeline = PipelineFor(**program, formats);
-        if (!pipeline) {
-            return std::unexpected(std::move(pipeline).error());
-        }
-        vk_.vkCmdBindPipeline(commands_, VK_PIPELINE_BIND_POINT_GRAPHICS, *pipeline);
-        const VkViewport viewport{.x = static_cast<float>(impl_.state.viewport->x),
-                                  .y = static_cast<float>(impl_.state.viewport->y),
-                                  .width = static_cast<float>(impl_.state.viewport->width),
-                                  .height = static_cast<float>(impl_.state.viewport->height),
-                                  .minDepth = 0.0F,
-                                  .maxDepth = 1.0F};
-        vk_.vkCmdSetViewport(commands_, 0, 1, &viewport);
-        const VkRect2D scissor{.offset = {impl_.state.scissor->x, impl_.state.scissor->y},
-                               .extent = {static_cast<std::uint32_t>(impl_.state.scissor->width),
-                                          static_cast<std::uint32_t>(impl_.state.scissor->height)}};
-        vk_.vkCmdSetScissor(commands_, 0, 1, &scissor);
-        if (!writes.empty()) {
-            vk_.vkCmdPushDescriptorSetKHR(commands_, VK_PIPELINE_BIND_POINT_GRAPHICS, (*program)->layout, 0,
-                                          static_cast<std::uint32_t>(writes.size()), writes.data());
+        if (Status ready = BeginDraw(draw.primitive); !ready) {
+            return ready;
         }
         vk_.vkCmdDraw(commands_, draw.count, 1, draw.first, 0);
         return {};
     }
 
+    Status Do(const DrawIndexed& draw, int /*depth*/) {
+        const std::uint64_t pool_size = draw.pool ? draw.pool->storage().size() : 0;
+        const std::uint64_t index_size = draw.type == IndexType::kU32 ? 4 : draw.type == IndexType::kU16 ? 2 : 1;
+        if (draw.offset > pool_size || std::uint64_t{draw.count} * index_size > pool_size - draw.offset ||
+            draw.offset % index_size != 0) {
+            return Fail(Errc::kInvalidArgument, std::format("{} indices of {} bytes at {:#x} of a pool of {:#x}",
+                                                            draw.count, index_size, draw.offset, pool_size));
+        }
+        if (draw.type == IndexType::kU8) {
+            return Fail(Errc::kUnsupported, "a draw with 8-bit indices");
+        }
+        Result<PoolBacking*> buffer = BufferOf(impl_.core, *draw.pool);
+        if (!buffer) {
+            return std::unexpected(std::move(buffer).error());
+        }
+        if (Status ready = BeginDraw(draw.primitive); !ready) {
+            return ready;
+        }
+        vk_.vkCmdBindIndexBuffer(commands_, (*buffer)->buffer, draw.offset,
+                                 draw.type == IndexType::kU32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+        vk_.vkCmdDrawIndexed(commands_, draw.count, 1, 0, draw.base_vertex, 0);
+        return {};
+    }
+
     Status Do(const Call& call, int depth) { return Run(*call.list, depth + 1); }
+
+    // Everything a draw needs but its vertices: the pipeline for the program, the targets and the
+    // vertex input; the viewport and scissor; the uniform buffers and the vertex buffers.
+    Status BeginDraw(Primitive primitive) {
+        const Device::Impl::State& state = impl_.state;
+        if (!state.program) {
+            return Fail(Errc::kInvalidArgument, "a draw with no program bound");
+        }
+        if (!state.viewport || !state.scissor) {
+            return Fail(Errc::kInvalidArgument, "a draw before the viewport and the scissor were set");
+        }
+        if (primitive != Primitive::kTriangles) {
+            return Fail(Errc::kUnsupported, "a draw of other primitives than triangles");
+        }
+        Result<ProgramBacking*> program = ProgramOf(impl_.core, *state.program);
+        if (!program) {
+            return std::unexpected(std::move(program).error());
+        }
+        std::vector<VkDescriptorBufferInfo> buffers;
+        std::vector<VkWriteDescriptorSet> writes;
+        buffers.reserve((*program)->uniforms.size() + (*program)->constants.size());
+        const auto write = [&](Pool& pool, std::uint64_t offset, std::uint64_t size, std::uint32_t binding) -> Status {
+            Result<PoolBacking*> buffer = BufferOf(impl_.core, pool);
+            if (!buffer) {
+                return std::unexpected(std::move(buffer).error());
+            }
+            buffers.push_back({.buffer = (*buffer)->buffer, .offset = offset, .range = size});
+            writes.push_back({.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                              .dstBinding = binding,
+                              .descriptorCount = 1,
+                              .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                              .pBufferInfo = &buffers.back()});
+            return {};
+        };
+        for (const ProgramBacking::Uniform& uniform : (*program)->uniforms) {
+            const std::optional<BindUniformBuffer>& bound =
+                state.uniforms.at(static_cast<std::uint32_t>(uniform.stage)).at(uniform.index);
+            if (!bound) {
+                return Fail(Errc::kInvalidArgument, std::format("a draw with no uniform buffer at index {} of stage {}",
+                                                                uniform.index, static_cast<int>(uniform.stage)));
+            }
+            if (Status written = write(*bound->pool, bound->offset, bound->size, uniform.binding); !written) {
+                return written;
+            }
+        }
+        for (const StageConstants& constants : (*program)->constants) {
+            if (constants.offset % impl_.core->uniform_alignment != 0) {
+                return Fail(Errc::kUnsupported, std::format("a program's constants at {:#x} of a pool, which the "
+                                                            "device needs aligned to {:#x}",
+                                                            constants.offset, impl_.core->uniform_alignment));
+            }
+            if (Status written = write(*constants.pool, constants.offset, constants.size, constants.binding);
+                !written) {
+                return written;
+            }
+        }
+        PipelineKey key;
+        std::vector<VkBuffer> vertex_buffers;
+        std::vector<VkDeviceSize> vertex_offsets;
+        for (const std::uint32_t location : (*program)->inputs) {
+            const auto attribute = std::ranges::find(state.vertex_attributes, location, &VertexAttribute::location);
+            if (attribute == state.vertex_attributes.end()) {
+                return Fail(Errc::kInvalidArgument,
+                            std::format("a draw whose vertex shader reads location {}, where no vertex attribute is",
+                                        location));
+            }
+            key.vertex.attributes.push_back(*attribute);
+            if (std::ranges::none_of(key.vertex.streams,
+                                     [&](const auto& stream) { return stream.first == attribute->stream; })) {
+                if (attribute->stream >= state.vertex_streams.size()) {
+                    return Fail(Errc::kInvalidArgument, std::format("a draw reading vertex stream {} of {}",
+                                                                    attribute->stream, state.vertex_streams.size()));
+                }
+                const std::optional<BindVertexBuffer>& bound = state.vertex_buffers.at(attribute->stream);
+                if (!bound || bound->size == 0) {
+                    return Fail(Errc::kInvalidArgument,
+                                std::format("a draw with no vertex buffer for stream {}", attribute->stream));
+                }
+                Result<PoolBacking*> buffer = BufferOf(impl_.core, *bound->pool);
+                if (!buffer) {
+                    return std::unexpected(std::move(buffer).error());
+                }
+                key.vertex.streams.emplace_back(attribute->stream, state.vertex_streams.at(attribute->stream));
+                vertex_buffers.push_back((*buffer)->buffer);
+                vertex_offsets.push_back(bound->offset);
+            }
+        }
+        if (Status begun = BeginRendering(); !begun) {
+            return begun;
+        }
+        key.formats.reserve(state.targets.size());
+        for (const std::shared_ptr<Texture>& target : state.targets) {
+            key.formats.push_back(VulkanFormat(target->desc().format));
+        }
+        Result<VkPipeline> pipeline = PipelineFor(**program, key);
+        if (!pipeline) {
+            return std::unexpected(std::move(pipeline).error());
+        }
+        vk_.vkCmdBindPipeline(commands_, VK_PIPELINE_BIND_POINT_GRAPHICS, *pipeline);
+        const VkViewport viewport{.x = static_cast<float>(state.viewport->x),
+                                  .y = static_cast<float>(state.viewport->y),
+                                  .width = static_cast<float>(state.viewport->width),
+                                  .height = static_cast<float>(state.viewport->height),
+                                  .minDepth = 0.0F,
+                                  .maxDepth = 1.0F};
+        vk_.vkCmdSetViewport(commands_, 0, 1, &viewport);
+        const VkRect2D scissor{.offset = {state.scissor->x, state.scissor->y},
+                               .extent = {static_cast<std::uint32_t>(state.scissor->width),
+                                          static_cast<std::uint32_t>(state.scissor->height)}};
+        vk_.vkCmdSetScissor(commands_, 0, 1, &scissor);
+        if (!writes.empty()) {
+            vk_.vkCmdPushDescriptorSetKHR(commands_, VK_PIPELINE_BIND_POINT_GRAPHICS, (*program)->layout, 0,
+                                          static_cast<std::uint32_t>(writes.size()), writes.data());
+        }
+        // Bound to the end of their pools: lavapipe leaks an allocation for each draw from buffers
+        // bound with sizes (vkCmdBindVertexBuffers2), which LeakSanitizer reports. A draw reading
+        // past its vertex buffer reads the rest of the pool, as robust buffer access allows.
+        for (std::size_t i = 0; i < vertex_buffers.size(); ++i) {
+            vk_.vkCmdBindVertexBuffers(commands_, key.vertex.streams[i].first, 1, &vertex_buffers[i],
+                                       &vertex_offsets[i]);
+        }
+        return {};
+    }
 
     static Status NoTargets() { return Fail(Errc::kInvalidArgument, "a clear or draw with no render targets"); }
 
@@ -631,9 +798,11 @@ Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const Comma
 
     std::set<const CommandList*> seen;
     std::set<Pool*> pools;
+    CollectPools(impl.state, pools);
     for (const std::shared_ptr<const CommandList>& list : lists) {
         CollectPools(*list, seen, pools);
     }
+    pools.erase(nullptr);  // a command naming no pool fails as it runs
     for (Pool* const pool : pools) {
         Result<PoolBacking*> buffer = BufferOf(impl.core, *pool);
         if (!buffer) {

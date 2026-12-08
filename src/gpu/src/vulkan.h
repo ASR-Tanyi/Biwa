@@ -6,6 +6,7 @@
 #include <volk.h>
 
 #include <array>
+#include <compare>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -14,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "biwa/core/error.h"
@@ -75,8 +77,21 @@ struct PoolBacking final : Backing {
     ~PoolBacking() override;
 };
 
+// The vertex input a pipeline reads: the attributes the vertex stage reads, and the streams they
+// read from, as (binding, stream).
+struct VertexInput {
+    std::vector<VertexAttribute> attributes;
+    std::vector<std::pair<std::uint32_t, VertexStream>> streams;
+    auto operator<=>(const VertexInput&) const = default;
+};
+struct PipelineKey {
+    std::vector<VkFormat> formats;  // the colour targets'
+    VertexInput vertex;
+    auto operator<=>(const PipelineKey&) const = default;
+};
+
 // A program's shader modules and layout (push descriptors, one binding per uniform buffer its
-// shaders read), and a pipeline for each number of RGBA8 colour targets it has drawn to.
+// shaders read), and a pipeline for each set of colour targets and vertex input it has drawn with.
 struct ProgramBacking final : Backing {
     std::shared_ptr<Core> core;
     VkShaderModule vertex = VK_NULL_HANDLE;
@@ -89,17 +104,21 @@ struct ProgramBacking final : Backing {
         std::uint32_t binding = 0;  // the shader's
     };
     std::vector<Uniform> uniforms;
-    std::map<std::vector<VkFormat>, VkPipeline> pipelines;  // by the colour targets' formats
+    std::vector<StageConstants> constants;  // the program's own
+    std::vector<std::uint32_t> inputs;      // the vertex attribute locations the vertex stage reads
+    std::map<PipelineKey, VkPipeline> pipelines;
     ~ProgramBacking() override;
 };
 
 // The program's modules and layout, made the first time a submission draws with it.
 Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& program);
-// Its pipeline for colour targets of `formats`, made the first time it is needed.
-Result<VkPipeline> PipelineFor(ProgramBacking& program, const std::vector<VkFormat>& formats);
+// Its pipeline for `key`, made the first time it is needed.
+Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key);
 
 // A texture format's Vulkan format.
 VkFormat VulkanFormat(Format format);
+// A vertex attribute format's.
+VkFormat VulkanFormat(VertexFormat format);
 
 // Bytes the GPU writes into a pool, copied back to the game's memory when the submission is done.
 struct WriteBack {
@@ -134,6 +153,9 @@ struct Device::Impl {
         std::optional<SetViewport> viewport;
         std::optional<SetScissor> scissor;
         std::array<std::array<std::optional<BindUniformBuffer>, kUniformBuffersPerStage>, kStages> uniforms;
+        std::vector<VertexAttribute> vertex_attributes;
+        std::vector<VertexStream> vertex_streams;
+        std::array<std::optional<BindVertexBuffer>, kVertexStreams> vertex_buffers;
     };
     State state;
 
