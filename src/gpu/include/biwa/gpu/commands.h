@@ -166,12 +166,21 @@ struct CommandList;
 // The colour targets later commands render to.
 struct SetRenderTargets {
     std::vector<std::shared_ptr<Texture>> colors{};
+    std::shared_ptr<Texture> depth_stencil{};  // or none; a depth-stencil format's
 };
 // Clears colour target `index` (`mask`: the channels, red in bit 0).
 struct ClearColor {
     std::uint32_t index = 0;
     std::array<float, 4> color{};
     std::uint32_t mask = 0;
+};
+// Clears the depth-stencil target: its depth (when `write_depth`), and its stencil where
+// `stencil_mask` has bits (all of them or none, so far).
+struct ClearDepthStencil {
+    float depth = 1.0F;
+    bool write_depth = true;
+    std::uint32_t stencil = 0;
+    std::uint32_t stencil_mask = 0xFF;
 };
 // Writes `data` (copied at record time) into a pool, in the GPU's order.
 struct UpdateBuffer {
@@ -232,6 +241,23 @@ struct SetViewport {
     std::int32_t y = 0;
     std::int32_t width = 0;
     std::int32_t height = 0;
+};
+enum class CompareOp : std::uint8_t {
+    kNever,
+    kLess,
+    kEqual,
+    kLessOrEqual,
+    kGreater,
+    kNotEqual,
+    kGreaterOrEqual,
+    kAlways,
+};
+// The depth test later draws make against the depth-stencil target, and whether they write depth
+// (only with the test on, as in NVN and OpenGL).
+struct SetDepthState {
+    bool test = false;
+    bool write = true;
+    CompareOp compare = CompareOp::kLess;
 };
 // The depths the viewport maps the near and far planes to, each in [0, 1].
 struct SetDepthRange {
@@ -309,9 +335,10 @@ struct Call {
     std::shared_ptr<const CommandList> list{};
 };
 
-using Command = std::variant<SetRenderTargets, ClearColor, UpdateBuffer, CopyTextureToBuffer, ClearTexture, BlitTexture,
-                             Barrier, BindProgram, BindUniformBuffer, SetViewport, SetDepthRange, SetScissor,
-                             SetVertexAttributes, SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Call>;
+using Command =
+    std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer, ClearTexture,
+                 BlitTexture, Barrier, BindProgram, BindUniformBuffer, SetViewport, SetDepthRange, SetDepthState,
+                 SetScissor, SetVertexAttributes, SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

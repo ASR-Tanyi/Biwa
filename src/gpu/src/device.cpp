@@ -290,6 +290,11 @@ Result<std::unique_ptr<Device>> Device::Create() {
     core->vk.vkGetDeviceQueue(core->device, core->queue_family, 0, &core->queue);
     vkGetPhysicalDeviceMemoryProperties(core->physical, &core->memory);
     core->uniform_alignment = best->properties.limits.minUniformBufferOffsetAlignment;
+    VkFormatProperties d24s8{};
+    vkGetPhysicalDeviceFormatProperties(core->physical, VK_FORMAT_D24_UNORM_S8_UINT, &d24s8);
+    core->depth_stencil_format = (d24s8.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0
+                                     ? VK_FORMAT_D24_UNORM_S8_UINT
+                                     : VK_FORMAT_D32_SFLOAT_S8_UINT;
 
     auto impl = std::make_unique<Impl>();
     impl->core = core;

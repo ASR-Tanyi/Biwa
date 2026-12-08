@@ -50,10 +50,12 @@ constexpr std::uint64_t kForever = ~std::uint64_t{0};
 constexpr std::uint32_t kSize = 16;
 constexpr std::uint32_t kRedTexel = 0xFF00'00FF;
 constexpr std::uint32_t kBlueTexel = 0xFFFF'0000;
+constexpr std::uint32_t kGreenTexel = 0xFF00'FF00;
 constexpr std::uint64_t kConstants = 0x100;  // the colour, red
 constexpr std::uint64_t kVertices = 0x200;
 constexpr std::uint64_t kIndices = 0x300;
 constexpr std::uint64_t kReadback = 0x400;
+constexpr std::uint64_t kGreenConstants = 0x800;
 
 class TranslatedDrawTest : public ::testing::Test {
    protected:
@@ -66,9 +68,23 @@ class TranslatedDrawTest : public ::testing::Test {
         device_ = std::move(*made);
         ASSERT_EQ(kConstants % device_->uniform_alignment(), 0U);
 
-        // Vertex: position (x, y, 0, 1) from generic attribute 0. Fragment: the colour from c1.
-        const std::vector<std::byte> vertex =
-            StageBytes(kVertexHeader, 0, {Ald(0, 0x80, 2), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), AstPosition(0), kExit});
+        program_ = MakeProgram(2, kConstants);
+        ASSERT_TRUE(program_);
+        Put(kConstants, std::array<float, 4>{1.0F, 0.0F, 0.0F, 1.0F});
+        // Vertex 0 is never drawn (the base vertex skips it); 1-4 are the left half's corners.
+        Put(kVertices, std::array<float, 10>{9.0F, 9.0F, -1.0F, -1.0F, 0.0F, -1.0F, -1.0F, 1.0F, 0.0F, 1.0F});
+        Put(kIndices, std::array<std::uint16_t, 6>{0, 1, 2, 2, 1, 3});
+    }
+
+    // Vertex: position (x, y, 0, 1), or (x, y, z, 1), from generic attribute 0 (`words` of it).
+    // Fragment: the colour in its constants, constant buffer 1, at `constants` of the pool.
+    std::shared_ptr<Program> MakeProgram(std::uint32_t words, std::uint64_t constants) {
+        std::vector<std::uint64_t> code = {Ald(0, 0x80, words)};
+        for (std::uint32_t reg = words; reg < 3; ++reg) {
+            code.push_back(Mov32i(reg, 0));
+        }
+        code.insert(code.end(), {Mov32i(3, Bits(1.0F)), AstPosition(0), kExit});
+        const std::vector<std::byte> vertex = StageBytes(kVertexHeader, 0, code);
         const std::vector<std::byte> fragment = StageBytes(
             kFragmentHeader, 0xF, {MovCbuf(0, 1, 0), MovCbuf(1, 1, 4), MovCbuf(2, 1, 8), MovCbuf(3, 1, 12), kExit});
         biwa::shader::StageCode vertex_code{.stage = biwa::shader::Stage::kVertex, .bytes = vertex};
@@ -76,23 +92,21 @@ class TranslatedDrawTest : public ::testing::Test {
         const std::array<biwa::shader::StageCode, 2> codes = {
             vertex_code, biwa::shader::StageCode{.stage = biwa::shader::Stage::kFragment, .bytes = fragment}};
         biwa::Result<std::vector<biwa::shader::Translated>> translated = biwa::shader::TranslateProgram(codes);
-        ASSERT_TRUE(translated) << translated.error();
+        EXPECT_TRUE(translated) << translated.error();
+        if (!translated) {
+            return nullptr;
+        }
         const biwa::shader::Translated& vertex_stage = (*translated)[0];
         const biwa::shader::Translated& fragment_stage = (*translated)[1];
-        ASSERT_EQ(vertex_stage.inputs, std::vector<std::uint32_t>{0});
-        ASSERT_EQ(fragment_stage.constant_buffers.size(), 1U);
-        program_ = std::make_shared<Program>(
+        EXPECT_EQ(vertex_stage.inputs, std::vector<std::uint32_t>{0});
+        EXPECT_EQ(fragment_stage.constant_buffers.size(), 1U);
+        return std::make_shared<Program>(
             biwa::gpu::TranslatedStage{.spirv = vertex_stage.spirv, .inputs = vertex_stage.inputs},
             biwa::gpu::TranslatedStage{.spirv = fragment_stage.spirv,
-                                       .constants = {{.binding = fragment_stage.constant_buffers[0].binding,
+                                       .constants = {{.binding = fragment_stage.constant_buffers.at(0).binding,
                                                       .pool = pool_,
-                                                      .offset = kConstants,
-                                                      .size = fragment_stage.constant_buffers[0].size}}});
-
-        Put(kConstants, std::array<float, 4>{1.0F, 0.0F, 0.0F, 1.0F});
-        // Vertex 0 is never drawn (the base vertex skips it); 1-4 are the left half's corners.
-        Put(kVertices, std::array<float, 10>{9.0F, 9.0F, -1.0F, -1.0F, 0.0F, -1.0F, -1.0F, 1.0F, 0.0F, 1.0F});
-        Put(kIndices, std::array<std::uint16_t, 6>{0, 1, 2, 2, 1, 3});
+                                                      .offset = constants,
+                                                      .size = fragment_stage.constant_buffers.at(0).size}}});
     }
 
     template <typename T, std::size_t N>
@@ -148,6 +162,61 @@ TEST_F(TranslatedDrawTest, DrawsIndexedVerticesInTheProgramsConstantColour) {
             EXPECT_EQ(Texel(x, y), x < kSize / 2 ? kRedTexel : kBlueTexel) << x << ", " << y;
         }
     }
+}
+
+// A depth-stencil target, cleared to 1, and the depth test: a red quad over the whole target at
+// depth 0.5, then green halves at 0.75 (left: behind it, so not drawn) and 0.25 (right: drawn);
+// then, with the test off, nothing is tested: the left half at 0.75 in green again is drawn.
+TEST_F(TranslatedDrawTest, TestsDepthAgainstADepthStencilTarget) {
+    const std::shared_ptr<Program> green = MakeProgram(3, kGreenConstants);
+    ASSERT_TRUE(green);
+    Put(kGreenConstants, std::array<float, 4>{0.0F, 1.0F, 0.0F, 1.0F});
+    // (x, y, z): the whole target, its left half and its right half, at their depths.
+    Put(kVertices,
+        std::array<float, 36>{-1.0F, -1.0F, 0.5F,  1.0F, -1.0F, 0.5F,  -1.0F, 1.0F, 0.5F,  1.0F, 1.0F, 0.5F,
+                              -1.0F, -1.0F, 0.75F, 0.0F, -1.0F, 0.75F, -1.0F, 1.0F, 0.75F, 0.0F, 1.0F, 0.75F,
+                              0.0F,  -1.0F, 0.25F, 1.0F, -1.0F, 0.25F, 0.0F,  1.0F, 0.25F, 1.0F, 1.0F, 0.25F});
+    const auto depth = std::make_shared<Texture>(
+        biwa::gpu::TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
+    const auto quad = [&](std::int32_t base_vertex) {
+        return DrawIndexed{
+            .type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices, .base_vertex = base_vertex};
+    };
+    const std::vector<biwa::gpu::Command> commands = {
+        SetRenderTargets{.colors = {texture_}, .depth_stencil = depth},
+        ClearColor{.color = {0.0F, 0.0F, 1.0F, 1.0F}, .mask = 0xF},
+        biwa::gpu::ClearDepthStencil{.depth = 1.0F},
+        SetViewport{.width = kSize, .height = kSize},
+        SetScissor{.width = kSize, .height = kSize},
+        SetVertexAttributes{.attributes = {{.location = 0, .format = VertexFormat::kFloat3}}},
+        SetVertexStreams{.streams = {{.stride = 12}}},
+        BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = 144},
+        biwa::gpu::SetDepthState{.test = true, .write = true, .compare = biwa::gpu::CompareOp::kLess},
+        BindProgram{.program = MakeProgram(3, kConstants)},
+        quad(0),
+        BindProgram{.program = green},
+        quad(4),
+        quad(8),
+        CopyTextureToBuffer{.texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback}};
+    biwa::Result<std::uint64_t> number = Submit(commands);
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            EXPECT_EQ(Texel(x, y), x < kSize / 2 ? kRedTexel : kGreenTexel) << x << ", " << y;
+        }
+    }
+
+    number = Submit({biwa::gpu::SetDepthState{.test = false}, quad(4),
+                     CopyTextureToBuffer{
+                         .texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback}});
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Texel(0, 0), kGreenTexel);
+    EXPECT_EQ(Texel(kSize - 1, 0), kGreenTexel);
+
+    EXPECT_FALSE(Submit({biwa::gpu::ClearDepthStencil{.stencil_mask = 0xF}}));
+    EXPECT_FALSE(Submit({SetRenderTargets{.colors = {depth}}}));
 }
 
 TEST_F(TranslatedDrawTest, RefusesDrawsWithoutTheVerticesTheProgramReads) {

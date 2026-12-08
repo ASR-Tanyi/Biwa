@@ -44,6 +44,9 @@ Use UseOf(VkImageLayout layout) {
         case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
             return {VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                     VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT};
+        case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+            return {VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
         case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
             return {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT};
         case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
@@ -66,9 +69,8 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     if (desc.width == 0 || desc.height == 0) {
         return Fail(Errc::kInvalidArgument, std::format("a texture of {} x {}", desc.width, desc.height));
     }
+    const bool depth_stencil = desc.format == Format::kDepth24Stencil8;
     switch (desc.format) {
-        case Format::kDepth24Stencil8:
-            return Fail(Errc::kUnsupported, "depth-stencil textures are not handled yet");
         case Format::kBc1RgbaSrgb:
         case Format::kBc4Unorm:
         case Format::kBc5Snorm:
@@ -77,20 +79,27 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
         case Format::kRgba8Srgb:
         case Format::kR11G11B10Float:
         case Format::kR8Unorm:
+        case Format::kDepth24Stencil8:
             break;
     }
     const VolkDeviceTable& vk = core->vk;
     auto backing = std::make_unique<TextureBacking>();
     backing->core = core;
+    const VkFormat format = depth_stencil ? core->depth_stencil_format : VulkanFormat(desc.format);
+    const VkImageUsageFlags attachment =
+        depth_stencil ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (depth_stencil) {
+        backing->aspects = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+    }
     const VkImageCreateInfo image_info{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                                        .imageType = VK_IMAGE_TYPE_2D,
-                                       .format = VulkanFormat(desc.format),
+                                       .format = format,
                                        .extent = {desc.width, desc.height, 1},
                                        .mipLevels = 1,
                                        .arrayLayers = 1,
                                        .samples = VK_SAMPLE_COUNT_1_BIT,
                                        .tiling = VK_IMAGE_TILING_OPTIMAL,
-                                       .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                       .usage = attachment | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                                 VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                                        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
                                        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
@@ -109,11 +118,12 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkBindImageMemory", result));
     }
-    const VkImageViewCreateInfo view_info{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                                          .image = backing->image,
-                                          .viewType = VK_IMAGE_VIEW_TYPE_2D,
-                                          .format = VulkanFormat(desc.format),
-                                          .subresourceRange = kColor};
+    const VkImageViewCreateInfo view_info{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = backing->image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = format,
+        .subresourceRange = {.aspectMask = backing->aspects, .levelCount = 1, .layerCount = 1}};
     if (const VkResult result = vk.vkCreateImageView(core->device, &view_info, nullptr, &backing->view);
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkCreateImageView", result));
@@ -121,6 +131,14 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     TextureBacking* const made = backing.get();
     texture.backing = std::move(backing);
     return made;
+}
+
+// The texture's image, for a transfer that handles colour images only so far.
+Result<TextureBacking*> ColorImageOf(const std::shared_ptr<Core>& core, Texture& texture) {
+    if (texture.desc().format == Format::kDepth24Stencil8) {
+        return Fail(Errc::kUnsupported, "clears, blits and copies of depth-stencil textures are not handled yet");
+    }
+    return ImageOf(core, texture);
 }
 
 // The pool's buffer, made the first time a submission names the pool.
@@ -259,8 +277,43 @@ class Translator {
 
    private:
     Status Do(const SetRenderTargets& set, int /*depth*/) {
+        const auto is_depth = [](const std::shared_ptr<Texture>& texture) {
+            return texture->desc().format == Format::kDepth24Stencil8;
+        };
+        if (std::ranges::any_of(set.colors, is_depth) || (set.depth_stencil && !is_depth(set.depth_stencil))) {
+            return Fail(Errc::kInvalidArgument, "a depth-stencil texture as a colour target, or the reverse");
+        }
         EndRendering();
         impl_.state.targets = set.colors;
+        impl_.state.depth_target = set.depth_stencil;
+        return {};
+    }
+
+    Status Do(const ClearDepthStencil& clear, int /*depth*/) {
+        if (!impl_.state.depth_target) {
+            return Fail(Errc::kInvalidArgument, "a depth-stencil clear with no depth-stencil target");
+        }
+        if (clear.stencil_mask != 0 && (clear.stencil_mask & 0xFF) != 0xFF) {
+            return Fail(Errc::kUnsupported,
+                        std::format("a stencil clear of some bits only (mask {:#x})", clear.stencil_mask));
+        }
+        const VkImageAspectFlags aspects = (clear.write_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : 0U) |
+                                           (clear.stencil_mask != 0 ? VK_IMAGE_ASPECT_STENCIL_BIT : 0U);
+        if (aspects == 0) {
+            return {};
+        }
+        if (Status begun = BeginRendering(); !begun) {
+            return begun;
+        }
+        const VkClearAttachment attachment{
+            .aspectMask = aspects, .clearValue = {.depthStencil = {.depth = clear.depth, .stencil = clear.stencil}}};
+        const VkClearRect rect{.rect = {.offset = {0, 0}, .extent = extent_}, .baseArrayLayer = 0, .layerCount = 1};
+        vk_.vkCmdClearAttachments(commands_, 1, &attachment, 1, &rect);
+        return {};
+    }
+
+    Status Do(const SetDepthState& set, int /*depth*/) {
+        impl_.state.depth = set;
         return {};
     }
 
@@ -317,7 +370,7 @@ class Translator {
     }
 
     Status Do(const ClearTexture& clear, int /*depth*/) {
-        Result<TextureBacking*> image = ImageOf(impl_.core, *clear.texture);
+        Result<TextureBacking*> image = ColorImageOf(impl_.core, *clear.texture);
         if (!image) {
             return std::unexpected(std::move(image).error());
         }
@@ -343,11 +396,11 @@ class Translator {
         if (blit.source == blit.destination) {
             return Fail(Errc::kUnsupported, "a blit within one texture");
         }
-        Result<TextureBacking*> source = ImageOf(impl_.core, *blit.source);
+        Result<TextureBacking*> source = ColorImageOf(impl_.core, *blit.source);
         if (!source) {
             return std::unexpected(std::move(source).error());
         }
-        Result<TextureBacking*> destination = ImageOf(impl_.core, *blit.destination);
+        Result<TextureBacking*> destination = ColorImageOf(impl_.core, *blit.destination);
         if (!destination) {
             return std::unexpected(std::move(destination).error());
         }
@@ -388,7 +441,7 @@ class Translator {
             return Fail(Errc::kInvalidArgument,
                         std::format("a copy of {:#x} bytes to {:#x} of a pool of {:#x}", size, copy.offset, pool_size));
         }
-        Result<TextureBacking*> image = ImageOf(impl_.core, *copy.texture);
+        Result<TextureBacking*> image = ColorImageOf(impl_.core, *copy.texture);
         if (!image) {
             return std::unexpected(std::move(image).error());
         }
@@ -640,6 +693,9 @@ class Translator {
         for (const std::shared_ptr<Texture>& target : state.targets) {
             key.formats.push_back(VulkanFormat(target->desc().format));
         }
+        if (state.depth_target) {
+            key.depth_stencil = impl_.core->depth_stencil_format;
+        }
         Result<VkPipeline> pipeline = PipelineFor(**program, key);
         if (!pipeline) {
             return std::unexpected(std::move(pipeline).error());
@@ -656,6 +712,10 @@ class Translator {
                                .extent = {static_cast<std::uint32_t>(state.scissor->width),
                                           static_cast<std::uint32_t>(state.scissor->height)}};
         vk_.vkCmdSetScissor(commands_, 0, 1, &scissor);
+        vk_.vkCmdSetDepthTestEnable(commands_, state.depth.test ? VK_TRUE : VK_FALSE);
+        vk_.vkCmdSetDepthWriteEnable(commands_, state.depth.test && state.depth.write ? VK_TRUE : VK_FALSE);
+        vk_.vkCmdSetDepthCompareOp(commands_, static_cast<VkCompareOp>(state.depth.compare));
+        vk_.vkCmdSetStencilTestEnable(commands_, VK_FALSE);
         if (!writes.empty()) {
             vk_.vkCmdPushDescriptorSetKHR(commands_, VK_PIPELINE_BIND_POINT_GRAPHICS, (*program)->layout, 0,
                                           static_cast<std::uint32_t>(writes.size()), writes.data());
@@ -677,7 +737,7 @@ class Translator {
         if (rendering_) {
             return {};
         }
-        if (impl_.state.targets.empty()) {
+        if (impl_.state.targets.empty() && !impl_.state.depth_target) {
             return NoTargets();
         }
         std::vector<VkRenderingAttachmentInfo> attachments;
@@ -696,11 +756,29 @@ class Translator {
             extent_.width = std::min(extent_.width, target->desc().width);
             extent_.height = std::min(extent_.height, target->desc().height);
         }
+        VkRenderingAttachmentInfo depth_stencil{};
+        if (const std::shared_ptr<Texture>& target = impl_.state.depth_target; target) {
+            Result<TextureBacking*> image = ImageOf(impl_.core, *target);
+            if (!image) {
+                return std::unexpected(std::move(image).error());
+            }
+            Transition(**image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+            depth_stencil = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+                             .imageView = (*image)->view,
+                             .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                             .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+                             .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+            extent_.width = std::min(extent_.width, target->desc().width);
+            extent_.height = std::min(extent_.height, target->desc().height);
+        }
+        const bool has_depth = depth_stencil.imageView != VK_NULL_HANDLE;
         const VkRenderingInfo info{.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
                                    .renderArea = {.offset = {0, 0}, .extent = extent_},
                                    .layerCount = 1,
                                    .colorAttachmentCount = static_cast<std::uint32_t>(attachments.size()),
-                                   .pColorAttachments = attachments.data()};
+                                   .pColorAttachments = attachments.data(),
+                                   .pDepthAttachment = has_depth ? &depth_stencil : nullptr,
+                                   .pStencilAttachment = has_depth ? &depth_stencil : nullptr};
         vk_.vkCmdBeginRendering(commands_, &info);
         rendering_ = true;
         return {};
@@ -722,17 +800,18 @@ class Translator {
         }
         const Use before = UseOf(image.layout);
         const Use after = UseOf(layout);
-        const VkImageMemoryBarrier2 barrier{.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-                                            .srcStageMask = before.stage,
-                                            .srcAccessMask = before.access,
-                                            .dstStageMask = after.stage,
-                                            .dstAccessMask = after.access,
-                                            .oldLayout = image.layout,
-                                            .newLayout = layout,
-                                            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                                            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                                            .image = image.image,
-                                            .subresourceRange = kColor};
+        const VkImageMemoryBarrier2 barrier{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+            .srcStageMask = before.stage,
+            .srcAccessMask = before.access,
+            .dstStageMask = after.stage,
+            .dstAccessMask = after.access,
+            .oldLayout = image.layout,
+            .newLayout = layout,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = image.image,
+            .subresourceRange = {.aspectMask = image.aspects, .levelCount = 1, .layerCount = 1}};
         const VkDependencyInfo dependency{
             .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier};
         vk_.vkCmdPipelineBarrier2(commands_, &dependency);

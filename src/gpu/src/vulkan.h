@@ -44,6 +44,9 @@ struct Core {
     VkQueue queue = VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory{};
     VkDeviceSize uniform_alignment = 256;  // minUniformBufferOffsetAlignment
+    // Depth-stencil textures' format: D24S8 where the device renders to it, else D32FS8 (every
+    // device renders to one of the two).
+    VkFormat depth_stencil_format = VK_FORMAT_D24_UNORM_S8_UINT;
 
     Core() = default;
     ~Core();
@@ -64,6 +67,7 @@ struct TextureBacking final : Backing {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageAspectFlags aspects = VK_IMAGE_ASPECT_COLOR_BIT;
     ~TextureBacking() override;
 };
 
@@ -85,7 +89,8 @@ struct VertexInput {
     auto operator<=>(const VertexInput&) const = default;
 };
 struct PipelineKey {
-    std::vector<VkFormat> formats;  // the colour targets'
+    std::vector<VkFormat> formats;                 // the colour targets'
+    VkFormat depth_stencil = VK_FORMAT_UNDEFINED;  // the depth-stencil target's, if any
     VertexInput vertex;
     auto operator<=>(const PipelineKey&) const = default;
 };
@@ -149,6 +154,8 @@ struct Device::Impl {
     // GPU's state does (a submission refused keeps none of what it set).
     struct State {
         std::vector<std::shared_ptr<Texture>> targets;
+        std::shared_ptr<Texture> depth_target;
+        SetDepthState depth;
         std::shared_ptr<Program> program;
         std::optional<SetViewport> viewport;
         SetDepthRange depth_range;

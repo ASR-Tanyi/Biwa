@@ -312,13 +312,20 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) 
     const VkPipelineColorBlendStateCreateInfo blend{.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
                                                     .attachmentCount = targets,
                                                     .pAttachments = blend_attachments.data()};
-    constexpr std::array<VkDynamicState, 2> kDynamic = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    // The depth state is dynamic (Vulkan 1.3's core extended dynamic state): set at each draw.
+    const VkPipelineDepthStencilStateCreateInfo depth_stencil{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    constexpr std::array<VkDynamicState, 6> kDynamic = {
+        VK_DYNAMIC_STATE_VIEWPORT,           VK_DYNAMIC_STATE_SCISSOR,          VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
+        VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE};
     const VkPipelineDynamicStateCreateInfo dynamic{.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
                                                    .dynamicStateCount = static_cast<std::uint32_t>(kDynamic.size()),
                                                    .pDynamicStates = kDynamic.data()};
     const VkPipelineRenderingCreateInfo rendering{.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
                                                   .colorAttachmentCount = targets,
-                                                  .pColorAttachmentFormats = formats.data()};
+                                                  .pColorAttachmentFormats = formats.data(),
+                                                  .depthAttachmentFormat = key.depth_stencil,
+                                                  .stencilAttachmentFormat = key.depth_stencil};
     const VkGraphicsPipelineCreateInfo info{.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
                                             .pNext = &rendering,
                                             .stageCount = static_cast<std::uint32_t>(stages.size()),
@@ -328,6 +335,7 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) 
                                             .pViewportState = &viewport,
                                             .pRasterizationState = &rasterization,
                                             .pMultisampleState = &multisample,
+                                            .pDepthStencilState = &depth_stencil,
                                             .pColorBlendState = &blend,
                                             .pDynamicState = &dynamic,
                                             .layout = program.layout};
