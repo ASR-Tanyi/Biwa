@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "adapter.h"
+#include "biwa/gpu/block_linear.h"
 #include "biwa/shader/translate.h"
 #include "services/services.h"
 #include "state.h"
@@ -44,8 +45,6 @@ constexpr Address kBuilderSettings = 0x8;
 constexpr std::uint32_t kTarget2D = 1;
 constexpr std::uint32_t kTarget3D = 2;
 // Block-linear layout: GOBs of 64 bytes by 8 rows, stacked into blocks up to 16 GOBs (log2 4) high.
-constexpr std::uint64_t kGobWidth = 64;
-constexpr std::uint64_t kGobHeight = 8;
 constexpr std::uint8_t kMaxBlockHeight = 4;
 constexpr std::uint64_t kPoolAlignment = 0x1000;
 constexpr std::uint64_t kTextureAlignment = 0x200;
@@ -632,43 +631,26 @@ gpu::Format TextureFormat(std::uint32_t format, std::string_view function) { ret
 std::uint64_t AlignUp(std::uint64_t value, std::uint64_t alignment) {
     return (value + alignment - 1) / alignment * alignment;
 }
-// The block height (log2 GOBs) for `gobs` GOBs of rows: the largest of `start`'s halvings that the
-// rows more than half fill.
-std::uint8_t FittedBlockHeight(std::uint8_t start, std::uint64_t gobs) {
-    std::uint8_t height = start;
-    while (height > 0 && gobs <= (std::uint64_t{1} << (height - 1))) {
-        --height;
-    }
-    return height;
-}
-
-// A texture's bytes in its pool, laid out block-linear as the GPU reads it (docs/notes/nvn-abi.md):
-// each layer is its levels in turn, each level whole blocks of GOBs (whose rows are rows of a
-// compressed format's blocks); level 0's block height is the
-// package's, or the fitted one, and each smaller level fits its own from it. Layers are a whole
-// number of level 0's blocks apart.
-std::uint64_t TextureStorageSize(const TextureSettings& settings, std::string_view function) {
+// A texture's layout in its pool, block-linear as the GPU reads it (gpu/block_linear.h,
+// docs/notes/nvn-abi.md): level 0's block height is the package's, or the one fitted from 16 GOBs.
+gpu::BlockLinear BlockLinearOf(const TextureSettings& settings, std::string_view function) {
     const FormatInfo& format = FormatOf(settings.format, function);
     if (settings.target == kTarget3D && settings.depth > 1) {
         Stop(std::format("{}: 3D textures' storage is not known yet", function));
     }
-    const auto blocks = [&](std::uint64_t texels) { return (texels + format.block - 1) / format.block; };
-    const auto row_gobs = [&](std::uint64_t height) { return (blocks(height) + kGobHeight - 1) / kGobHeight; };
-    const std::uint8_t base = settings.packaged_block_height != 0
-                                  ? static_cast<std::uint8_t>(settings.packaged_block_height - 1)
-                                  : FittedBlockHeight(kMaxBlockHeight, row_gobs(settings.height));
-    std::uint64_t layer = 0;
-    for (std::uint32_t level = 0; level < std::max(settings.levels, 1U); ++level) {
-        const std::uint64_t width = std::max<std::uint64_t>(settings.width >> level, 1);
-        const std::uint64_t height = std::max<std::uint64_t>(settings.height >> level, 1);
-        const std::uint8_t block_height = level == 0 ? base : FittedBlockHeight(base, row_gobs(height));
-        layer += AlignUp(blocks(width) * format.bytes, kGobWidth) * AlignUp(blocks(height), kGobHeight << block_height);
-    }
-    const std::uint64_t layers = std::max(settings.depth, 1U);
-    if (layers > 1) {
-        layer = AlignUp(layer, kGobWidth * kGobHeight << base);
-    }
-    return AlignUp(layer * layers, kTextureAlignment);
+    const std::uint64_t rows = (settings.height + format.block - 1) / format.block;
+    return {.width = settings.width,
+            .height = settings.height,
+            .levels = std::max(settings.levels, 1U),
+            .layers = std::max(settings.depth, 1U),
+            .block = format.block,
+            .bytes = format.bytes,
+            .block_height = settings.packaged_block_height != 0
+                                ? static_cast<std::uint8_t>(settings.packaged_block_height - 1)
+                                : gpu::FitBlockHeight(kMaxBlockHeight, rows)};
+}
+std::uint64_t TextureStorageSize(const TextureSettings& settings, std::string_view function) {
+    return AlignUp(gpu::LayoutOf(BlockLinearOf(settings, function)).size, kTextureAlignment);
 }
 
 std::uint64_t TextureBuilderGetStorageSize(Nvn& /*nvn*/, Address builder) {

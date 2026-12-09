@@ -82,7 +82,10 @@ overwrites its stack.
   layout's (its first byte, log2 GOBs) or the largest halving of 16 that the rows more than half
   fill; each smaller level fits its own from level 0's. A level is whole blocks; layers are whole
   blocks of level 0 apart; the total is a multiple of 0x200. A retail game's texture packages place
-  their single-level textures exactly these sizes apart.
+  their single-level textures exactly these sizes apart. Within a GOB, rows go in pairs, each row in
+  16-byte quarters, its 32-byte halves 256 bytes apart; a compressed format's rows are rows of its
+  blocks. `src/gpu/include/biwa/gpu/block_linear.h` lays textures out and untiles them by these
+  rules.
 
 ## Handles
 
