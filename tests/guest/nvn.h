@@ -159,6 +159,7 @@ typedef NVNgenericFuncPtr (*PFNNVNDEVICEGETPROCADDRESSPROC)(const NVNdevice* dev
     X(nvnTextureGetFormat, int, (const NVNtexture*))                                                      \
     X(nvnSamplerBuilderSetDevice, void, (NVNsamplerBuilder*, NVNdevice*))                                 \
     X(nvnSamplerBuilderSetDefaults, void, (NVNsamplerBuilder*))                                           \
+    X(nvnSamplerBuilderSetMinMagFilter, void, (NVNsamplerBuilder*, int, int))                             \
     X(nvnSamplerInitialize, int, (NVNsampler*, const NVNsamplerBuilder*))                                 \
     X(nvnSamplerFinalize, void, (NVNsampler*))                                                            \
     X(nvnTexturePoolInitialize, int, (NVNtexturePool*, NVNmemoryPool*, int64_t, int))                     \
@@ -200,6 +201,9 @@ typedef NVNgenericFuncPtr (*PFNNVNDEVICEGETPROCADDRESSPROC)(const NVNdevice* dev
     X(nvnCommandBufferSetScissor, void, (NVNcommandBuffer*, int, int, int, int))                          \
     X(nvnCommandBufferDrawArrays, void, (NVNcommandBuffer*, int, int, int))                               \
     X(nvnCommandBufferDrawElementsBaseVertex, void, (NVNcommandBuffer*, int, int, int, uint64_t, int))    \
+    X(nvnCommandBufferSetTexturePool, void, (NVNcommandBuffer*, const NVNtexturePool*))                   \
+    X(nvnCommandBufferSetSamplerPool, void, (NVNcommandBuffer*, const NVNsamplerPool*))                   \
+    X(nvnCommandBufferBindTexture, void, (NVNcommandBuffer*, int, int, uint64_t))                         \
     X(nvnCommandBufferBindVertexAttribState, void, (NVNcommandBuffer*, int, const NVNvertexAttribState*)) \
     X(nvnCommandBufferBindVertexStreamState, void, (NVNcommandBuffer*, int, const NVNvertexStreamState*)) \
     X(nvnCommandBufferBindVertexBuffer, void, (NVNcommandBuffer*, int, uint64_t, uint64_t))               \

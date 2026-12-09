@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -44,6 +45,10 @@ constexpr Address kBuilderSettings = 0x8;
 // NVN values Biwa reads (pending confirmation, docs/notes/nvn-abi.md).
 constexpr std::uint32_t kTarget2D = 1;
 constexpr std::uint32_t kTarget3D = 2;
+constexpr std::uint32_t kTarget2DArray = 4;
+constexpr std::uint32_t kTargetCubemap = 8;
+constexpr std::uint32_t kTargetCubemapArray = 9;
+constexpr std::uint32_t kLinearFlags = 0x10 | 0x40;  // NVN_TEXTURE_FLAGS_LINEAR, LINEAR_RENDER_TARGET
 // Block-linear layout: GOBs of 64 bytes by 8 rows, stacked into blocks up to 16 GOBs (log2 4) high.
 constexpr std::uint8_t kMaxBlockHeight = 4;
 constexpr std::uint64_t kPoolAlignment = 0x1000;
@@ -610,6 +615,7 @@ struct FormatInfo {
 };
 constexpr auto kFormats = std::to_array<FormatInfo>({
     {.nvn = 1, .gpu = gpu::Format::kR8Unorm, .bytes = 1},                   // R8
+    {.nvn = 10, .gpu = gpu::Format::kR32Float},                             // R32F
     {.nvn = 37, .gpu = gpu::Format::kRgba8Unorm},                           // RGBA8
     {.nvn = 53, .gpu = gpu::Format::kDepth24Stencil8},                      // DEPTH24_STENCIL8
     {.nvn = 56, .gpu = gpu::Format::kRgba8Srgb},                            // RGBA8_SRGB
@@ -638,6 +644,9 @@ gpu::BlockLinear BlockLinearOf(const TextureSettings& settings, std::string_view
     if (settings.target == kTarget3D && settings.depth > 1) {
         Stop(std::format("{}: 3D textures' storage is not known yet", function));
     }
+    if ((settings.flags & kLinearFlags) != 0) {
+        Stop(std::format("{}: linear (pitch) textures' storage is not known yet", function));
+    }
     const std::uint64_t rows = (settings.height + format.block - 1) / format.block;
     return {.width = settings.width,
             .height = settings.height,
@@ -664,13 +673,17 @@ std::int32_t TextureInitialize(Nvn& nvn, Address texture, Address builder) {
     const TextureSettings settings = LoadTexture(builder);
     const std::uint64_t size = TextureStorageSize(settings, "nvnTextureInitialize");
     const MemoryPool& pool = PoolRange(StateOf(nvn), settings.pool, settings.offset, size, "nvnTextureInitialize");
+    const gpu::BlockLinear layout = BlockLinearOf(settings, "nvnTextureInitialize");
     StateOf(nvn).Add(Kind::kTexture, texture,
                      Texture{.settings = settings,
                              .address = pool.storage + settings.offset,
                              .gpu = std::make_shared<gpu::Texture>(
                                  gpu::TextureDesc{.width = settings.width,
                                                   .height = settings.height,
-                                                  .format = TextureFormat(settings.format, "nvnTextureInitialize")})});
+                                                  .format = TextureFormat(settings.format, "nvnTextureInitialize"),
+                                                  .levels = layout.levels,
+                                                  .layers = layout.layers},
+                                 gpu::TextureStorage{.pool = pool.gpu, .offset = settings.offset, .layout = layout})});
     return 1;
 }
 void TextureFinalize(Nvn& nvn, Address texture) {
@@ -1056,17 +1069,115 @@ void Register(State& state, Kind kind, Address pool, std::int32_t id, Kind objec
     }
     descriptors.registered[static_cast<std::uint32_t>(id)] = descriptor;
 }
+// What a shader sees of a texture through a view (none: all of it, as its target): its levels and
+// layers, its target as a view type, its swizzle. Stops at targets Biwa does not sample yet and at
+// views that see a texture's texels in another format.
+gpu::ViewDesc ViewDescOf(const TextureSettings& texture, Address view, std::string_view function) {
+    const ViewSettings settings = view != 0 ? LoadView(view) : ViewSettings{};
+    const auto has = [&](ViewSet bit) { return (settings.set & bit) != 0; };
+    const std::uint32_t levels = std::max(texture.levels, 1U);
+    const std::uint32_t layers = std::max(texture.depth, 1U);
+    const std::uint32_t target = has(kViewTarget) ? settings.target : texture.target;
+    if (has(kViewFormat) && settings.format != texture.format) {
+        Stop(std::format("{}: a view of a texture in format {} as format {}", function, texture.format,
+                         settings.format));
+    }
+    gpu::ViewDesc desc{.base_level = has(kViewLevels) ? settings.base_level : 0U,
+                       .levels = has(kViewLevels) ? settings.levels : levels,
+                       .base_layer = has(kViewLayers) ? settings.base_layer : 0U,
+                       .layers = has(kViewLayers) ? settings.layers : layers};
+    switch (target) {
+        case kTarget2D:
+            desc.type = gpu::ViewType::k2D;
+            break;
+        case kTarget2DArray:
+            desc.type = gpu::ViewType::k2DArray;
+            break;
+        case kTargetCubemap:
+            desc.type = gpu::ViewType::kCube;
+            break;
+        case kTargetCubemapArray:
+            desc.type = gpu::ViewType::kCubeArray;
+            break;
+        default:
+            Stop(std::format("{}: textures seen as target {} are not sampled yet", function, target));
+    }
+    if (desc.base_level + desc.levels > levels || desc.levels == 0 || desc.base_layer + desc.layers > layers ||
+        desc.layers == 0) {
+        Stop(std::format("{}: a view of levels {}+{}, layers {}+{} of a texture of {} levels and {} layers", function,
+                         desc.base_level, desc.levels, desc.base_layer, desc.layers, levels, layers));
+    }
+    if (has(kViewSwizzle)) {
+        for (std::size_t i = 0; i < 4; ++i) {
+            if (settings.swizzle.at(i) > 5) {
+                Stop(std::format("{}: texture swizzle {}", function, settings.swizzle.at(i)));
+            }
+            desc.swizzle.at(i) = static_cast<gpu::Swizzle>(settings.swizzle.at(i));  // NVN's order, from ZERO
+        }
+    }
+    return desc;
+}
+
+// A sampler's settings as the GPU samples with them (NVNminFilter, NVNmagFilter, NVNwrapMode). Stops
+// at what Biwa does not sample with yet: depth comparison, reduction, the wrap modes GL's clamp and
+// the mirrored clamps.
+gpu::SamplerDesc SamplerDescOf(const SamplerSettings& settings, std::string_view function) {
+    if (settings.compare_mode != 0 || settings.reduction != 0) {
+        Stop(std::format("{}: samplers comparing depth or reducing (modes {} and {}) are not handled yet", function,
+                         settings.compare_mode, settings.reduction));
+    }
+    if (settings.min_filter > 5 || settings.mag_filter > 1) {
+        Stop(std::format("{}: filters {} and {}", function, settings.min_filter, settings.mag_filter));
+    }
+    gpu::SamplerDesc desc{.min = settings.min_filter % 2 == 0 ? gpu::Filter::kNearest : gpu::Filter::kLinear,
+                          .mag = settings.mag_filter == 0 ? gpu::Filter::kNearest : gpu::Filter::kLinear,
+                          .min_lod = settings.min_lod,
+                          .max_lod = settings.max_lod,
+                          .lod_bias = settings.lod_bias,
+                          .anisotropy = std::max(settings.max_anisotropy, 1.0F)};
+    if (settings.min_filter >= 2) {  // NEAREST_MIPMAP_NEAREST … LINEAR_MIPMAP_LINEAR
+        desc.mip = settings.min_filter >= 4 ? gpu::Filter::kLinear : gpu::Filter::kNearest;
+    }
+    for (std::size_t i = 0; i < 3; ++i) {
+        switch (settings.wrap.at(i)) {
+            case 1:  // REPEAT
+                desc.wrap.at(i) = gpu::Wrap::kRepeat;
+                break;
+            case 5:  // CLAMP_TO_BORDER
+                desc.wrap.at(i) = gpu::Wrap::kClampToBorder;
+                break;
+            case 6:  // MIRRORED_REPEAT
+                desc.wrap.at(i) = gpu::Wrap::kMirroredRepeat;
+                break;
+            case 7:  // CLAMP_TO_EDGE
+                desc.wrap.at(i) = gpu::Wrap::kClampToEdge;
+                break;
+            default:
+                Stop(std::format("{}: wrap mode {} is not handled yet", function, settings.wrap.at(i)));
+        }
+    }
+    for (std::size_t i = 0; i < 4; ++i) {
+        desc.border.at(i) = std::bit_cast<float>(settings.border_color.at(i));
+    }
+    return desc;
+}
+
 void TexturePoolRegisterTexture(Nvn& nvn, Address pool, std::int32_t id, Address texture, Address view) {
     constexpr std::string_view kFunction = "nvnTexturePoolRegisterTexture";
     const Lock lock(StateOf(nvn).mutex);
-    RequireWholeTexture(StateOf(nvn).Get<Texture>(Kind::kTexture, texture, kFunction).settings, view, kFunction);
-    Register(StateOf(nvn), Kind::kTexturePool, pool, id, Kind::kTexture,
-             Descriptor{.object = texture, .swizzle = ViewSwizzle(view)}, kFunction);
+    const Texture& registered = StateOf(nvn).Get<Texture>(Kind::kTexture, texture, kFunction);
+    Register(
+        StateOf(nvn), Kind::kTexturePool, pool, id, Kind::kTexture,
+        Descriptor{
+            .object = texture, .texture = registered.gpu, .view = ViewDescOf(registered.settings, view, kFunction)},
+        kFunction);
 }
 void SamplerPoolRegisterSampler(Nvn& nvn, Address pool, std::int32_t id, Address sampler) {
+    constexpr std::string_view kFunction = "nvnSamplerPoolRegisterSampler";
     const Lock lock(StateOf(nvn).mutex);
-    Register(StateOf(nvn), Kind::kSamplerPool, pool, id, Kind::kSampler, Descriptor{.object = sampler},
-             "nvnSamplerPoolRegisterSampler");
+    const Sampler& registered = StateOf(nvn).Get<Sampler>(Kind::kSampler, sampler, kFunction);
+    Register(StateOf(nvn), Kind::kSamplerPool, pool, id, Kind::kSampler,
+             Descriptor{.object = sampler, .sampler = SamplerDescOf(registered.settings, kFunction)}, kFunction);
 }
 
 // ---- Windows: builder settings at 0x8 texture count, 0x10 the array of NVNtexture pointers, 0x18
@@ -1257,6 +1368,33 @@ GameStage ReadGameStage(State& state, Address data, Address control, std::string
             .constants_size = end - begin};
 }
 
+// The index a shader's bound texture is bound at: NVN's driver keeps a stage's bound texture
+// handles 8 bytes apart from 0x20 of its constant buffer (docs/notes/nvn-abi.md).
+std::uint32_t BoundTextureIndex(std::uint32_t offset, std::string_view function) {
+    constexpr std::uint32_t kFirst = 0x20;
+    constexpr std::uint32_t kStride = 8;
+    if (offset < kFirst || (offset - kFirst) % kStride != 0 || (offset - kFirst) / kStride >= 32) {
+        Stop(std::format("{}: a shader samples a bound texture whose handle is at {:#x}, where NVN binds none",
+                         function, offset));
+    }
+    return (offset - kFirst) / kStride;
+}
+gpu::ViewType ViewTypeOf(shader::TextureType type) {
+    switch (type) {
+        case shader::TextureType::k2DArray:
+            return gpu::ViewType::k2DArray;
+        case shader::TextureType::k3D:
+            return gpu::ViewType::k3D;
+        case shader::TextureType::kCube:
+            return gpu::ViewType::kCube;
+        case shader::TextureType::kCubeArray:
+            return gpu::ViewType::kCubeArray;
+        case shader::TextureType::k2D:
+            break;
+    }
+    return gpu::ViewType::k2D;
+}
+
 // The game's own shaders, translated: a vertex and a fragment stage. A stage reads its compiler's
 // constants as constant buffer 1; the other constant buffers are the game's uniform buffers, whose
 // slots are not known yet, so a stage reading one stops. Every generic attribute the vertex stage
@@ -1293,8 +1431,10 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
         shader::Translated& stage = (*program)[i];
         const GameStage& source = game[i];
         const std::string_view name = i == 0 ? "vertex" : "fragment";
-        if (!stage.textures.empty()) {
-            Stop(std::format("{}: the {} shader samples textures, which Biwa does not bind yet", function, name));
+        for (const shader::Texture& texture : stage.textures) {
+            translated.at(i).textures.push_back({.index = BoundTextureIndex(texture.offset, function),
+                                                 .binding = texture.binding,
+                                                 .type = ViewTypeOf(texture.type)});
         }
         for (const shader::ConstantBuffer& buffer : stage.constant_buffers) {
             if (buffer.index != 1) {
@@ -1657,6 +1797,55 @@ void CommandBufferDrawElements(Nvn& nvn, Address buffer, std::int32_t mode, std:
 void CommandBufferDrawElementsBaseVertex(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t type,
                                          std::int32_t count, Address indices, std::int32_t base_vertex) {
     DrawElements(nvn, buffer, mode, type, count, indices, base_vertex, "nvnCommandBufferDrawElementsBaseVertex");
+}
+
+// Textures, bound per stage and index by handle (docs/notes/nvn-abi.md): the descriptors the
+// command buffer's texture and sampler pools hold for its IDs as the call is recorded.
+constexpr std::int32_t kTexturesPerStage = 32;
+
+void BindTexture(State& state, Address buffer, std::int32_t stage, std::int32_t index, std::uint64_t handle,
+                 std::string_view function) {
+    gpu::CommandList& list = Recording(state, buffer, function);
+    const CommandBuffer& commands = state.Get<CommandBuffer>(Kind::kCommandBuffer, buffer, function);
+    if (stage < 0 || stage > 1 || index < 0 || index >= kTexturesPerStage) {
+        Stop(std::format("{}: texture {} of stage {}", function, index, stage));
+    }
+    const auto id = static_cast<std::uint32_t>(handle & ((1U << kTextureIdBits) - 1));
+    const auto sampler_id = static_cast<std::uint32_t>(handle >> kTextureIdBits);
+    const auto descriptor = [&](Kind kind, Address pool, std::uint32_t at, std::string_view what) -> const Descriptor& {
+        if (pool == 0) {
+            Stop(std::format("{}: a texture handle with no {} pool set", function, what));
+        }
+        const DescriptorPool& descriptors = state.Get<DescriptorPool>(kind, pool, function);
+        const auto found = descriptors.registered.find(at);
+        if (found == descriptors.registered.end()) {
+            Stop(std::format("{}: {} ID {} is not registered", function, what, at));
+        }
+        return found->second;
+    };
+    const Descriptor& texture = descriptor(Kind::kTexturePool, commands.texture_pool, id, "texture");
+    const Descriptor& sampler = descriptor(Kind::kSamplerPool, commands.sampler_pool, sampler_id, "sampler");
+    list.commands.emplace_back(gpu::BindTexture{.stage = stage == 0 ? gpu::Stage::kVertex : gpu::Stage::kFragment,
+                                                .index = static_cast<std::uint32_t>(index),
+                                                .texture = texture.texture,
+                                                .view = texture.view,
+                                                .sampler = sampler.sampler});
+}
+void CommandBufferBindTexture(Nvn& nvn, Address buffer, std::int32_t stage, std::int32_t index, std::uint64_t handle) {
+    const Lock lock(StateOf(nvn).mutex);
+    BindTexture(StateOf(nvn), buffer, stage, index, handle, "nvnCommandBufferBindTexture");
+}
+void CommandBufferBindTextures(Nvn& nvn, Address buffer, std::int32_t stage, std::int32_t first, std::int32_t count,
+                               Address handles) {
+    constexpr std::string_view kFunction = "nvnCommandBufferBindTextures";
+    const Lock lock(StateOf(nvn).mutex);
+    if (first < 0 || count < 0 || count > kTexturesPerStage - first) {
+        Stop(std::format("{}: {} textures from {}", kFunction, count, first));
+    }
+    for (std::int32_t i = 0; i < count; ++i) {
+        BindTexture(StateOf(nvn), buffer, stage, first + i,
+                    Load<std::uint64_t>(handles + (8 * static_cast<std::uint64_t>(i))), kFunction);
+    }
 }
 
 // Vertex attributes (NVNvertexAttribState, as the state objects below lay it out) and streams
@@ -2482,6 +2671,8 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnCommandBufferSetScissor", CommandBufferSetScissor),
     BIWA_NVN("nvnCommandBufferDrawArrays", CommandBufferDrawArrays),
     BIWA_NVN("nvnCommandBufferDrawElements", CommandBufferDrawElements),
+    BIWA_NVN("nvnCommandBufferBindTexture", CommandBufferBindTexture),
+    BIWA_NVN("nvnCommandBufferBindTextures", CommandBufferBindTextures),
     BIWA_NVN("nvnCommandBufferDrawElementsBaseVertex", CommandBufferDrawElementsBaseVertex),
     BIWA_NVN("nvnCommandBufferBindVertexAttribState", CommandBufferBindVertexAttribState),
     BIWA_NVN("nvnCommandBufferBindVertexStreamState", CommandBufferBindVertexStreamState),

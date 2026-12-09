@@ -91,9 +91,21 @@ overwrites its stack.
 
 - `NVNtextureHandle` is `(sampler_id << 20) | texture_id`: the texture ID in the low 20 bits, the
   sampler ID above, as compiled shaders decode it; `nvnDeviceGetTextureHandle` gives it.
-- A texture registered in a texture pool with a view is the whole texture, read through the view's
-  swizzle (`NVNtextureSwizzle` `ZERO` = 0, `ONE` = 1, `R` to `A` = 2 to 5); views that select some
-  of its levels, layers, another format or target, and render targets with a swizzle, stop.
+- A texture registered in a texture pool is what shaders see of it through its view, as registered:
+  the view's levels and layers, its target (2D, 2D array, cube, cube array; others stop) and its
+  swizzle (`NVNtextureSwizzle` `ZERO` = 0, `ONE` = 1, `R` to `A` = 2 to 5). A view in another format
+  stops, as do render targets with a view that selects part of a texture or swizzles. A sampler
+  registered is its settings as registered: `NVNminFilter` `NEAREST` 0, `LINEAR` 1, then
+  `{NEAREST,LINEAR}_MIPMAP_NEAREST` 2–3 and `_MIPMAP_LINEAR` 4–5; `NVNmagFilter` 0–1; `NVNwrapMode`
+  `REPEAT` 1, `CLAMP_TO_BORDER` 5, `MIRRORED_REPEAT` 6, `CLAMP_TO_EDGE` 7 (GL's `CLAMP` 0 and the
+  mirrored clamps 2–4 stop, as do depth comparison and reduction); from the SDK's enums.
+- `nvnCommandBufferBindTexture(s)` binds a handle at a stage's index: the descriptors the command
+  buffer's texture and sampler pools hold for its IDs as the call is recorded.
+- A compiled shader names a bound texture by its handle's offset in the driver's constant buffer
+  of bound textures. Every offset a retail game's shaders use is 0x20 + 8n, n up to 27: Biwa takes
+  the handle bound at index n to be at 0x20 + 8n (from the shaders alone; to be confirmed against
+  the game's first textured draw).
+- Textures in a storage flagged `LINEAR` or `LINEAR_RENDER_TARGET` (pitch, not block-linear) stop.
 - `NVNcommandHandle` names a recorded command list in the runtime; the game may submit it many
   times and from other command buffers (`nvnCommandBufferCallCommands`).
 

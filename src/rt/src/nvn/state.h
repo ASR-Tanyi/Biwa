@@ -115,9 +115,13 @@ struct Texture {
 struct Sampler {
     SamplerSettings settings;
 };
+// A texture or sampler pool's descriptor, as registered (NVN copies it into the pool's memory
+// then): a texture seen through its view, or a sampler's settings.
 struct Descriptor {
-    std::uint64_t object = 0;                         // the NVNtexture or NVNsampler
-    std::array<std::uint8_t, 4> swizzle{2, 3, 4, 5};  // a texture's view's NVNtextureSwizzle: R, G, B, A
+    std::uint64_t object = 0;  // the NVNtexture or NVNsampler
+    std::shared_ptr<gpu::Texture> texture{};
+    gpu::ViewDesc view{};
+    gpu::SamplerDesc sampler{};
 };
 struct DescriptorPool {         // a texture or sampler pool
     std::uint64_t address = 0;  // the descriptors' guest memory

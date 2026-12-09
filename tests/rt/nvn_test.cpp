@@ -997,23 +997,112 @@ TEST_F(NvnTest, RecordedCommandsKeepWhatTheyName) {
     EXPECT_TRUE(kept_pool.expired());
 }
 
-// A texture registered with a view keeps the view's swizzle, which shaders will read it through.
-TEST_F(NvnTest, KeepsARegisteredTexturesSwizzle) {
+// Registering a texture keeps what shaders will see of it through its view: its levels and layers,
+// its target as a view type, its swizzle; registering a sampler keeps its settings as the GPU
+// samples with them. Binding a handle records both, from the command buffer's pools.
+TEST_F(NvnTest, RegistersAndBindsTexturesThroughTheirViews) {
     const std::uint64_t device = Device();
     const std::uint64_t pool = MemoryPool(device);
     const std::uint64_t texture = Texture(device, pool, At(0xA00), 0x3000);
+    // A 2D array of six 16 x 16 layers, two levels.
+    const std::uint64_t builder = At(0x880);
+    Call("nvnTextureBuilderSetDevice", {builder, device});
+    Call("nvnTextureBuilderSetDefaults", {builder});
+    Call("nvnTextureBuilderSetTarget", {builder, 4});
+    Call("nvnTextureBuilderSetFormat", {builder, 37});
+    Call("nvnTextureBuilderSetSize3D", {builder, 16, 16, 6});
+    Call("nvnTextureBuilderSetLevels", {builder, 2});
+    Call("nvnTextureBuilderSetStorage", {builder, pool, 0});
+    const std::uint64_t array = At(0xB00);
+    ASSERT_EQ(Call("nvnTextureInitialize", {array, builder}), 1U);
+    EXPECT_EQ(GpuTexture(array)->desc().levels, 2U);
+    EXPECT_EQ(GpuTexture(array)->desc().layers, 6U);
+    const std::optional<biwa::gpu::TextureStorage>& storage = GpuTexture(array)->storage();
+    if (!storage) {
+        FAIL() << "the texture has no storage";
+    }
+    EXPECT_EQ(storage->offset, 0U);
+    EXPECT_EQ(storage->layout.layers, 6U);
+
     const std::uint64_t textures = At(0x100);
     ASSERT_EQ(Call("nvnTexturePoolInitialize", {textures, pool, 0, 300}), 1U);  // 0x2580 bytes
     const std::uint64_t view = At(0x400);
     Call("nvnTextureViewSetDefaults", {view});
     Call("nvnTextureViewSetSwizzle", {view, 2, 3, 0, 1});  // R, G, ZERO, ONE
     Call("nvnTexturePoolRegisterTexture", {textures, 256, texture, view});
-    Call("nvnTexturePoolRegisterTexture", {textures, 257, texture, 0});
+    Call("nvnTexturePoolRegisterTexture", {textures, 257, array, 0});
+    Call("nvnTextureViewSetDefaults", {view});
+    Call("nvnTextureViewSetTarget", {view, 8});  // the six layers as a cube
+    Call("nvnTexturePoolRegisterTexture", {textures, 258, array, view});
+    Call("nvnTextureViewSetDefaults", {view});
+    Call("nvnTextureViewSetTarget", {view, 1});
+    Call("nvnTextureViewSetLevels", {view, 1, 1});
+    Call("nvnTextureViewSetLayers", {view, 4, 1});
+    Call("nvnTexturePoolRegisterTexture", {textures, 259, array, view});
     const auto& registered =
         nvn_->state().Get<nvn::DescriptorPool>(nvn::Kind::kTexturePool, textures, "test").registered;
-    EXPECT_EQ(registered.at(256).object, texture);
-    EXPECT_EQ(registered.at(256).swizzle, (std::array<std::uint8_t, 4>{2, 3, 0, 1}));
-    EXPECT_EQ(registered.at(257).swizzle, (std::array<std::uint8_t, 4>{2, 3, 4, 5}));
+    using biwa::gpu::Swizzle;
+    using biwa::gpu::ViewType;
+    EXPECT_EQ(registered.at(256).texture, GpuTexture(texture));
+    EXPECT_EQ(registered.at(256).view.swizzle, (std::array{Swizzle::kR, Swizzle::kG, Swizzle::kZero, Swizzle::kOne}));
+    EXPECT_EQ(registered.at(257).view, (biwa::gpu::ViewDesc{.type = ViewType::k2DArray, .levels = 2, .layers = 6}));
+    EXPECT_EQ(registered.at(258).view, (biwa::gpu::ViewDesc{.type = ViewType::kCube, .levels = 2, .layers = 6}));
+    EXPECT_EQ(registered.at(259).view,
+              (biwa::gpu::ViewDesc{.type = ViewType::k2D, .base_level = 1, .levels = 1, .base_layer = 4}));
+    Call("nvnTextureViewSetFormat", {view, 56});
+    EXPECT_EQ(Stops("nvnTexturePoolRegisterTexture", {textures, 260, array, view}),
+              "[nvn] nvnTexturePoolRegisterTexture: a view of a texture in format 37 as format 56");
+
+    const std::uint64_t sampler_builder = At(0xC00);
+    Call("nvnSamplerBuilderSetDevice", {sampler_builder, device});
+    Call("nvnSamplerBuilderSetDefaults", {sampler_builder});
+    Call("nvnSamplerBuilderSetMinMagFilter", {sampler_builder, 3, 0});  // LINEAR_MIPMAP_NEAREST, NEAREST
+    Call("nvnSamplerBuilderSetWrapMode", {sampler_builder, 7, 6, 1});   // CLAMP_TO_EDGE, MIRRORED_REPEAT, REPEAT
+    const std::uint64_t sampler = At(0xC80);
+    ASSERT_EQ(Call("nvnSamplerInitialize", {sampler, sampler_builder}), 1U);
+    const std::uint64_t samplers = At(0xD00);
+    ASSERT_EQ(Call("nvnSamplerPoolInitialize", {samplers, pool, 0x2600, 8}), 1U);
+    Call("nvnSamplerPoolRegisterSampler", {samplers, 3, sampler});
+    const biwa::gpu::SamplerDesc& filtering =
+        nvn_->state().Get<nvn::DescriptorPool>(nvn::Kind::kSamplerPool, samplers, "test").registered.at(3).sampler;
+    EXPECT_EQ(filtering.min, biwa::gpu::Filter::kLinear);
+    EXPECT_EQ(filtering.mag, biwa::gpu::Filter::kNearest);
+    EXPECT_EQ(filtering.mip, biwa::gpu::Filter::kNearest);
+    EXPECT_EQ(filtering.wrap,
+              (std::array{biwa::gpu::Wrap::kClampToEdge, biwa::gpu::Wrap::kMirroredRepeat, biwa::gpu::Wrap::kRepeat}));
+    Call("nvnSamplerBuilderSetWrapMode", {sampler_builder, 0, 0, 0});  // GL's CLAMP
+    const std::uint64_t clamping = At(0xCC0);
+    ASSERT_EQ(Call("nvnSamplerInitialize", {clamping, sampler_builder}), 1U);
+    EXPECT_EQ(Stops("nvnSamplerPoolRegisterSampler", {samplers, 4, clamping}),
+              "[nvn] nvnSamplerPoolRegisterSampler: wrap mode 0 is not handled yet");
+
+    const std::uint64_t commands = At(0x200);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    const std::uint64_t handle = Call("nvnDeviceGetTextureHandle", {device, 258, 3});
+    EXPECT_EQ(Stops("nvnCommandBufferBindTexture", {commands, 1, 2, handle}),
+              "[nvn] nvnCommandBufferBindTexture: a texture handle with no texture pool set");
+    Call("nvnCommandBufferSetTexturePool", {commands, textures});
+    Call("nvnCommandBufferSetSamplerPool", {commands, samplers});
+    Call("nvnCommandBufferBindTexture", {commands, 1, 2, handle});
+    const std::uint64_t handles = At(0x300);
+    sem_write(handles, 8, Call("nvnDeviceGetTextureHandle", {device, 256, 3}));
+    sem_write(handles + 8, 8, Call("nvnDeviceGetTextureHandle", {device, 259, 3}));
+    Call("nvnCommandBufferBindTextures", {commands, 0, 30, 2, handles});
+    EXPECT_EQ(Stops("nvnCommandBufferBindTexture", {commands, 1, 2, Call("nvnDeviceGetTextureHandle", {device, 9, 3})}),
+              "[nvn] nvnCommandBufferBindTexture: texture ID 9 is not registered");
+    const std::uint64_t list = Call("nvnCommandBufferEndRecording", {commands});
+    const std::vector<biwa::gpu::Command>& recorded = nvn_->state().lists.at(list)->commands;
+    ASSERT_EQ(recorded.size(), 3U);
+    const auto& cube = std::get<biwa::gpu::BindTexture>(recorded[0]);
+    EXPECT_EQ(cube.stage, biwa::gpu::Stage::kFragment);
+    EXPECT_EQ(cube.index, 2U);
+    EXPECT_EQ(cube.texture, GpuTexture(array));
+    EXPECT_EQ(cube.view.type, ViewType::kCube);
+    EXPECT_EQ(cube.sampler.min, biwa::gpu::Filter::kLinear);
+    EXPECT_EQ(std::get<biwa::gpu::BindTexture>(recorded[1]).index, 30U);
+    EXPECT_EQ(std::get<biwa::gpu::BindTexture>(recorded[1]).stage, biwa::gpu::Stage::kVertex);
+    EXPECT_EQ(std::get<biwa::gpu::BindTexture>(recorded[2]).view.base_layer, 4U);
 }
 
 TEST_F(NvnTest, StopsAtRecordingItDoesNotHandleYet) {
@@ -1050,8 +1139,8 @@ TEST_F(NvnTest, StopsAtRecordingItDoesNotHandleYet) {
               "[nvn] nvnCommandBufferSetRenderTargets: texture views that select part of a texture are not handled "
               "yet (levels 1+1)");
     EXPECT_EQ(Stops("nvnTexturePoolRegisterTexture", {kPoolStorage, 300, texture, view}),  // checked first
-              "[nvn] nvnTexturePoolRegisterTexture: texture views that select part of a texture are not handled "
-              "yet (levels 1+1)");
+              "[nvn] nvnTexturePoolRegisterTexture: a view of levels 1+1, layers 0+1 of a texture of 1 levels and 1 "
+              "layers");
     // A swizzle selects the whole texture, but a render target's stops.
     Call("nvnTextureViewSetDefaults", {view});
     Call("nvnTextureViewSetSwizzle", {view, 2, 3, 0, 1});  // R, G, ZERO, ONE
@@ -1260,6 +1349,27 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
               "does not bind yet");
     EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 1, ext}),
               "[nvn] nvnProgramSetShadersExt: a program needs a vertex and a fragment shader");
+    // A bound texture's handle at 0x28 is the one bound at index 1; one at 0x24 is where NVN binds
+    // none.
+    sem_write(kPoolStorage + 0x1188, 8, maxwell::Tex(0, 0, 0x28));
+    sem_write(kPoolStorage + 0x1190, 8, maxwell::kExit);
+    ASSERT_EQ(Call("nvnProgramSetShadersExt", {program, 2, ext}), 1U);
+    {
+        const auto& gpu = nvn_->state().Get<nvn::Program>(nvn::Kind::kProgram, program, "test").gpu;
+        ASSERT_TRUE(gpu);
+        const auto& translated = gpu->translated();
+        if (!translated) {
+            FAIL() << "the program's stages are not translated";
+        }
+        const std::vector<biwa::gpu::StageTexture>& textures = translated->at(1).textures;
+        ASSERT_EQ(textures.size(), 1U);
+        EXPECT_EQ(textures[0].index, 1U);
+        EXPECT_EQ(textures[0].type, biwa::gpu::ViewType::k2D);
+    }
+    sem_write(kPoolStorage + 0x1188, 8, maxwell::Tex(0, 0, 0x24));
+    EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 2, ext}),
+              "[nvn] nvnProgramSetShadersExt: a shader samples a bound texture whose handle is at 0x24, where NVN "
+              "binds none");
     // An instruction the recompiler does not handle stops there.
     sem_write(kPoolStorage + 0x1188, 8, 0xF0B8'0000'0007'0000);  // B2R, then EXIT
     sem_write(kPoolStorage + 0x1190, 8, 0xE300'0000'0007'000F);

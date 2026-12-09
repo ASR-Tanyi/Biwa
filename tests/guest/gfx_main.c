@@ -9,7 +9,8 @@
 // nvnQueueFenceSync and nvnSyncWait, then nvnQueueFinish, before reading what the GPU wrote; pool
 // memory the GPU did not write left as the program wrote it; a triangle drawn with Biwa's test
 // shaders in the colour of a uniform buffer; a game's own compiled shaders (synthetic Maxwell code,
-// translated) drawing indexed vertices from a vertex buffer in their constants' colour; then, after the SDK's graphics
+// translated) drawing indexed vertices from a vertex buffer in their constants' colour; a texture
+// in the pool block-linear, sampled through texture and sampler pools by such shaders; then, after the SDK's graphics
 // memory (taken over), a window as a game sets one up through vi and NVN, two frames acquired, rendered, presented and
 // waited for on the display's vsync event, each frame checked as presented. The program's FPCR is its own again
 // after every call. Returns 0 when all is as NVN does it, else the number of the check that failed.
@@ -30,6 +31,14 @@ enum { kPoolSize = 0x10000, kA = 0x0, kB = 0x400, kC = 0x800, kD = 0x1000, kE = 
 enum { kUniforms = 0x2000, kColor = 0x2100, kTimedOut = 0xEA01 };
 enum { kReadA = 0x4000, kReadC = 0x5000, kReadB = 0x6000, kReadD = 0x7000, kCommands = 0xC000 };
 enum { kVertexShader = 0x9000, kFragmentShader = 0x9200, kVertices = 0x9400, kIndices = 0x9500, kDepth = 0xA000 };
+enum {
+    kSampledVertexShader = 0x9600,
+    kSampledFragmentShader = 0x9800,
+    kQuad = 0x9A00,
+    kSampled = 0xB000,
+    kTexturePool = 0xD000,  // 260 descriptors of 32 bytes
+    kSamplerPool = 0xF100,  // 8 of them
+};
 // RGBA8 texels as little-endian words: red in the low byte.
 static const uint32_t kRed = 0xFF0000FFu;
 static const uint32_t kBlue = 0xFFFF0000u;
@@ -54,6 +63,11 @@ static NVNtexture f;
 static NVNprogram program;
 static NVNprogram game_program;
 static NVNtexture depth_target;  // 16 x 16, DEPTH24_STENCIL8
+static NVNprogram sampling_program;
+static NVNtexture sampled;  // 16 x 16 RGBA8, block-linear
+static NVNtexturePool texture_pool;
+static NVNsamplerPool sampler_pool;
+static NVNsampler nearest;
 static uint32_t shader_control[NVN_SHADER_CONTROL_SIZE / 4];
 static NVNwindow window;
 static NVNsync acquired;
@@ -259,6 +273,16 @@ static uint64_t Ast4(uint32_t reg, uint32_t attribute) {
     return (0xEFF0ULL << 48) | (3ULL << 47) | ((uint64_t)kRz << 39) | ((uint64_t)attribute << 20) |
            ((uint64_t)kRz << 8) | kPt | reg;
 }
+// TEX Rd..Rd+3, (Rc, Rc+1): the 2D texture whose handle is at `offset` of the bound textures.
+static uint64_t Tex(uint32_t dest, uint32_t coords, uint32_t offset) {
+    return (0x18ULL << 59) | (7ULL << 51) | ((uint64_t)(offset / 4) << 36) | (0xFULL << 31) | (2ULL << 28) |
+           ((uint64_t)kRz << 20) | kPt | ((uint64_t)coords << 8) | dest;
+}
+// IPA Rd, a[attribute], passed through.
+static uint64_t Ipa(uint32_t reg, uint32_t attribute) {
+    return (0xE0ULL << 56) | ((uint64_t)(attribute / 4) << 30) | ((uint64_t)kRz << 20) | ((uint64_t)kRz << 8) | kPt |
+           reg;
+}
 static const uint64_t kExit = 0xE300000000070000ULL | 0xF;
 static const uint64_t kNop = 0x50B0000000070F00ULL;
 static const uint64_t kSchedule = 0x001F8000FC0007E0ULL;
@@ -389,6 +413,100 @@ static uint32_t FrameTexel(uint32_t x, uint32_t y) { return Get32(frame_texels +
 // native window, and an NVN window of two textures over it. Two frames, each a texture acquired in
 // turn, rendered (the triangle in red over green, then all magenta), presented, and waited for on
 // the display's vsync event; the frame each presented, as biwatest reads it back.
+// Byte (x, y) of a GOB: its offset in it (rows in pairs, rows in 16-byte quarters, 32-byte halves 256
+// bytes apart).
+static uint32_t GobOffset(uint32_t x, uint32_t y) {
+    return ((x % 64) / 32 * 256) + ((y % 8) / 2 * 64) + ((x % 32) / 16 * 32) + ((y % 2) * 16) + (x % 16);
+}
+static uint32_t Pattern(uint32_t x, uint32_t y) { return 0xFF000000u | ((y * 16) << 8) | (x * 16); }
+
+// A texture the game's way: its texels block-linear in the pool (16 x 16 RGBA8: one GOB across,
+// a block two GOBs tall), registered in a texture pool, a nearest sampler in a sampler pool, both
+// bound by handle at index 0 of the fragment stage, whose shader samples the texture whose handle
+// is at 0x20 of the bound textures. Each pixel of D is the texel it covers.
+static int SampledTexture(void) {
+    for (uint32_t y = 0; y < 16; ++y) {
+        for (uint32_t x = 0; x < 16; ++x) {
+            *(volatile uint32_t*)(pool_memory + kSampled + ((y / 8) * 512) + GobOffset(x * 4, y)) = Pattern(x, y);
+        }
+    }
+    CHECK(80, InitTexture(&sampled, 16, 16, kSampled) == 1);
+    CHECK(81, nvnTexturePoolInitialize(&texture_pool, &pool, kTexturePool, 260) == 1 &&
+                  nvnSamplerPoolInitialize(&sampler_pool, &pool, kSamplerPool, 8) == 1);
+    NVNsamplerBuilder sampler_builder;
+    nvnSamplerBuilderSetDevice(&sampler_builder, &device);
+    nvnSamplerBuilderSetDefaults(&sampler_builder);
+    nvnSamplerBuilderSetMinMagFilter(&sampler_builder, 0, 0);  // NEAREST, NEAREST
+    CHECK(82, nvnSamplerInitialize(&nearest, &sampler_builder) == 1);
+    nvnTexturePoolRegisterTexture(&texture_pool, 256, &sampled, 0);
+    nvnSamplerPoolRegisterSampler(&sampler_pool, 1, &nearest);
+    const uint64_t handle = nvnDeviceGetTextureHandle(&device, 256, 1);
+
+    // Vertex: position from attribute 0, (u, v) from attribute 1 as generic 0. Fragment: sample.
+    const uint64_t vertex[] = {Ald(0, 0x80, 2),        Ald(4, 0x90, 2), Mov32i(2, 0),
+                               Mov32i(3, 0x3F800000u), Mov32i(6, 0),    Mov32i(7, 0x3F800000u),
+                               Ast4(0, 0x70),          Ast4(4, 0x80),   kExit};
+    const uint64_t fragment[] = {Ipa(0, 0x80), Ipa(1, 0x84), Tex(0, 0, 0x20), kExit};
+    PutShader(kSampledVertexShader, 0x02060461u, 0, vertex, 9);
+    PutShader(kSampledFragmentShader, 0x00065462u, 0xF, fragment, 4);
+    const NVNshaderData shaders[2] = {{Gpu(kSampledVertexShader), shader_control},
+                                      {Gpu(kSampledFragmentShader), shader_control}};
+    CHECK(83, nvnProgramInitialize(&sampling_program, &device) == 1 &&
+                  nvnProgramSetShaders(&sampling_program, 2, shaders) == 1);
+    const float quad[16] = {-1.0f, -1.0f, 0.0f, 0.0f, 1.0f, -1.0f, 1.0f, 0.0f,
+                            -1.0f, 1.0f,  0.0f, 1.0f, 1.0f, 1.0f,  1.0f, 1.0f};
+    for (uint32_t i = 0; i < 16; ++i) {
+        *(volatile float*)(pool_memory + kQuad + (4 * i)) = quad[i];
+    }
+    NVNvertexAttribState attributes[2];
+    for (int i = 0; i < 2; ++i) {
+        nvnVertexAttribStateSetDefaults(&attributes[i]);
+        nvnVertexAttribStateSetFormat(&attributes[i], NVN_FORMAT_RG32F, 8 * i);
+        nvnVertexAttribStateSetStreamIndex(&attributes[i], 0);
+    }
+    NVNvertexStreamState stream;
+    nvnVertexStreamStateSetDefaults(&stream);
+    nvnVertexStreamStateSetStride(&stream, 16);
+    NVNdepthStencilState depth;
+    nvnDepthStencilStateSetDefaults(&depth);
+
+    const float viewport[4] = {0.0f, 0.0f, 16.0f, 16.0f};
+    const int scissor[4] = {0, 0, 16, 16};
+    NVNtexture* const to_d[1] = {&d};
+    const NVNcopyRegion all_of_d = {0, 0, 0, 16, 16, 1};
+    nvnCommandBufferBeginRecording(&commands);
+    nvnCommandBufferSetRenderTargets(&commands, 1, to_d, 0, 0, 0);
+    nvnCommandBufferSetViewports(&commands, 0, 1, viewport);
+    nvnCommandBufferSetScissors(&commands, 0, 1, scissor);
+    nvnCommandBufferBindDepthStencilState(&commands, &depth);
+    nvnCommandBufferBindProgram(&commands, &sampling_program,
+                                NVN_SHADER_STAGE_VERTEX_BIT | NVN_SHADER_STAGE_FRAGMENT_BIT);
+    nvnCommandBufferSetTexturePool(&commands, &texture_pool);
+    nvnCommandBufferSetSamplerPool(&commands, &sampler_pool);
+    nvnCommandBufferBindTexture(&commands, 1, 0, handle);  // fragment, index 0
+    nvnCommandBufferBindVertexAttribState(&commands, 2, attributes);
+    nvnCommandBufferBindVertexStreamState(&commands, 1, &stream);
+    nvnCommandBufferBindVertexBuffer(&commands, 0, Gpu(kQuad), sizeof quad);
+    nvnCommandBufferDrawElementsBaseVertex(&commands, NVN_DRAW_PRIMITIVE_TRIANGLES, NVN_INDEX_TYPE_UNSIGNED_SHORT, 6,
+                                           Gpu(kIndices), 0);
+    nvnCommandBufferBarrier(&commands, 0);
+    nvnCommandBufferCopyTextureToBuffer(&commands, &d, 0, &all_of_d, Gpu(kReadD), 0);
+    const uint64_t list = nvnCommandBufferEndRecording(&commands);
+    nvnQueueSubmitCommands(&queue, 1, &list);
+    nvnQueueFinish(&queue);
+    for (uint32_t y = 0; y < 16; ++y) {
+        for (uint32_t x = 0; x < 16; ++x) {
+            CHECK(84, Texel(kReadD + (4 * ((16 * y) + x))) == Pattern(x, y));
+        }
+    }
+    nvnProgramFinalize(&sampling_program);
+    nvnSamplerFinalize(&nearest);
+    nvnTexturePoolFinalize(&texture_pool);
+    nvnSamplerPoolFinalize(&sampler_pool);
+    nvnTextureFinalize(&sampled);
+    return 0;
+}
+
 static int Frames(void) {
     const Pair sm = ConnectToNamedPort("sm:");
     CHECK(50, sm.result == 0);
@@ -495,6 +613,9 @@ int main(void) {
     }
     if (failed == 0) {
         failed = GameShaders();
+    }
+    if (failed == 0) {
+        failed = SampledTexture();
     }
     if (failed == 0) {
         failed = Frames();
