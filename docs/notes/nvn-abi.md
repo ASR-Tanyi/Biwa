@@ -232,6 +232,12 @@ on, constant buffer 3 + n is the uniform buffer `nvnCommandBufferBindUniformBuff
 index n of the stage (a retail game's compute shader reads constant buffer 4), up to index 13.
 A shader reading constant buffer 2 as data, or one past the uniform buffers, stops.
 
+## ZCull
+
+ZCull, the GPU's coarse depth culling, is not Biwa's to do: `nvnTextureGetZCullStorageSize` gives
+a page (0x1000; a retail game allocates memory of that size for a depth target's data, which 0
+would make empty), and `nvnCommandBufferSaveZCullData` and `RestoreZCullData` record nothing.
+
 ## Values
 
 Confirmed against NVN:

@@ -698,6 +698,15 @@ void TextureFinalize(Nvn& nvn, Address texture) {
     const Lock lock(StateOf(nvn).mutex);
     StateOf(nvn).Remove(Kind::kTexture, texture, "nvnTextureFinalize");
 }
+// ZCull, the GPU's coarse depth culling, which Biwa does not do: a depth texture's ZCull data is a
+// page (Biwa's choice: a retail game allocates memory of this size for it, which a size of 0 would
+// make an empty allocation of); saving and restoring it record nothing (CommandBufferSaveZCullData).
+std::uint64_t TextureGetZCullStorageSize(Nvn& nvn, Address texture) {
+    constexpr std::uint64_t kPage = 0x1000;
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnTextureGetZCullStorageSize");
+    return kPage;
+}
 std::int32_t TextureGetWidth(Nvn& nvn, Address texture) {
     const Lock lock(StateOf(nvn).mutex);
     return static_cast<std::int32_t>(
@@ -2122,6 +2131,15 @@ void CommandBufferBindStorageBuffers(Nvn& nvn, Address buffer, std::int32_t stag
                           Load<std::uint64_t>(range + 8), kFunction);
     }
 }
+// Saving and restoring a depth target's ZCull data: nothing to record (TextureGetZCullStorageSize).
+void CommandBufferSaveZCullData(Nvn& nvn, Address buffer, Address /*address*/, std::uint64_t /*size*/) {
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, "nvnCommandBufferSaveZCullData");
+}
+void CommandBufferRestoreZCullData(Nvn& nvn, Address buffer, Address /*address*/, std::uint64_t /*size*/) {
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, "nvnCommandBufferRestoreZCullData");
+}
 void CommandBufferDispatchCompute(Nvn& nvn, Address buffer, std::int32_t x, std::int32_t y, std::int32_t z) {
     constexpr std::string_view kFunction = "nvnCommandBufferDispatchCompute";
     const Lock lock(StateOf(nvn).mutex);
@@ -2881,6 +2899,7 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnTextureInitialize", TextureInitialize),
     BIWA_NVN("nvnTextureFinalize", TextureFinalize),
     BIWA_NVN("nvnTextureGetWidth", TextureGetWidth),
+    BIWA_NVN("nvnTextureGetZCullStorageSize", TextureGetZCullStorageSize),
     BIWA_NVN("nvnTextureGetHeight", TextureGetHeight),
     BIWA_NVN("nvnTextureGetFormat", TextureGetFormat),
     BIWA_NVN("nvnTextureGetDepth", TextureGetDepth),
@@ -2973,6 +2992,8 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnCommandBufferBindStorageBuffer", CommandBufferBindStorageBuffer),
     BIWA_NVN("nvnCommandBufferBindStorageBuffers", CommandBufferBindStorageBuffers),
     BIWA_NVN("nvnCommandBufferDispatchCompute", CommandBufferDispatchCompute),
+    BIWA_NVN("nvnCommandBufferSaveZCullData", CommandBufferSaveZCullData),
+    BIWA_NVN("nvnCommandBufferRestoreZCullData", CommandBufferRestoreZCullData),
     BIWA_NVN("nvnCommandBufferDrawElementsBaseVertex", CommandBufferDrawElementsBaseVertex),
     BIWA_NVN("nvnCommandBufferBindVertexAttribState", CommandBufferBindVertexAttribState),
     BIWA_NVN("nvnCommandBufferBindVertexStreamState", CommandBufferBindVertexStreamState),

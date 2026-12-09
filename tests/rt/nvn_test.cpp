@@ -1189,6 +1189,24 @@ TEST_F(NvnTest, RegistersAndBindsImages) {
     EXPECT_EQ(std::get<biwa::gpu::BindImage>(recorded[2]).index, 7U);
 }
 
+// ZCull, which Biwa does not do: a texture's ZCull data is a page, and saving and restoring it
+// records nothing.
+TEST_F(NvnTest, KeepsNoZCullData) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t texture = Texture(device, pool, At(0xA00), 0, 53);  // DEPTH24_STENCIL8
+    EXPECT_EQ(Call("nvnTextureGetZCullStorageSize", {texture}), 0x1000U);
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    EXPECT_EQ(Stops("nvnCommandBufferSaveZCullData", {commands, kPoolStorage, 0x1000}),
+              "[nvn] nvnCommandBufferSaveZCullData: the command buffer is not recording");
+    Call("nvnCommandBufferBeginRecording", {commands});
+    Call("nvnCommandBufferSaveZCullData", {commands, kPoolStorage, 0x1000});
+    Call("nvnCommandBufferRestoreZCullData", {commands, kPoolStorage, 0x1000});
+    const std::uint64_t list = Call("nvnCommandBufferEndRecording", {commands});
+    EXPECT_TRUE(nvn_->state().lists.at(list)->commands.empty());
+}
+
 TEST_F(NvnTest, StopsAtRecordingItDoesNotHandleYet) {
     const std::uint64_t device = Device();
     const std::uint64_t pool = MemoryPool(device);
