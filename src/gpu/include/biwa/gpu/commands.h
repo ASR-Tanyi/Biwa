@@ -51,6 +51,7 @@ enum class Format : std::uint8_t {
     kBc4Unorm,
     kBc5Snorm,
     kR8Unorm,
+    kR32Float,
 };
 
 // A texel's bytes in a format of single texels; 0 for a compressed format.
@@ -66,6 +67,7 @@ constexpr std::uint32_t TexelBytes(Format format) {
         case Format::kRgba8Srgb:
         case Format::kR11G11B10Float:
         case Format::kDepth24Stencil8:
+        case Format::kR32Float:
             break;
     }
     return 4;
@@ -149,7 +151,7 @@ struct SamplerDesc {
     float min_lod = 0.0F;
     float max_lod = 1000.0F;
     float lod_bias = 0.0F;
-    float anisotropy = 1.0F;  // 1: off
+    float anisotropy = 1.0F;  // the most; 1: off (and where the device does not filter so)
     std::array<float, 4> border{};
     auto operator<=>(const SamplerDesc&) const = default;
 };

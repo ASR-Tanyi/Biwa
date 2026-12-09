@@ -52,8 +52,9 @@ struct Candidate {
     VkPhysicalDevice device = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties properties{};
     std::uint32_t queue_family = 0;
-    int rank = 0;     // lower is better
-    bool bc = false;  // textureCompressionBC
+    int rank = 0;             // lower is better
+    bool bc = false;          // textureCompressionBC
+    bool anisotropy = false;  // samplerAnisotropy
 };
 
 int Rank(VkPhysicalDeviceType type) {
@@ -97,6 +98,7 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device) {
     VkPhysicalDeviceFeatures2 features{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &features12};
     vkGetPhysicalDeviceFeatures2(device, &features);
     candidate.bc = features.features.textureCompressionBC == VK_TRUE;
+    candidate.anisotropy = features.features.samplerAnisotropy == VK_TRUE;
     if (features13.dynamicRendering == VK_FALSE || features13.synchronization2 == VK_FALSE ||
         features12.timelineSemaphore == VK_FALSE) {
         return std::unexpected("no dynamic rendering, synchronization2 or timeline semaphores");
@@ -297,6 +299,7 @@ Result<std::unique_ptr<Device>> Device::Create() {
     vkGetPhysicalDeviceMemoryProperties(core->physical, &core->memory);
     core->uniform_alignment = best->properties.limits.minUniformBufferOffsetAlignment;
     core->bc = best->bc;
+    core->max_anisotropy = best->anisotropy ? best->properties.limits.maxSamplerAnisotropy : 1.0F;
     VkFormatProperties d24s8{};
     vkGetPhysicalDeviceFormatProperties(core->physical, VK_FORMAT_D24_UNORM_S8_UINT, &d24s8);
     core->depth_stencil_format = (d24s8.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0

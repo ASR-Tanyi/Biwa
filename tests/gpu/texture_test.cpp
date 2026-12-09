@@ -194,13 +194,19 @@ class TextureTest : public ::testing::Test {
     std::shared_ptr<Program> program_;
 };
 
-// A 16 x 16 RGBA8 texture, block-linear in its pool: each pixel is its texel.
+// A 16 x 16 RGBA8 texture, block-linear in its pool: each pixel is its texel; so too filtered
+// linearly and anisotropically (as far as the device does), at the texels' centres.
 TEST_F(TextureTest, SamplesABlockLinearTexture) {
-    const biwa::Result<std::uint64_t> number = Draw(Nearest(PatternTexture(kSize, kSize, 1)));
-    ASSERT_TRUE(number) << number.error();
-    for (std::uint32_t y = 0; y < kSize; ++y) {
-        for (std::uint32_t x = 0; x < kSize; ++x) {
-            EXPECT_EQ(Pixel(x, y), Pattern(x, y, 0)) << x << ", " << y;
+    const std::shared_ptr<Texture> texture = PatternTexture(kSize, kSize, 1);
+    BindTexture filtered = Nearest(texture);
+    filtered.sampler = {.anisotropy = 16.0F};
+    for (const BindTexture& bind : {Nearest(texture), filtered}) {
+        const biwa::Result<std::uint64_t> number = Draw(bind);
+        ASSERT_TRUE(number) << number.error();
+        for (std::uint32_t y = 0; y < kSize; ++y) {
+            for (std::uint32_t x = 0; x < kSize; ++x) {
+                EXPECT_EQ(Pixel(x, y), Pattern(x, y, 0)) << x << ", " << y;
+            }
         }
     }
 }

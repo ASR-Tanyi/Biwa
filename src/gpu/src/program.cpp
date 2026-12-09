@@ -245,6 +245,8 @@ VkFormat VulkanFormat(Format format) {
             return VK_FORMAT_BC5_SNORM_BLOCK;
         case Format::kR8Unorm:
             return VK_FORMAT_R8_UNORM;
+        case Format::kR32Float:
+            return VK_FORMAT_R32_SFLOAT;
         case Format::kRgba8Unorm:
             break;
     }

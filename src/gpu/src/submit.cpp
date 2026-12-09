@@ -91,6 +91,7 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
         case Format::kRgba8Srgb:
         case Format::kR11G11B10Float:
         case Format::kR8Unorm:
+        case Format::kR32Float:
         case Format::kDepth24Stencil8:
             break;
     }
@@ -992,9 +993,10 @@ class Translator {
             }
             return VK_SAMPLER_ADDRESS_MODE_REPEAT;
         };
-        if (desc.anisotropy > 1.0F || desc.border != std::array<float, 4>{}) {
-            return Fail(Errc::kUnsupported, "anisotropic filtering and border colours other than transparent black");
+        if (desc.border != std::array<float, 4>{}) {
+            return Fail(Errc::kUnsupported, "border colours other than transparent black");
         }
+        const float anisotropy = std::min(desc.anisotropy, impl_.core->max_anisotropy);
         const VkSamplerCreateInfo info{
             .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
             .magFilter = filter(desc.mag),
@@ -1004,6 +1006,8 @@ class Translator {
             .addressModeV = wrap(desc.wrap[1]),
             .addressModeW = wrap(desc.wrap[2]),
             .mipLodBias = desc.lod_bias,
+            .anisotropyEnable = anisotropy > 1.0F ? VK_TRUE : VK_FALSE,
+            .maxAnisotropy = anisotropy,
             // Without a mip filter, only the base level: Vulkan's way is a LOD clamped to 0.25.
             .minLod = desc.mip ? desc.min_lod : 0.0F,
             .maxLod = desc.mip ? desc.max_lod : 0.25F,

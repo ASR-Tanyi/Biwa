@@ -48,6 +48,7 @@ struct Core {
     // device renders to one of the two).
     VkFormat depth_stencil_format = VK_FORMAT_D24_UNORM_S8_UINT;
     bool bc = false;                            // samples BC-compressed textures (textureCompressionBC)
+    float max_anisotropy = 1.0F;                // samplerAnisotropy's limit, or 1 without it
     std::map<SamplerDesc, VkSampler> samplers;  // made as draws need them, under the device's lock
 
     Core() = default;
