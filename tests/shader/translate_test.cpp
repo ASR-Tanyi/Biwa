@@ -148,6 +148,37 @@ TEST(TranslateTest, TranslatesComputeProgramsWithStorageBuffers) {
 
 // A vertex program reads generic attribute 0 only when the draw feeds it; else the attribute reads
 // as zero.
+// A compute stage storing to a bound image, named by its handle's offset in constant buffer 2
+// (NVN's bound handles), whether the instruction names the offset or a register read from there.
+TEST(TranslateTest, NamesTheImagesAComputeProgramStoresTo) {
+    for (const bool bindless : {false, true}) {
+        const std::uint64_t store = bindless ? SustBindless(4, 0, 8) : Sust(4, 0, 0x128);
+        const std::vector<std::byte> code =
+            StageBytes(0, 0,
+                       {MovCbuf(8, 2, 0x128), Mov32i(0, 1), Mov32i(1, 2), Mov32i(4, 0), Mov32i(5, 0), Mov32i(6, 0),
+                        Mov32i(7, 0x3F80'0000), store, kExit});
+        const biwa::Result<biwa::shader::Translated> compute =
+            biwa::shader::Translate({.stage = Stage::kCompute, .bytes = code, .code_offset = 0x80});
+        ASSERT_TRUE(compute) << compute.error();
+        ASSERT_EQ(compute->images.size(), 1U);
+        EXPECT_EQ(compute->images[0],
+                  (biwa::shader::Image{
+                      .offset = 0x128, .binding = 0, .type = biwa::shader::TextureType::k2D, .written = true}));
+        EXPECT_TRUE(compute->constant_buffers.empty());  // the handle is not read as data
+        ExpectValid(compute->spirv, bindless ? "compute_image_bindless" : "compute_image");
+    }
+    // An image in a format of the shader's own, and loads (without a format), are not handled yet.
+    const auto fails = [](std::uint64_t instruction, std::string_view message) {
+        const std::vector<std::byte> code = StageBytes(0, 0, {Mov32i(0, 1), Mov32i(1, 2), instruction, kExit});
+        const biwa::Result<biwa::shader::Translated> compute =
+            biwa::shader::Translate({.stage = Stage::kCompute, .bytes = code, .code_offset = 0x80});
+        ASSERT_FALSE(compute);
+        EXPECT_NE(compute.error().message().find(message), std::string::npos) << compute.error().message();
+    };
+    fails(SustTyped(4, 0, 0x120), "an image accessed in a format of the shader's own (at 0x120)");
+    fails(Suld(4, 0, 0x120), "reading an image (at 0x120)");
+}
+
 TEST(TranslateTest, ReadsTheVertexAttributesTheDrawFeeds) {
     const std::vector<std::byte> code =
         StageBytes(kVertexHeader, 0, {Ald(0, 0x80, 2), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), AstPosition(0), kExit});

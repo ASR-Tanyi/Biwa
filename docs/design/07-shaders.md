@@ -43,8 +43,8 @@ What Biwa supplies, in `src/shader/`:
 | `Info` (output) | Constant buffers, storage buffers (global memory found through constant buffers), textures, images → the descriptor layout and per-draw bindings |
 
 So far (P6.2d): shaders are translated when the game sets them, before any texture is bound, so the
-bound textures' constant buffer is a stand-in (18, one past Maxwell's slots) whose "handles" are their
-own offsets; each bound texture is reported by that offset and its binding (after the constant
+bound handles' constant buffer (2, where NVN's driver keeps them; a stand-in, 18, until P6.4) holds
+"handles" that are their own offsets; each bound texture is reported by that offset and its binding (after the constant
 buffers'), sampled with its handle's sampler. The recompiler asks for the type of a 2D texture it
 samples (to tell rectangles apart) and is told 2D; the texture is marked so a draw can check what is
 bound there. Bindless textures, separate samplers, depth comparison, texture arrays of descriptors
@@ -58,6 +58,14 @@ the shader reads constant buffer 0 for them too, and any other read of constant 
 of the driver's) fails, as does a constant buffer chosen as the shader runs. Compute stages have no
 program header: their code starts at an offset the control data gives, with the workgroup size it
 gives; local and shared memory, whose sizes are not known yet, fail.
+
+Images (P6.4): a bound image is named, like a bound texture, by its handle's offset in constant
+buffer 2 (NVN keeps images' from 0x120), whether the instruction names the offset or a register
+loaded from there, and reported with its binding (after the textures'), its type and whether it is
+written. Only stores without a format of the shader's own (SUST.P, in the bound image's format) are
+handled: the recompiler is told the image is not in an integer format, and the GPU checks that of
+what is bound. Typed accesses and loads (which need a format, or a device that reads without one)
+fail; so does a shader reading constant buffer 2 as data (the rt's check).
 
 ## Recognising shaders
 

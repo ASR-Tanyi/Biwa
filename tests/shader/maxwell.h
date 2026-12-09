@@ -62,6 +62,25 @@ inline constexpr std::uint64_t Stg(std::uint32_t data, std::uint32_t address, st
     return (std::uint64_t{0x1DDB} << 51) | (std::uint64_t{4} << 48) | (std::uint64_t{1} << 45) |
            (std::uint64_t{offset} << 20) | kPt | (std::uint64_t{address} << 8) | data;
 }
+// SUST.P.2D (all four components, of the image's own format) of the four registers from `data` at
+// the coordinates in `coords`, coords+1: the image whose handle is at `offset` of the bound
+// handles' constant buffer, or (`bindless`) the handle in register `handle`. `typed` makes it
+// SUST.D.32 instead (one 32-bit word, a format of the shader's own); `load` makes it SULD.P.
+inline constexpr std::uint64_t Sust(std::uint32_t data, std::uint32_t coords, std::uint32_t offset) {
+    return (std::uint64_t{0x759} << 53) | (std::uint64_t{1} << 51) | (std::uint64_t{offset / 4} << 36) |
+           (std::uint64_t{3} << 33) | (std::uint64_t{0xF} << 20) | kPt | (std::uint64_t{coords} << 8) | data;
+}
+inline constexpr std::uint64_t SustBindless(std::uint32_t data, std::uint32_t coords, std::uint32_t handle) {
+    return (std::uint64_t{0x759} << 53) | (std::uint64_t{handle} << 39) | (std::uint64_t{3} << 33) |
+           (std::uint64_t{0xF} << 20) | kPt | (std::uint64_t{coords} << 8) | data;
+}
+inline constexpr std::uint64_t SustTyped(std::uint32_t data, std::uint32_t coords, std::uint32_t offset) {
+    return (Sust(data, coords, offset) & ~(std::uint64_t{0xF} << 20)) | (std::uint64_t{1} << 52) |
+           (std::uint64_t{4} << 20);
+}
+inline constexpr std::uint64_t Suld(std::uint32_t dest, std::uint32_t coords, std::uint32_t offset) {
+    return Sust(dest, coords, offset) & ~(std::uint64_t{1} << 53);
+}
 inline constexpr std::uint64_t kExit = 0xE300'0000'0007'000F;  // flow test T
 inline constexpr std::uint64_t kNop = 0x50B0'0000'0007'0F00;
 inline constexpr std::uint64_t kB2r = (std::uint64_t{0xF0B8} << 48) | kPt;

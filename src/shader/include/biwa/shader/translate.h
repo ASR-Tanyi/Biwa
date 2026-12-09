@@ -61,8 +61,12 @@ struct ConstantBuffer {
     bool operator==(const ConstantBuffer&) const = default;
 };
 
-// Bound textures: the shader names each by its handle's offset in the constant buffer the driver
-// keeps bound textures in (on NVN, the texture bound at a stage's index; docs/notes/nvn-abi.md),
+// The constant buffer NVN's driver keeps a stage's bound handles in: textures' from 0x20, 8 bytes
+// apart, images' from 0x120 (docs/notes/nvn-abi.md). Shaders name a bound texture or image by its
+// handle's offset there, and read none of it as data.
+inline constexpr std::uint32_t kHandlesBuffer = 2;
+
+// Bound textures: the shader names each by its handle's offset in the handles' constant buffer,
 // and samples it with the sampler of that handle.
 enum class TextureType : std::uint8_t {
     k2D,
@@ -72,13 +76,26 @@ enum class TextureType : std::uint8_t {
     kCubeArray,
 };
 struct Texture {
-    std::uint32_t offset = 0;   // of its handle, in the bound textures' constant buffer
+    std::uint32_t offset = 0;   // of its handle, in the handles' constant buffer
     std::uint32_t binding = 0;  // a combined image sampler's
     TextureType type = TextureType::k2D;
     // The recompiler asked for the bound texture's type, and was told 2D (not a rectangle, nor
     // a buffer): a draw must bind a 2D texture there.
     bool assumed_2d = false;
     bool operator==(const Texture&) const = default;
+};
+
+// Bound images, which the shader loads from and stores to (each a single level of a texture):
+// named by its handle's offset in the handles' constant buffer. The shader gives no format: it
+// reads and writes each texel's four components as floats, in the bound image's own format (not
+// an integer one).
+struct Image {
+    std::uint32_t offset = 0;   // of its handle, in the handles' constant buffer
+    std::uint32_t binding = 0;  // a storage image's
+    TextureType type = TextureType::k2D;
+    bool written = false;
+    bool read = false;
+    bool operator==(const Image&) const = default;
 };
 
 // Storage buffers: global memory the shader reaches through an address and size the driver keeps
@@ -117,6 +134,7 @@ struct Translated {
     std::vector<ConstantBuffer> constant_buffers;  // by index
     std::vector<StorageBuffer> storage_buffers;
     std::vector<Texture> textures;
+    std::vector<Image> images;
     std::vector<std::uint32_t> inputs;  // the generic attributes it reads, as locations
 };
 

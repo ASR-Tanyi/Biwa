@@ -1498,6 +1498,9 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
                                    .binding = buffer.binding,
                                    .written = buffer.written});
         }
+        if (!stage.images.empty()) {
+            Stop(std::format("{}: the {} shader stores to images, which Biwa does not bind yet", function, name));
+        }
         for (const shader::Texture& texture : stage.textures) {
             out.textures.push_back({.index = BoundTextureIndex(texture.offset, function),
                                     .binding = texture.binding,

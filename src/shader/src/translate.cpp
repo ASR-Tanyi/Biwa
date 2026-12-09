@@ -49,10 +49,6 @@ std::string_view StageName(Stage stage) {
 
 // The recompiler's view of one stage: its code, and (not yet) the state it reads. It remembers the
 // last instruction it handed out, which is the one a failure is about.
-// Bound textures' constant buffer, as the recompiler is told it: one past Maxwell's 18, so that
-// no constant buffer a shader reads is mistaken for it (where NVN keeps them is the rt's concern).
-constexpr std::uint32_t kBoundTextures = 18;
-
 class Environment final : public Shader::Environment {
    public:
     explicit Environment(const StageCode& code) : bytes_(code.bytes), workgroup_(code.workgroup) {
@@ -83,10 +79,10 @@ class Environment final : public Shader::Environment {
         last_ = Read{.address = address, .word = word};
         return word;
     }
-    // A bound texture's handle stands for its offset: what is bound there is not known until a
-    // draw.
+    // A bound texture's or image's handle stands for its offset: what is bound there is not known
+    // until a draw.
     std::uint32_t ReadCbufValue(std::uint32_t index, std::uint32_t offset) override {
-        if (index == kBoundTextures) {
+        if (index == kHandlesBuffer) {
             return offset;
         }
         throw Shader::NotImplementedException("reading constant buffer {} at {:#x} while translating", index, offset);
@@ -98,12 +94,11 @@ class Environment final : public Shader::Environment {
     Shader::TexturePixelFormat ReadTexturePixelFormat(std::uint32_t handle) override {
         throw Shader::NotImplementedException("the format of texture handle {:#x}", handle);
     }
-    bool IsTexturePixelFormatInteger(std::uint32_t handle) override {
-        throw Shader::NotImplementedException("the format of texture handle {:#x}", handle);
-    }
+    // Asked of images only: what is bound must not be in an integer format (Translated::images).
+    bool IsTexturePixelFormatInteger(std::uint32_t /*handle*/) override { return false; }
     // NVN draws with the viewport transform on.
     std::uint32_t ReadViewportTransformState() override { return 1; }
-    [[nodiscard]] std::uint32_t TextureBoundBuffer() const override { return kBoundTextures; }
+    [[nodiscard]] std::uint32_t TextureBoundBuffer() const override { return kHandlesBuffer; }
     // A compute stage's local and shared memory are not known yet (none of a retail game's use
     // them): a stage using either fails (RequireSupportedResources).
     [[nodiscard]] std::uint32_t LocalMemorySize() const override {
@@ -173,9 +168,9 @@ std::string Where(Stage stage, const Environment& environment) {
     return text;
 }
 
-// Constant buffers are the only resources Biwa binds for now.
-// Constant buffers and bound textures (each one texture, sampled with its handle's own sampler,
-// without depth comparison); no storage buffers, images or texture buffers yet.
+// The resources Biwa binds: constant buffers, NVN's storage buffers, bound textures (each one
+// texture, sampled with its handle's own sampler, without depth comparison) and bound images
+// (stored to in their own format); no texture or image buffers yet.
 void RequireSupportedResources(const Shader::Info& info, Stage stage) {
     for (const Shader::StorageBufferDescriptor& buffer : info.storage_buffers_descriptors) {
         const std::uint32_t base = StorageBufferBase(stage);
@@ -190,11 +185,27 @@ void RequireSupportedResources(const Shader::Info& info, Stage stage) {
     if (!info.texture_buffer_descriptors.empty()) {
         throw Shader::NotImplementedException("texture buffers");
     }
-    if (!info.image_descriptors.empty() || !info.image_buffer_descriptors.empty()) {
-        throw Shader::NotImplementedException("images");
+    if (!info.image_buffer_descriptors.empty()) {
+        throw Shader::NotImplementedException("image buffers");
+    }
+    for (const Shader::ImageDescriptor& image : info.image_descriptors) {
+        if (image.cbuf_index != kHandlesBuffer) {
+            throw Shader::NotImplementedException("an image whose handle is in constant buffer {} at {:#x}",
+                                                  image.cbuf_index, image.cbuf_offset);
+        }
+        if (image.count != 1) {
+            throw Shader::NotImplementedException("an array of {} images (at {:#x})", image.count, image.cbuf_offset);
+        }
+        if (image.format != Shader::ImageFormat::Typeless) {
+            throw Shader::NotImplementedException("an image accessed in a format of the shader's own (at {:#x})",
+                                                  image.cbuf_offset);
+        }
+        if (image.is_read) {  // without a format, which the device may not do (no shader seen does)
+            throw Shader::NotImplementedException("reading an image (at {:#x})", image.cbuf_offset);
+        }
     }
     for (const Shader::TextureDescriptor& texture : info.texture_descriptors) {
-        if (texture.cbuf_index != kBoundTextures) {
+        if (texture.cbuf_index != kHandlesBuffer) {
             throw Shader::NotImplementedException("bindless textures (a handle in constant buffer {} at {:#x})",
                                                   texture.cbuf_index, texture.cbuf_offset);
         }
@@ -269,8 +280,8 @@ void RequireKnownMemory(const Shader::IR::Program& program, Stage stage) {
     }
 }
 
-TextureType TypeOf(const Shader::TextureDescriptor& texture) {
-    switch (texture.type) {
+TextureType TypeOf(Shader::TextureType type, std::uint32_t offset) {
+    switch (type) {
         case Shader::TextureType::Color2D:
             return TextureType::k2D;
         case Shader::TextureType::ColorArray2D:
@@ -282,8 +293,8 @@ TextureType TypeOf(const Shader::TextureDescriptor& texture) {
         case Shader::TextureType::ColorArrayCube:
             return TextureType::kCubeArray;
         default:
-            throw Shader::NotImplementedException("a texture of type {} (at {:#x})", static_cast<int>(texture.type),
-                                                  texture.cbuf_offset);
+            throw Shader::NotImplementedException("a texture or image of type {} (at {:#x})", static_cast<int>(type),
+                                                  offset);
     }
 }
 
@@ -376,8 +387,17 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
             for (const Shader::TextureDescriptor& texture : program.info.texture_descriptors) {
                 textures.push_back({.offset = texture.cbuf_offset,
                                     .binding = binding++,
-                                    .type = TypeOf(texture),
+                                    .type = TypeOf(texture.type, texture.cbuf_offset),
                                     .assumed_2d = environment->assumed_2d.contains(texture.cbuf_offset)});
+            }
+            // Then the images (no image buffers come between).
+            std::vector<Image> images;
+            for (const Shader::ImageDescriptor& image : program.info.image_descriptors) {
+                images.push_back({.offset = image.cbuf_offset,
+                                  .binding = binding++,
+                                  .type = TypeOf(image.type, image.cbuf_offset),
+                                  .written = image.is_written,
+                                  .read = image.is_read});
             }
             std::vector<std::uint32_t> inputs;
             for (std::uint32_t i = 0; i < kGenericAttributes; ++i) {
@@ -392,6 +412,7 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
                  .constant_buffers = std::move(constant_buffers),
                  .storage_buffers = std::move(storage_buffers),
                  .textures = std::move(textures),
+                 .images = std::move(images),
                  .inputs = std::move(inputs)});
             previous = Previous{.stores = program.info.stores, .legacy = program.info.legacy_stores_mapping};
         } catch (const Shader::Exception& error) {
