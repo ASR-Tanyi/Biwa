@@ -1049,6 +1049,14 @@ TEST_F(NvnTest, RegistersAndBindsTexturesThroughTheirViews) {
     EXPECT_EQ(registered.at(258).view, (biwa::gpu::ViewDesc{.type = ViewType::kCube, .levels = 2, .layers = 6}));
     EXPECT_EQ(registered.at(259).view,
               (biwa::gpu::ViewDesc{.type = ViewType::k2D, .base_level = 1, .levels = 1, .base_layer = 4}));
+    // Levels and layers past the texture's end are the texture's last.
+    Call("nvnTextureViewSetLevels", {view, 1, 7});
+    Call("nvnTextureViewSetLayers", {view, 4, 6});
+    Call("nvnTextureViewSetTarget", {view, 4});
+    Call("nvnTexturePoolRegisterTexture", {textures, 260, array, view});
+    EXPECT_EQ(
+        registered.at(260).view,
+        (biwa::gpu::ViewDesc{.type = ViewType::k2DArray, .base_level = 1, .levels = 1, .base_layer = 4, .layers = 2}));
     Call("nvnTextureViewSetFormat", {view, 56});
     EXPECT_EQ(Stops("nvnTexturePoolRegisterTexture", {textures, 260, array, view}),
               "[nvn] nvnTexturePoolRegisterTexture: a view of a texture in format 37 as format 56");
@@ -1348,7 +1356,7 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
               "[nvn] nvnProgramSetShadersExt: the fragment shader reads constant buffer 3, a uniform buffer Biwa "
               "does not bind yet");
     EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 1, ext}),
-              "[nvn] nvnProgramSetShadersExt: a program needs a vertex and a fragment shader");
+              "[nvn] nvnProgramSetShadersExt: a program needs a vertex and a fragment shader, or a compute shader");
     // A bound texture's handle at 0x28 is the one bound at index 1; one at 0x24 is where NVN binds
     // none.
     sem_write(kPoolStorage + 0x1188, 8, maxwell::Tex(0, 0, 0x28));
@@ -1378,7 +1386,7 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
               "Instruction B2R is not implemented is not implemented");
     sem_write(ext + 24, 8, 0x10);
     EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 2, ext}),
-              "[nvn] nvnProgramSetShadersExt: 0x110 bytes at GPU address 0x10, which no memory pool holds");
+              "[nvn] nvnProgramSetShadersExt: 0x4 bytes at GPU address 0x10, which no memory pool holds");
     set_control(controls + 16, "BIWASHDR", 1, 1);
     EXPECT_EQ(Stops("nvnProgramSetShaders", {program, 2, stages}),
               "[nvn] nvnProgramSetShaders: Biwa has no shader 1 for stage 1");
@@ -1400,6 +1408,7 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
     Call("nvnCommandBufferBindProgram", {commands, program, 3});
     EXPECT_EQ(Stops("nvnCommandBufferBindUniformBuffer", {commands, 2, 0, kPoolStorage, 0x100}),
               "[nvn] nvnCommandBufferBindUniformBuffer: shader stage 2 is not handled yet");
+    Call("nvnCommandBufferBindUniformBuffer", {commands, 5, 3, kPoolStorage + 0x200, 0x100});  // compute's
     EXPECT_EQ(Stops("nvnCommandBufferBindUniformBuffer", {commands, 1, 14, kPoolStorage, 0x100}),
               "[nvn] nvnCommandBufferBindUniformBuffer: uniform buffer 14 of 14");
     Call("nvnCommandBufferBindUniformBuffer", {commands, 1, 3, kPoolStorage + 0x200, 0x100});
@@ -1412,24 +1421,135 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
 
     nvn::State& state = nvn_->state();
     const std::vector<biwa::gpu::Command>& list = state.lists.at(handle)->commands;
-    ASSERT_EQ(list.size(), 5U);
+    ASSERT_EQ(list.size(), 6U);
+    EXPECT_EQ(std::get<biwa::gpu::BindUniformBuffer>(list[1]).stage, biwa::gpu::Stage::kCompute);
     const auto& bound = std::get<biwa::gpu::BindProgram>(list[0]).program;
     EXPECT_EQ(bound, state.Get<nvn::Program>(nvn::Kind::kProgram, program, "test").gpu);
     EXPECT_EQ(bound->vertex(), biwa::gpu::Shader::kCornerTriangle);
     EXPECT_EQ(bound->fragment(), biwa::gpu::Shader::kUniformColor);
-    const auto& uniforms = std::get<biwa::gpu::BindUniformBuffer>(list[1]);
+    const auto& uniforms = std::get<biwa::gpu::BindUniformBuffer>(list[2]);
     EXPECT_EQ(uniforms.stage, biwa::gpu::Stage::kFragment);
     EXPECT_EQ(uniforms.index, 3U);
     EXPECT_EQ(uniforms.offset, 0x200U);
     EXPECT_EQ(uniforms.size, 0x100U);
     EXPECT_EQ(uniforms.pool, state.Get<nvn::MemoryPool>(nvn::Kind::kMemoryPool, pool, "test").gpu);
-    EXPECT_EQ(std::get<biwa::gpu::SetViewport>(list[2]).height, 4);
-    EXPECT_EQ(std::get<biwa::gpu::SetScissor>(list[3]).x, 5);
-    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[4]).first, 6U);
-    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[4]).count, 9U);
+    EXPECT_EQ(std::get<biwa::gpu::SetViewport>(list[3]).height, 4);
+    EXPECT_EQ(std::get<biwa::gpu::SetScissor>(list[4]).x, 5);
+    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[5]).first, 6U);
+    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[5]).count, 9U);
 
     Call("nvnProgramFinalize", {program});  // the list keeps its program
     EXPECT_EQ(bound->vertex(), biwa::gpu::Shader::kCornerTriangle);
+}
+
+// A game's compute shader (docs/notes/nvn-shader-control.md): its data starts 0x12345679, its
+// code where its control data's 0x708 says, its workgroups' size at 0x748. It reads a storage
+// buffer through the address NVN's driver keeps at 0x310 of constant buffer 0, which Biwa keeps in
+// its own pool and updates as storage buffers are bound.
+TEST_F(NvnTest, TranslatesComputeProgramsAndBindsTheirStorageBuffers) {
+    const std::uint64_t device = Device();
+    MemoryPool(device);
+    const std::uint64_t program = At(0x700);
+    ASSERT_EQ(Call("nvnProgramInitialize", {program, device}), 1U);
+    const std::uint64_t data = kPoolStorage + 0x2000;
+    const std::vector<std::byte> code =
+        maxwell::StageBytes(0, 0,
+                            {maxwell::MovCbuf(0, 0, 0x310), maxwell::MovCbuf(1, 0, 0x314), maxwell::Ldg(2, 0, 0),
+                             maxwell::Stg(2, 0, 4), maxwell::kExit});
+    std::memcpy(sem_host(data), code.data(), code.size());
+    sem_write(data, 4, 0x1234'5679);
+    const std::uint64_t control = At(0xC00);
+    sem_write(control, 4, 0x9876'1234);
+    sem_write(control + 0x700, 4, 0x100);
+    sem_write(control + 0x704, 4, 0x110);
+    sem_write(control + 0x708, 4, 0x80);
+    sem_write(control + 0x748, 4, 8);
+    sem_write(control + 0x74C, 4, 4);
+    sem_write(control + 0x750, 4, 1);
+    const std::uint64_t ext = At(0x480);
+    sem_write(ext, 8, data);
+    sem_write(ext + 8, 8, control);
+    sem_write(ext + 16, 8, 0);
+    ASSERT_EQ(Call("nvnProgramSetShadersExt", {program, 1, ext}), 1U);
+    nvn::State& state = nvn_->state();
+    {
+        const auto& gpu = state.Get<nvn::Program>(nvn::Kind::kProgram, program, "test").gpu;
+        ASSERT_TRUE(gpu);
+        const auto& compute = gpu->compute();
+        if (!compute) {
+            FAIL() << "the program is not a compute program";
+        }
+        EXPECT_FALSE(compute->spirv.empty());
+        ASSERT_EQ(compute->constants.size(), 1U);
+        EXPECT_EQ(compute->constants[0].pool, state.DriverPool(biwa::gpu::Stage::kCompute));
+        EXPECT_EQ(compute->constants[0].offset, 0U);
+        EXPECT_EQ(compute->constants[0].size, nvn::kDriverConstantsSize);
+        ASSERT_EQ(compute->storage.size(), 1U);
+        EXPECT_EQ(compute->storage[0].index, 0U);
+        EXPECT_TRUE(compute->storage[0].written);
+    }
+    sem_write(control + 0x748, 4, 0);
+    EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 1, ext}),
+              "[nvn] nvnProgramSetShadersExt: a compute stage's code at 0x80, constants from 0x100 to 0x110, "
+              "workgroups of 0 x 4 x 1");
+
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    // A buffer at an address 8 bytes past 16: bound from the 16, as the shader counts from there.
+    Call("nvnCommandBufferBindStorageBuffer", {commands, 5, 2, kPoolStorage + 0x3008, 0x20});
+    const std::uint64_t ranges = At(0x500);  // NVNbufferRange: none, then 0x40 bytes
+    sem_write(ranges, 8, 0);
+    sem_write(ranges + 8, 8, 0);
+    sem_write(ranges + 16, 8, kPoolStorage + 0x3100);
+    sem_write(ranges + 24, 8, 0x40);
+    Call("nvnCommandBufferBindStorageBuffers", {commands, 1, 0, 2, ranges});
+    Call("nvnCommandBufferDispatchCompute", {commands, 2, 3, 4});
+    EXPECT_EQ(Stops("nvnCommandBufferBindStorageBuffer", {commands, 7, 0, kPoolStorage, 0x10}),
+              "[nvn] nvnCommandBufferBindStorageBuffer: shader stage 7 is not handled yet");
+    EXPECT_EQ(Stops("nvnCommandBufferBindStorageBuffer", {commands, 5, 16, kPoolStorage, 0x10}),
+              "[nvn] nvnCommandBufferBindStorageBuffer: storage buffer 16 of 16");
+    EXPECT_EQ(Stops("nvnCommandBufferBindStorageBuffers", {commands, 5, 15, 2, ranges}),
+              "[nvn] nvnCommandBufferBindStorageBuffers: 2 storage buffers from 15");
+    const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
+
+    const std::vector<biwa::gpu::Command>& list = state.lists.at(handle)->commands;
+    ASSERT_EQ(list.size(), 7U);
+    const auto entry = [&](std::size_t at, biwa::gpu::Stage stage, std::uint64_t offset) {
+        const auto& update = std::get<biwa::gpu::UpdateBuffer>(list.at(at));
+        EXPECT_EQ(update.pool, state.DriverPool(stage));
+        EXPECT_EQ(update.offset, offset);
+        std::array<std::uint64_t, 2> words{};
+        EXPECT_EQ(update.data.size(), sizeof words);
+        std::memcpy(words.data(), update.data.data(), sizeof words);
+        return words;
+    };
+    EXPECT_EQ(entry(0, biwa::gpu::Stage::kCompute, 0x330), (std::array<std::uint64_t, 2>{kPoolStorage + 0x3008, 0x20}));
+    const auto& first = std::get<biwa::gpu::BindStorageBuffer>(list[1]);
+    EXPECT_EQ(first.stage, biwa::gpu::Stage::kCompute);
+    EXPECT_EQ(first.index, 2U);
+    EXPECT_EQ(first.offset, 0x3000U);
+    EXPECT_EQ(first.size, 0x28U);
+    EXPECT_EQ(entry(2, biwa::gpu::Stage::kFragment, 0x510), (std::array<std::uint64_t, 2>{0, 0}));
+    EXPECT_EQ(entry(3, biwa::gpu::Stage::kFragment, 0x520),
+              (std::array<std::uint64_t, 2>{kPoolStorage + 0x3100, 0x40}));
+    const auto& second = std::get<biwa::gpu::BindStorageBuffer>(list[4]);
+    EXPECT_EQ(second.stage, biwa::gpu::Stage::kFragment);
+    EXPECT_EQ(second.index, 1U);
+    EXPECT_EQ(second.offset, 0x3100U);
+    EXPECT_EQ(second.size, 0x40U);
+    // The dispatch's workgroups' count, where the compute stage's shaders read it.
+    const auto& count = std::get<biwa::gpu::UpdateBuffer>(list[5]);
+    EXPECT_EQ(count.pool, state.DriverPool(biwa::gpu::Stage::kCompute));
+    EXPECT_EQ(count.offset, 0x200U);
+    std::array<std::uint32_t, 3> counts{};
+    ASSERT_EQ(count.data.size(), sizeof counts);
+    std::memcpy(counts.data(), count.data.data(), sizeof counts);
+    EXPECT_EQ(counts, (std::array<std::uint32_t, 3>{2, 3, 4}));
+    const auto& dispatch = std::get<biwa::gpu::Dispatch>(list[6]);
+    EXPECT_EQ(dispatch.x, 2U);
+    EXPECT_EQ(dispatch.y, 3U);
+    EXPECT_EQ(dispatch.z, 4U);
 }
 
 // A depth-stencil target (DEPTH24_STENCIL8), its clears, and the depth test as a depth-stencil

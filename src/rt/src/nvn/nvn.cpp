@@ -152,6 +152,14 @@ State::PoolOffset State::PoolAt(std::uint64_t address, std::uint64_t size, std::
     Stop(std::format("{}: {:#x} bytes at GPU address {:#x}, which no memory pool holds", function, size, address));
 }
 
+std::shared_ptr<gpu::Pool> State::DriverPool(gpu::Stage stage) {
+    std::shared_ptr<gpu::Pool>& pool = driver_pools.at(static_cast<std::size_t>(stage));
+    if (!pool) {
+        pool = std::make_shared<gpu::Pool>(kDriverConstantsSize);
+    }
+    return pool;
+}
+
 gpu::Device& State::Gpu(std::string_view function) {
     if (!gpu && gpu_error.empty()) {
         Result<std::unique_ptr<gpu::Device>> made = gpu::Device::Create();

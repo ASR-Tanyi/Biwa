@@ -50,9 +50,24 @@ start. So the driver binds c1 to the stage's own constants; Biwa does the same.
 
 Every other word is 0 in both.
 
+## Compute stages
+
+A compute stage's data starts with 0x12345679 instead and has no program header; its code starts
+where control 0x708 says (0x100 in the stages seen). Of its control data:
+
+| Offset | What | |
+|---|---|---|
+| 0x700, 0x704 | the compiler's constants' start and end, as for the other stages | seen |
+| 0x708 | where the code starts in the data | confirmed (the code decodes from there to EXIT) |
+| 0x70C | differs per program | seen (perhaps registers, as above) |
+| 0x748, 0x74C, 0x750 | the workgroups' size in x, y and z | seen (each program's own, all nonzero) |
+
+No compute stage seen uses shared or local memory.
+
 ## What Biwa reads
 
 `nvnProgramSetShaders` and `nvnProgramSetShadersExt` read the SPH offset (0x708), which must be
-0x30, and the constants' start and end (0x700, 0x704); draws with the program bind each stage's
+0x30, and the constants' start and end (0x700, 0x704); for a compute stage, alone in its program,
+the code's start (0x708, a multiple of 32), the constants and the workgroups' size (0x748–0x750); draws with the program bind each stage's
 constants, from 0x700 to 0x704 of its data, as its constant buffer 1. Anything else in the control
 data is not read yet.

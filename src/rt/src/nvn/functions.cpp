@@ -1102,6 +1102,14 @@ gpu::ViewDesc ViewDescOf(const TextureSettings& texture, Address view, std::stri
         default:
             Stop(std::format("{}: textures seen as target {} are not sampled yet", function, target));
     }
+    // A view's levels and layers past the texture's end: the texture's own, as NVN's descriptors
+    // clamp to its last level (games ask for a 7-level texture's levels 1+7).
+    if (desc.base_level < levels) {
+        desc.levels = std::min(desc.levels, levels - desc.base_level);
+    }
+    if (desc.base_layer < layers) {
+        desc.layers = std::min(desc.layers, layers - desc.base_layer);
+    }
     if (desc.base_level + desc.levels > levels || desc.levels == 0 || desc.base_layer + desc.layers > layers ||
         desc.layers == 0) {
         Stop(std::format("{}: a view of levels {}+{}, layers {}+{} of a texture of {} levels and {} layers", function,
@@ -1328,7 +1336,9 @@ std::string StageName(std::uint32_t type) {
 constexpr std::uint32_t kControlMagic = 0x9876'1234;
 constexpr std::uint64_t kControlConstantsBegin = 0x700;
 constexpr std::uint64_t kControlConstantsEnd = 0x704;
-constexpr std::uint64_t kControlHeaderOffset = 0x708;
+constexpr std::uint64_t kControlHeaderOffset = 0x708;  // a compute stage's: where its code starts
+constexpr std::uint64_t kControlWorkgroup = 0x748;     // a compute stage's: its workgroups' size, 3 words
+constexpr std::uint32_t kComputeDataMagic = 0x1234'5679;
 
 struct GameStage {
     shader::StageCode code;
@@ -1340,6 +1350,33 @@ struct GameStage {
 GameStage ReadGameStage(State& state, Address data, Address control, std::string_view function) {
     if (const auto magic = Load<std::uint32_t>(control); magic != kControlMagic) {
         Stop(std::format("{}: control data starting {:#010x} is not one Biwa knows", function, magic));
+    }
+    // A compute stage: its data starts 0x12345679, it has no program header, its code starts where
+    // 0x708 says, and its workgroups' size is at 0x748, 0x74c and 0x750 (docs/notes/nvn-shader-control.md).
+    const State::PoolOffset first = state.PoolAt(data, sizeof(std::uint32_t), function);
+    std::uint32_t word = 0;
+    std::memcpy(&word, first.pool->storage().subspan(first.offset).data(), sizeof word);
+    if (word == kComputeDataMagic) {
+        const auto code = Load<std::uint32_t>(control + kControlHeaderOffset);
+        const auto begin = Load<std::uint32_t>(control + kControlConstantsBegin);
+        const auto end = Load<std::uint32_t>(control + kControlConstantsEnd);
+        const std::array<std::uint32_t, 3> workgroup = {Load<std::uint32_t>(control + kControlWorkgroup),
+                                                        Load<std::uint32_t>(control + kControlWorkgroup + 4),
+                                                        Load<std::uint32_t>(control + kControlWorkgroup + 8)};
+        if (code % 32 != 0 || begin < code || end < begin || std::ranges::find(workgroup, 0U) != workgroup.end()) {
+            Stop(
+                std::format("{}: a compute stage's code at {:#x}, constants from {:#x} to {:#x}, workgroups of {} x {} "
+                            "x {}",
+                            function, code, begin, end, workgroup[0], workgroup[1], workgroup[2]));
+        }
+        const State::PoolOffset at = state.PoolAt(data, end, function);
+        return {.code = {.stage = shader::Stage::kCompute,
+                         .bytes = at.pool->storage().subspan(at.offset, end),
+                         .code_offset = code,
+                         .workgroup = workgroup},
+                .data = at,
+                .constants_offset = begin,
+                .constants_size = end - begin};
     }
     if (const auto header = Load<std::uint32_t>(control + kControlHeaderOffset);
         header != shader::kProgramHeaderOffset) {
@@ -1366,6 +1403,23 @@ GameStage ReadGameStage(State& state, Address data, Address control, std::string
             .data = code,
             .constants_offset = begin,
             .constants_size = end - begin};
+}
+
+// The index a shader's storage buffer is bound at: NVN's driver keeps a stage's 16 bytes apart from
+// the stage's base (shader::StorageBufferBase).
+std::uint32_t StorageBufferIndex(shader::Stage stage, std::uint32_t offset) {
+    return (offset - shader::StorageBufferBase(stage)) / shader::kStorageBufferStride;
+}
+gpu::Stage GpuStage(shader::Stage stage) {
+    switch (stage) {
+        case shader::Stage::kFragment:
+            return gpu::Stage::kFragment;
+        case shader::Stage::kCompute:
+            return gpu::Stage::kCompute;
+        case shader::Stage::kVertex:
+            break;
+    }
+    return gpu::Stage::kVertex;
 }
 
 // The index a shader's bound texture is bound at: NVN's driver keeps a stage's bound texture
@@ -1408,9 +1462,10 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
         game.push_back(ReadGameStage(state, Load<Address>(stage), Load<Address>(stage + 8), function));
     }
     std::ranges::sort(game, {}, [](const GameStage& stage) { return stage.code.stage; });
-    if (game.size() != 2 || game[0].code.stage != shader::Stage::kVertex ||
-        game[1].code.stage != shader::Stage::kFragment) {
-        Stop(std::format("{}: a program needs a vertex and a fragment shader", function));
+    const bool compute = game.size() == 1 && game[0].code.stage == shader::Stage::kCompute;
+    if (!compute && (game.size() != 2 || game[0].code.stage != shader::Stage::kVertex ||
+                     game[1].code.stage != shader::Stage::kFragment)) {
+        Stop(std::format("{}: a program needs a vertex and a fragment shader, or a compute shader", function));
     }
     for (GameStage& stage : game) {
         if (stage.code.stage == shader::Stage::kVertex) {
@@ -1426,20 +1481,33 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
     if (!program) {
         Stop(std::format("{}: {}", function, program.error().message()));
     }
-    std::array<gpu::TranslatedStage, 2> translated;
-    for (std::size_t i = 0; i < 2; ++i) {
+    std::vector<gpu::TranslatedStage> translated(game.size());
+    for (std::size_t i = 0; i < game.size(); ++i) {
         shader::Translated& stage = (*program)[i];
         const GameStage& source = game[i];
-        const std::string_view name = i == 0 ? "vertex" : "fragment";
-        if (!stage.storage_buffers.empty()) {
-            Stop(std::format("{}: the {} shader reads storage buffers, which Biwa does not bind yet", function, name));
+        gpu::TranslatedStage& out = translated.at(i);
+        const shader::Stage which = source.code.stage;
+        const std::string_view name = which == shader::Stage::kVertex     ? "vertex"
+                                      : which == shader::Stage::kFragment ? "fragment"
+                                                                          : "compute";
+        for (const shader::StorageBuffer& buffer : stage.storage_buffers) {
+            out.storage.push_back({.index = StorageBufferIndex(which, buffer.offset),
+                                   .binding = buffer.binding,
+                                   .written = buffer.written});
         }
         for (const shader::Texture& texture : stage.textures) {
-            translated.at(i).textures.push_back({.index = BoundTextureIndex(texture.offset, function),
-                                                 .binding = texture.binding,
-                                                 .type = ViewTypeOf(texture.type)});
+            out.textures.push_back({.index = BoundTextureIndex(texture.offset, function),
+                                    .binding = texture.binding,
+                                    .type = ViewTypeOf(texture.type)});
         }
         for (const shader::ConstantBuffer& buffer : stage.constant_buffers) {
+            if (buffer.index == 0) {  // the driver's: the stage's storage buffers' addresses and sizes
+                out.constants.push_back({.binding = buffer.binding,
+                                         .pool = state.DriverPool(GpuStage(which)),
+                                         .offset = 0,
+                                         .size = kDriverConstantsSize});
+                continue;
+            }
             if (buffer.index != 1) {
                 Stop(
                     std::format("{}: the {} shader reads constant buffer {}, a uniform buffer Biwa does not bind "
@@ -1449,13 +1517,16 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
             if (source.constants_size == 0) {
                 Stop(std::format("{}: the {} shader reads its compiler's constants, and has none", function, name));
             }
-            translated.at(i).constants.push_back({.binding = buffer.binding,
-                                                  .pool = source.data.pool,
-                                                  .offset = source.data.offset + source.constants_offset,
-                                                  .size = source.constants_size});
+            out.constants.push_back({.binding = buffer.binding,
+                                     .pool = source.data.pool,
+                                     .offset = source.data.offset + source.constants_offset,
+                                     .size = source.constants_size});
         }
-        translated.at(i).spirv = std::move(stage.spirv);
-        translated.at(i).inputs = std::move(stage.inputs);
+        out.spirv = std::move(stage.spirv);
+        out.inputs = std::move(stage.inputs);
+    }
+    if (compute) {
+        return std::make_shared<gpu::Program>(std::move(translated[0]));
     }
     return std::make_shared<gpu::Program>(std::move(translated[0]), std::move(translated[1]));
 }
@@ -1718,8 +1789,23 @@ void CommandBufferBindProgram(Nvn& nvn, Address buffer, Address program, std::in
     list.commands.emplace_back(gpu::BindProgram{.program = bound.gpu});
 }
 
-// NVNshaderStage: VERTEX = 0, FRAGMENT = 1 (pending confirmation).
-constexpr std::int32_t kLastStage = 1;
+// NVNshaderStage: VERTEX = 0, FRAGMENT = 1, COMPUTE = 5; Biwa translates no other stage yet
+// (docs/notes/nvn-abi.md).
+gpu::Stage StageOf(std::int32_t stage, std::string_view function) {
+    constexpr std::int32_t kVertex = 0;
+    constexpr std::int32_t kFragment = 1;
+    constexpr std::int32_t kCompute = 5;
+    switch (stage) {
+        case kVertex:
+            return gpu::Stage::kVertex;
+        case kFragment:
+            return gpu::Stage::kFragment;
+        case kCompute:
+            return gpu::Stage::kCompute;
+        default:
+            Stop(std::format("{}: shader stage {} is not handled yet", function, stage));
+    }
+}
 
 void CommandBufferBindUniformBuffer(Nvn& nvn, Address buffer, std::int32_t stage, std::int32_t index, Address address,
                                     std::uint64_t size) {
@@ -1727,14 +1813,12 @@ void CommandBufferBindUniformBuffer(Nvn& nvn, Address buffer, std::int32_t stage
     const Lock lock(StateOf(nvn).mutex);
     State& state = StateOf(nvn);
     gpu::CommandList& list = Recording(state, buffer, kFunction);
-    if (stage < 0 || stage > kLastStage) {
-        Stop(std::format("{}: shader stage {} is not handled yet", kFunction, stage));
-    }
+    const gpu::Stage which = StageOf(stage, kFunction);
     if (index < 0 || static_cast<std::uint32_t>(index) >= gpu::kUniformBuffersPerStage) {
         Stop(std::format("{}: uniform buffer {} of {}", kFunction, index, gpu::kUniformBuffersPerStage));
     }
     State::PoolOffset uniforms = state.PoolAt(address, size, kFunction);
-    list.commands.emplace_back(gpu::BindUniformBuffer{.stage = static_cast<gpu::Stage>(stage),
+    list.commands.emplace_back(gpu::BindUniformBuffer{.stage = which,
                                                       .index = static_cast<std::uint32_t>(index),
                                                       .pool = std::move(uniforms.pool),
                                                       .offset = uniforms.offset,
@@ -1810,7 +1894,8 @@ void BindTexture(State& state, Address buffer, std::int32_t stage, std::int32_t 
                  std::string_view function) {
     gpu::CommandList& list = Recording(state, buffer, function);
     const CommandBuffer& commands = state.Get<CommandBuffer>(Kind::kCommandBuffer, buffer, function);
-    if (stage < 0 || stage > 1 || index < 0 || index >= kTexturesPerStage) {
+    const gpu::Stage which = StageOf(stage, function);
+    if (index < 0 || index >= kTexturesPerStage) {
         Stop(std::format("{}: texture {} of stage {}", function, index, stage));
     }
     const auto id = static_cast<std::uint32_t>(handle & ((1U << kTextureIdBits) - 1));
@@ -1828,7 +1913,7 @@ void BindTexture(State& state, Address buffer, std::int32_t stage, std::int32_t 
     };
     const Descriptor& texture = descriptor(Kind::kTexturePool, commands.texture_pool, id, "texture");
     const Descriptor& sampler = descriptor(Kind::kSamplerPool, commands.sampler_pool, sampler_id, "sampler");
-    list.commands.emplace_back(gpu::BindTexture{.stage = stage == 0 ? gpu::Stage::kVertex : gpu::Stage::kFragment,
+    list.commands.emplace_back(gpu::BindTexture{.stage = which,
                                                 .index = static_cast<std::uint32_t>(index),
                                                 .texture = texture.texture,
                                                 .view = texture.view,
@@ -1849,6 +1934,87 @@ void CommandBufferBindTextures(Nvn& nvn, Address buffer, std::int32_t stage, std
         BindTexture(StateOf(nvn), buffer, stage, first + i,
                     Load<std::uint64_t>(handles + (8 * static_cast<std::uint64_t>(i))), kFunction);
     }
+}
+
+// Storage buffers, bound per stage and index by GPU address and size: NVN's driver writes both to
+// the stage's driver constant buffer, 16 bytes each from the stage's base, where the game's
+// shaders read them (docs/notes/nvn-abi.md); the buffer Biwa binds starts where the shaders' own
+// accesses count from, the address rounded down to 16 bytes. A buffer of no bytes unbinds: its
+// entry reads 0, and the shaders' accesses through it go nowhere.
+void BindStorageBuffer(State& state, Address buffer, std::int32_t stage, std::int32_t index, std::uint64_t address,
+                       std::uint64_t size, std::string_view function) {
+    gpu::CommandList& list = Recording(state, buffer, function);
+    const gpu::Stage which = StageOf(stage, function);
+    if (index < 0 || static_cast<std::uint32_t>(index) >= gpu::kStorageBuffersPerStage) {
+        Stop(std::format("{}: storage buffer {} of {}", function, index, gpu::kStorageBuffersPerStage));
+    }
+    const shader::Stage translated = which == gpu::Stage::kVertex     ? shader::Stage::kVertex
+                                     : which == gpu::Stage::kFragment ? shader::Stage::kFragment
+                                                                      : shader::Stage::kCompute;
+    if (address == 0 || size == 0) {
+        address = 0;
+        size = 0;
+    }
+    gpu::UpdateBuffer entry{.pool = state.DriverPool(which),
+                            .offset = shader::StorageBufferBase(translated) +
+                                      (shader::kStorageBufferStride * static_cast<std::uint64_t>(index)),
+                            .data = std::vector<std::byte>(shader::kStorageBufferStride)};
+    const auto entry_size = static_cast<std::uint32_t>(size);
+    if (entry_size != size) {
+        Stop(std::format("{}: a storage buffer of {:#x} bytes", function, size));
+    }
+    std::memcpy(entry.data.data(), &address, sizeof address);
+    std::memcpy(entry.data.data() + sizeof address, &entry_size, sizeof entry_size);
+    list.commands.emplace_back(std::move(entry));
+    if (size == 0) {
+        return;
+    }
+    constexpr std::uint64_t kShaderAlignment = 16;  // the translator's: shader::Profile's min_ssbo_alignment
+    const std::uint64_t start = address & ~(kShaderAlignment - 1);
+    State::PoolOffset at = state.PoolAt(start, size + (address - start), function);
+    list.commands.emplace_back(gpu::BindStorageBuffer{.stage = which,
+                                                      .index = static_cast<std::uint32_t>(index),
+                                                      .pool = std::move(at.pool),
+                                                      .offset = at.offset,
+                                                      .size = size + (address - start)});
+}
+void CommandBufferBindStorageBuffer(Nvn& nvn, Address buffer, std::int32_t stage, std::int32_t index, Address address,
+                                    std::uint64_t size) {
+    const Lock lock(StateOf(nvn).mutex);
+    BindStorageBuffer(StateOf(nvn), buffer, stage, index, address, size, "nvnCommandBufferBindStorageBuffer");
+}
+// NVNbufferRange: a GPU address, then a size, 8 bytes each.
+void CommandBufferBindStorageBuffers(Nvn& nvn, Address buffer, std::int32_t stage, std::int32_t first,
+                                     std::int32_t count, Address ranges) {
+    constexpr std::string_view kFunction = "nvnCommandBufferBindStorageBuffers";
+    constexpr std::uint64_t kRangeSize = 16;
+    const Lock lock(StateOf(nvn).mutex);
+    if (first < 0 || count < 0 || count > static_cast<std::int32_t>(gpu::kStorageBuffersPerStage) - first) {
+        Stop(std::format("{}: {} storage buffers from {}", kFunction, count, first));
+    }
+    for (std::int32_t i = 0; i < count; ++i) {
+        const Address range = ranges + (kRangeSize * static_cast<std::uint64_t>(i));
+        BindStorageBuffer(StateOf(nvn), buffer, stage, first + i, Load<std::uint64_t>(range),
+                          Load<std::uint64_t>(range + 8), kFunction);
+    }
+}
+void CommandBufferDispatchCompute(Nvn& nvn, Address buffer, std::int32_t x, std::int32_t y, std::int32_t z) {
+    constexpr std::string_view kFunction = "nvnCommandBufferDispatchCompute";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    gpu::CommandList& list = Recording(state, buffer, kFunction);
+    if (x < 0 || y < 0 || z < 0) {
+        Stop(std::format("{}: {} x {} x {} workgroups", kFunction, x, y, z));
+    }
+    // The count, where NVN's driver keeps it for the compute stage's shaders.
+    gpu::UpdateBuffer count{.pool = state.DriverPool(gpu::Stage::kCompute),
+                            .offset = shader::kWorkgroupCountOffset,
+                            .data = std::vector<std::byte>(shader::kWorkgroupCountSize)};
+    const std::array<std::int32_t, 3> counts = {x, y, z};
+    std::memcpy(count.data.data(), counts.data(), shader::kWorkgroupCountSize);
+    list.commands.emplace_back(std::move(count));
+    list.commands.emplace_back(gpu::Dispatch{
+        .x = static_cast<std::uint32_t>(x), .y = static_cast<std::uint32_t>(y), .z = static_cast<std::uint32_t>(z)});
 }
 
 // Vertex attributes (NVNvertexAttribState, as the state objects below lay it out) and streams
@@ -2676,6 +2842,9 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnCommandBufferDrawElements", CommandBufferDrawElements),
     BIWA_NVN("nvnCommandBufferBindTexture", CommandBufferBindTexture),
     BIWA_NVN("nvnCommandBufferBindTextures", CommandBufferBindTextures),
+    BIWA_NVN("nvnCommandBufferBindStorageBuffer", CommandBufferBindStorageBuffer),
+    BIWA_NVN("nvnCommandBufferBindStorageBuffers", CommandBufferBindStorageBuffers),
+    BIWA_NVN("nvnCommandBufferDispatchCompute", CommandBufferDispatchCompute),
     BIWA_NVN("nvnCommandBufferDrawElementsBaseVertex", CommandBufferDrawElementsBaseVertex),
     BIWA_NVN("nvnCommandBufferBindVertexAttribState", CommandBufferBindVertexAttribState),
     BIWA_NVN("nvnCommandBufferBindVertexStreamState", CommandBufferBindVertexStreamState),

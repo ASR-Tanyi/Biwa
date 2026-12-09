@@ -188,9 +188,25 @@ clamp matter only while those are on, and are not read yet.
 
 ## Constant buffers (P6.2)
 
-Each stage reads its bound textures and storage buffers from a driver constant buffer (`cbuf 0`)
-that Biwa keeps per stage with NVN's layout; its slots are confirmed from the first translated
-shaders and listed here then.
+A game's shaders read what NVN's driver keeps for each stage in constant buffer 0. As the shaders
+use it (and as the shader recompiler Biwa builds on assumes for NVN):
+
+| Offset | What | |
+|---|---|---|
+| 0x20 + 8n | the handle of the texture bound at index n | from the shaders; to be confirmed at a textured draw |
+| 0x110 + 16n | vertex storage buffer n: its GPU address (`u64`), its size (`u32`), 0 | from the shaders |
+| 0x200, 0x204, 0x208 | a compute dispatch's workgroups' count in x, y and z | x and y from the shaders, which scale them by the workgroup's size; z assumed |
+| 0x310 + 16n | compute storage buffer n, the same | from the shaders |
+| 0x510 + 16n | fragment storage buffer n, the same | from the shaders |
+
+Biwa keeps that buffer per stage in a pool of its own (0x610 bytes, bound as the shaders'
+constant buffer 0). `nvnCommandBufferBindStorageBuffer(s)` (`NVNbufferRange`: address, then size,
+8 bytes each) writes a buffer's entry there, ordered with the rest of the commands, and binds the
+buffer itself from its address rounded down to 16 bytes, as the shaders' accesses count from
+there; a buffer of no bytes writes a zero entry and binds nothing.
+`nvnCommandBufferDispatchCompute` writes the workgroups' count there before it dispatches. A shader that reads constant
+buffer 0 anywhere else, uses shared or local memory in a compute stage, or indexes a constant
+buffer stops when translated. Bound textures are bound by index, not through this buffer.
 
 ## Values
 
@@ -237,7 +253,8 @@ Pending confirmation, each checked against the first game that relies on it:
 - `NVNsyncCondition`: `ALL_GPU_COMMANDS_COMPLETE` = 0, `GRAPHICS_WORLD_SPACE_COMPLETE` = 1 (Biwa waits
   for the whole submission for both). `NVNsyncWaitResult`: `ALREADY_SIGNALED` = 0,
   `CONDITION_SATISFIED` = 1, `TIMEOUT_EXPIRED` = 2, `FAILED` = 3.
-- `NVNshaderStage`: `VERTEX` = 0, `FRAGMENT` = 1 (the stage bits 1 and 2); `NVNdrawPrimitive`:
+- `NVNshaderStage`: `VERTEX` = 0, `FRAGMENT` = 1, `COMPUTE` = 5 (others stop);
+  `nvnCommandBufferDispatchCompute` takes the workgroups' count in x, y and z; `NVNdrawPrimitive`:
   `TRIANGLES` = 4, as GL's; `NVNindexType`: `UNSIGNED_BYTE` = 0, `UNSIGNED_SHORT` = 1,
   `UNSIGNED_INT` = 2; vertex formats `NVN_FORMAT_R32F` = 0xA, `RG32F` = 0x16, `RGB32F` = 0x22,
   `RGBA32F` = 0x2E (from the SDK's enums). `NVNshaderData`: the code's GPU address (`u64`), then the control's

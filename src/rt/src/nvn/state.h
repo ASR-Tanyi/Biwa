@@ -186,6 +186,10 @@ class Table {
     std::vector<std::uint32_t> free_;
 };
 
+// The bytes of a stage's driver constant buffer its shaders may read: up to the fragment stage's
+// storage buffers' end, the last of the stages'.
+inline constexpr std::uint64_t kDriverConstantsSize = 0x610;
+
 class State {
    public:
     std::mutex mutex;  // NVN calls come from every guest thread; guards everything below
@@ -223,6 +227,12 @@ class State {
         std::uint64_t offset = 0;
     };
     PoolOffset PoolAt(std::uint64_t address, std::uint64_t size, std::string_view function);
+
+    // Each stage's driver constant buffer, the one its shaders read as constant buffer 0: Biwa's
+    // own, holding what NVN's driver keeps there, the stage's storage buffers' addresses and sizes
+    // (docs/notes/nvn-abi.md). Made at first use; the commands that bind storage buffers update it.
+    std::shared_ptr<gpu::Pool> DriverPool(gpu::Stage stage);
+    std::array<std::shared_ptr<gpu::Pool>, gpu::kStages> driver_pools;
 
     // The Vulkan device, made at the first call that needs one (Stop, saying why, when the machine
     // has none; `function` for the report).
