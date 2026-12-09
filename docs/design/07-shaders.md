@@ -47,8 +47,17 @@ bound textures' constant buffer is a stand-in (18, one past Maxwell's slots) who
 own offsets; each bound texture is reported by that offset and its binding (after the constant
 buffers'), sampled with its handle's sampler. The recompiler asks for the type of a 2D texture it
 samples (to tell rectangles apart) and is told 2D; the texture is marked so a draw can check what is
-bound there. Bindless textures, separate samplers, depth comparison, texture arrays of descriptors,
-storage buffers and images fail as not implemented yet.
+bound there. Bindless textures, separate samplers, depth comparison, texture arrays of descriptors
+and images fail as not implemented yet.
+
+Storage buffers (P6.3): the recompiler turns global memory reached through an address in constant
+buffer 0 into storage buffers, where NVN's driver keeps each stage's: 16 of 16 bytes (address,
+size) from 0x110 (vertex), 0x510 (fragment) or 0x310 (compute), as yuzu reads them. Each is
+reported by that offset, with its binding (after the constant buffers') and whether it is written;
+the shader reads constant buffer 0 for them too, and any other read of constant buffer 0 (the rest
+of the driver's) fails, as does a constant buffer chosen as the shader runs. Compute stages have no
+program header: their code starts at an offset the control data gives, with the workgroup size it
+gives; local and shared memory, whose sizes are not known yet, fail.
 
 ## Recognising shaders
 

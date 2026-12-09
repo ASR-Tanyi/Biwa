@@ -52,6 +52,16 @@ inline constexpr std::uint64_t Tex(std::uint32_t dest, std::uint32_t coords, std
            (std::uint64_t{0xF} << 31) | (std::uint64_t{type} << 28) | (kRz << 20) | kPt | (std::uint64_t{coords} << 8) |
            dest;
 }
+// LDG.E Rd, [Ra + offset] and STG.E [Ra + offset], Rs: 32 bits of global memory at the 64-bit address
+// in Ra, Ra+1.
+inline constexpr std::uint64_t Ldg(std::uint32_t dest, std::uint32_t address, std::uint32_t offset) {
+    return (std::uint64_t{0x1DDA} << 51) | (std::uint64_t{4} << 48) | (std::uint64_t{1} << 45) |
+           (std::uint64_t{offset} << 20) | kPt | (std::uint64_t{address} << 8) | dest;
+}
+inline constexpr std::uint64_t Stg(std::uint32_t data, std::uint32_t address, std::uint32_t offset) {
+    return (std::uint64_t{0x1DDB} << 51) | (std::uint64_t{4} << 48) | (std::uint64_t{1} << 45) |
+           (std::uint64_t{offset} << 20) | kPt | (std::uint64_t{address} << 8) | data;
+}
 inline constexpr std::uint64_t kExit = 0xE300'0000'0007'000F;  // flow test T
 inline constexpr std::uint64_t kNop = 0x50B0'0000'0007'0F00;
 inline constexpr std::uint64_t kB2r = (std::uint64_t{0xF0B8} << 48) | kPt;

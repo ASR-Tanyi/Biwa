@@ -18,6 +18,7 @@ namespace biwa::shader {
 enum class Stage : std::uint8_t {
     kVertex,
     kFragment,
+    kCompute,
 };
 
 // One stage's code as an NVN game gives it: 0x30 bytes Biwa does not read, the Maxwell shader
@@ -44,6 +45,10 @@ struct StageCode {
     // The vertex stage's: the type of each generic attribute the draw feeds it. An attribute the
     // draw does not feed reads as zero. A fragment stage receives what the vertex stage writes.
     std::array<InputType, kGenericAttributes> inputs{};
+    // A compute stage's: it has no program header; its code starts at `code_offset` of its bytes,
+    // and its workgroups are this many invocations each way.
+    std::uint32_t code_offset = kCodeOffset;
+    std::array<std::uint32_t, 3> workgroup{1, 1, 1};
 };
 
 // A constant buffer a stage reads: the GPU's slot c[index], at this binding of descriptor set 0,
@@ -76,10 +81,41 @@ struct Texture {
     bool operator==(const Texture&) const = default;
 };
 
+// Storage buffers: global memory the shader reaches through an address and size the driver keeps
+// in its constant buffer, 0 (on NVN, each stage's storage buffers, 16 bytes apart from a base of the
+// stage's; docs/notes/nvn-abi.md). The shader reads that constant buffer for them too.
+struct StorageBuffer {
+    std::uint32_t offset = 0;  // of its address and size, in constant buffer 0
+    std::uint32_t binding = 0;
+    bool written = false;
+    bool operator==(const StorageBuffer&) const = default;
+};
+// Where NVN's driver keeps a stage's storage buffers in constant buffer 0, as yuzu's recompiler
+// reads them: 16 of them, 16 bytes each (the address, the size, 4 bytes unused).
+inline constexpr std::uint32_t kStorageBuffersPerStage = 16;
+inline constexpr std::uint32_t kStorageBufferStride = 0x10;
+constexpr std::uint32_t StorageBufferBase(Stage stage) {
+    switch (stage) {
+        case Stage::kFragment:
+            return 0x510;
+        case Stage::kCompute:
+            return 0x310;
+        case Stage::kVertex:
+            break;
+    }
+    return 0x110;
+}
+
+// Where NVN's driver keeps a compute dispatch's workgroups' count in constant buffer 0: x, y and z,
+// a word each (the shaders seen read x and y, scaling them by the workgroup's size).
+inline constexpr std::uint32_t kWorkgroupCountOffset = 0x200;
+inline constexpr std::uint32_t kWorkgroupCountSize = 12;
+
 struct Translated {
     Stage stage = Stage::kVertex;
     std::vector<std::uint32_t> spirv;
     std::vector<ConstantBuffer> constant_buffers;  // by index
+    std::vector<StorageBuffer> storage_buffers;
     std::vector<Texture> textures;
     std::vector<std::uint32_t> inputs;  // the generic attributes it reads, as locations
 };

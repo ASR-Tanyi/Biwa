@@ -103,6 +103,49 @@ TEST(TranslateTest, NamesTheBoundTexturesAProgramSamples) {
     ExpectValid(both->spirv, "textured_constant_fragment");
 }
 
+// A compute program (no header; code at its offset) copying a word of the storage buffer whose
+// address and size NVN's driver keeps at 0x310 of constant buffer 0: it reads that constant buffer,
+// and writes the storage buffer.
+TEST(TranslateTest, TranslatesComputeProgramsWithStorageBuffers) {
+    const std::vector<std::byte> code =
+        StageBytes(0, 0, {MovCbuf(0, 0, 0x310), MovCbuf(1, 0, 0x314), Ldg(2, 0, 0), Stg(2, 0, 4), kExit});
+    const biwa::Result<biwa::shader::Translated> compute =
+        biwa::shader::Translate({.stage = Stage::kCompute, .bytes = code, .code_offset = 0x80, .workgroup = {8, 4, 1}});
+    ASSERT_TRUE(compute) << compute.error();
+    ASSERT_EQ(compute->storage_buffers.size(), 1U);
+    EXPECT_EQ(compute->storage_buffers[0].offset, 0x310U);
+    EXPECT_TRUE(compute->storage_buffers[0].written);
+    ASSERT_EQ(compute->constant_buffers.size(), 1U);
+    EXPECT_EQ(compute->constant_buffers[0].index, 0U);
+    EXPECT_NE(compute->storage_buffers[0].binding, compute->constant_buffers[0].binding);
+    ExpectValid(compute->spirv, "compute_storage");
+
+    // The dispatch's workgroups' count, which a compute stage reads from 0x200.
+    const std::vector<std::byte> count =
+        StageBytes(0, 0, {MovCbuf(2, 0, 0x200), MovCbuf(0, 0, 0x310), MovCbuf(1, 0, 0x314), Stg(2, 0, 0), kExit});
+    const biwa::Result<biwa::shader::Translated> counted =
+        biwa::shader::Translate({.stage = Stage::kCompute, .bytes = count, .code_offset = 0x80});
+    ASSERT_TRUE(counted) << counted.error();
+    ExpectValid(counted->spirv, "compute_workgroups");
+    const std::vector<std::byte> past =
+        StageBytes(0, 0, {MovCbuf(2, 0, 0x20C), MovCbuf(0, 0, 0x310), MovCbuf(1, 0, 0x314), Stg(2, 0, 0), kExit});
+    const biwa::Result<biwa::shader::Translated> after =
+        biwa::shader::Translate({.stage = Stage::kCompute, .bytes = past, .code_offset = 0x80});
+    ASSERT_FALSE(after);
+    EXPECT_NE(after.error().message().find("the driver's constant buffer read at 0x20c"), std::string::npos)
+        << after.error().message();
+
+    // Constant buffer 0 elsewhere is the driver's, not filled in; global memory reached through
+    // another constant buffer is not a storage buffer of NVN's.
+    const std::vector<std::byte> driver =
+        StageBytes(0, 0, {MovCbuf(0, 0, 0x20), MovCbuf(1, 0, 0x24), Ldg(2, 0, 0), Stg(2, 0, 4), kExit});
+    const biwa::Result<biwa::shader::Translated> refused =
+        biwa::shader::Translate({.stage = Stage::kCompute, .bytes = driver, .code_offset = 0x80});
+    ASSERT_FALSE(refused);
+    EXPECT_NE(refused.error().message().find("not a storage buffer of NVN's"), std::string::npos)
+        << refused.error().message();
+}
+
 // A vertex program reads generic attribute 0 only when the draw feeds it; else the attribute reads
 // as zero.
 TEST(TranslateTest, ReadsTheVertexAttributesTheDrawFeeds) {

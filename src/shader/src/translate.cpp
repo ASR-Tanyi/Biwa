@@ -19,6 +19,7 @@
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/exception.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
+#include "shader_recompiler/frontend/ir/opcodes.h"
 #include "shader_recompiler/frontend/ir/program.h"
 #include "shader_recompiler/frontend/maxwell/control_flow.h"
 #include "shader_recompiler/frontend/maxwell/decode.h"
@@ -34,7 +35,17 @@
 namespace biwa::shader {
 namespace {
 
-std::string_view StageName(Stage stage) { return stage == Stage::kVertex ? "vertex" : "fragment"; }
+std::string_view StageName(Stage stage) {
+    switch (stage) {
+        case Stage::kFragment:
+            return "fragment";
+        case Stage::kCompute:
+            return "compute";
+        case Stage::kVertex:
+            break;
+    }
+    return "vertex";
+}
 
 // The recompiler's view of one stage: its code, and (not yet) the state it reads. It remembers the
 // last instruction it handed out, which is the one a failure is about.
@@ -44,7 +55,15 @@ constexpr std::uint32_t kBoundTextures = 18;
 
 class Environment final : public Shader::Environment {
    public:
-    explicit Environment(const StageCode& code) : bytes_(code.bytes) {
+    explicit Environment(const StageCode& code) : bytes_(code.bytes), workgroup_(code.workgroup) {
+        if (code.stage == Stage::kCompute) {
+            if (bytes_.size() < code.code_offset || code.code_offset % 32 != 0) {
+                throw Shader::InvalidArgument("compute code at {:#x} of {} bytes", code.code_offset, bytes_.size());
+            }
+            stage = Shader::Stage::Compute;
+            start_address = code.code_offset;
+            return;
+        }
         if (bytes_.size() < kCodeOffset) {
             throw Shader::InvalidArgument("{} bytes end before the code starts", bytes_.size());
         }
@@ -85,11 +104,13 @@ class Environment final : public Shader::Environment {
     // NVN draws with the viewport transform on.
     std::uint32_t ReadViewportTransformState() override { return 1; }
     [[nodiscard]] std::uint32_t TextureBoundBuffer() const override { return kBoundTextures; }
+    // A compute stage's local and shared memory are not known yet (none of a retail game's use
+    // them): a stage using either fails (RequireSupportedResources).
     [[nodiscard]] std::uint32_t LocalMemorySize() const override {
-        return static_cast<std::uint32_t>(sph.LocalMemorySize());
+        return stage == Shader::Stage::Compute ? 0 : static_cast<std::uint32_t>(sph.LocalMemorySize());
     }
     [[nodiscard]] std::uint32_t SharedMemorySize() const override { return 0; }
-    [[nodiscard]] std::array<std::uint32_t, 3> WorkgroupSize() const override { return {}; }
+    [[nodiscard]] std::array<std::uint32_t, 3> WorkgroupSize() const override { return workgroup_; }
     [[nodiscard]] bool HasHLEMacroState() const override { return false; }
     std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(std::uint32_t /*bank*/,
                                                                  std::uint32_t /*offset*/) override {
@@ -107,6 +128,7 @@ class Environment final : public Shader::Environment {
 
    private:
     std::span<const std::byte> bytes_;
+    std::array<std::uint32_t, 3> workgroup_;
     std::optional<Read> last_;
 };
 
@@ -154,9 +176,16 @@ std::string Where(Stage stage, const Environment& environment) {
 // Constant buffers are the only resources Biwa binds for now.
 // Constant buffers and bound textures (each one texture, sampled with its handle's own sampler,
 // without depth comparison); no storage buffers, images or texture buffers yet.
-void RequireSupportedResources(const Shader::Info& info) {
-    if (!info.storage_buffers_descriptors.empty()) {
-        throw Shader::NotImplementedException("storage buffers (global memory)");
+void RequireSupportedResources(const Shader::Info& info, Stage stage) {
+    for (const Shader::StorageBufferDescriptor& buffer : info.storage_buffers_descriptors) {
+        const std::uint32_t base = StorageBufferBase(stage);
+        if (buffer.cbuf_index != 0 || buffer.count != 1 || buffer.cbuf_offset < base ||
+            buffer.cbuf_offset >= base + (kStorageBuffersPerStage * kStorageBufferStride) ||
+            (buffer.cbuf_offset - base) % kStorageBufferStride != 0) {
+            throw Shader::NotImplementedException(
+                "global memory reached through constant buffer {} at {:#x} (x{}), not a storage buffer of NVN's",
+                buffer.cbuf_index, buffer.cbuf_offset, buffer.count);
+        }
     }
     if (!info.texture_buffer_descriptors.empty()) {
         throw Shader::NotImplementedException("texture buffers");
@@ -181,6 +210,61 @@ void RequireSupportedResources(const Shader::Info& info) {
         }
         if (texture.is_multisample) {
             throw Shader::NotImplementedException("a multisampled texture (at {:#x})", texture.cbuf_offset);
+        }
+    }
+}
+
+// What a program reads of memory besides its constant buffers, storage buffers and textures: no
+// local or shared memory yet (a compute stage's sizes are not known), and of constant buffer 0, the
+// driver's, only the stage's storage buffers' addresses and sizes and a compute dispatch's
+// workgroups' count (the rest is not filled in).
+void RequireKnownMemory(const Shader::IR::Program& program, Stage stage) {
+    using Shader::IR::Opcode;
+    const std::uint32_t base = StorageBufferBase(stage);
+    for (const Shader::IR::Block* block : program.blocks) {
+        for (const Shader::IR::Inst& inst : block->Instructions()) {
+            const Opcode opcode = inst.GetOpcode();
+            switch (opcode) {
+                case Opcode::LoadLocal:
+                case Opcode::WriteLocal:
+                    if (stage == Stage::kCompute) {
+                        throw Shader::NotImplementedException("a compute stage's local memory");
+                    }
+                    break;
+                case Opcode::GetCbufU8:
+                case Opcode::GetCbufS8:
+                case Opcode::GetCbufU16:
+                case Opcode::GetCbufS16:
+                case Opcode::GetCbufU32:
+                case Opcode::GetCbufF32:
+                case Opcode::GetCbufU32x2: {
+                    if (!inst.Arg(0).IsImmediate()) {
+                        throw Shader::NotImplementedException("a constant buffer chosen as the shader runs");
+                    }
+                    if (inst.Arg(0).U32() != 0) {
+                        break;
+                    }
+                    const auto within = [&](std::uint32_t begin, std::uint32_t size) {
+                        return inst.Arg(1).U32() >= begin && inst.Arg(1).U32() < begin + size;
+                    };
+                    if (!inst.Arg(1).IsImmediate() ||
+                        !(within(base, kStorageBuffersPerStage * kStorageBufferStride) ||
+                          (stage == Stage::kCompute && within(kWorkgroupCountOffset, kWorkgroupCountSize)))) {
+                        throw Shader::NotImplementedException("the driver's constant buffer read {}",
+                                                              inst.Arg(1).IsImmediate()
+                                                                  ? std::format("at {:#x}", inst.Arg(1).U32())
+                                                                  : std::string("at an offset computed"));
+                    }
+                    break;
+                }
+                default: {
+                    const std::string_view name = Shader::IR::NameOf(opcode);
+                    if (name.find("Shared") != std::string_view::npos) {
+                        throw Shader::NotImplementedException("shared memory");
+                    }
+                    break;
+                }
+            }
         }
     }
 }
@@ -254,7 +338,9 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
             Shader::ObjectPool<Shader::Maxwell::Flow::Block> flow_blocks;
             Shader::ObjectPool<Shader::IR::Inst> instructions;
             Shader::ObjectPool<Shader::IR::Block> blocks;
-            Shader::Maxwell::Flow::CFG flow(*environment, flow_blocks, static_cast<std::uint32_t>(kCodeOffset));
+            Shader::Maxwell::Flow::CFG flow(
+                *environment, flow_blocks,
+                code.stage == Stage::kCompute ? code.code_offset : static_cast<std::uint32_t>(kCodeOffset));
             const Shader::HostTranslateInfo host{.support_float64 = false,
                                                  .support_float16 = false,
                                                  .support_int64 = true,
@@ -266,7 +352,8 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
             // The vertex stage is the last before rasterization: it places the depth.
             runtime.convert_depth_mode = code.stage == Stage::kVertex && depth == DepthMode::kNearIsMinusW;
             Shader::Maxwell::ConvertLegacyToGeneric(program, runtime);
-            RequireSupportedResources(program.info);
+            RequireSupportedResources(program.info, code.stage);
+            RequireKnownMemory(program, code.stage);
             // The constant buffers take the bindings from here on, in index order (as the
             // recompiler's SPIR-V back end gives them out).
             std::uint32_t binding = bindings.unified;
@@ -278,7 +365,13 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
                                                 .size = program.info.constant_buffer_used_sizes[buffer.index + i]});
                 }
             }
-            // Then the textures, one binding each (no storage, texture or image buffers come between).
+            // Then the storage buffers, then the textures, one binding each (no texture or image
+            // buffers come between).
+            std::vector<StorageBuffer> storage_buffers;
+            for (const Shader::StorageBufferDescriptor& buffer : program.info.storage_buffers_descriptors) {
+                storage_buffers.push_back(
+                    {.offset = buffer.cbuf_offset, .binding = binding++, .written = buffer.is_written});
+            }
             std::vector<Texture> textures;
             for (const Shader::TextureDescriptor& texture : program.info.texture_descriptors) {
                 textures.push_back({.offset = texture.cbuf_offset,
@@ -297,6 +390,7 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
                 {.stage = code.stage,
                  .spirv = Shader::Backend::SPIRV::EmitSPIRV(VulkanProfile(), runtime, program, bindings),
                  .constant_buffers = std::move(constant_buffers),
+                 .storage_buffers = std::move(storage_buffers),
                  .textures = std::move(textures),
                  .inputs = std::move(inputs)});
             previous = Previous{.stores = program.info.stores, .legacy = program.info.legacy_stores_mapping};
