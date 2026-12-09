@@ -125,6 +125,19 @@ TEST_F(SubmitTest, ClearsAPackedFloatTexture) {
     }
 }
 
+// RGBA32F: four floats a texel, as cleared.
+TEST_F(SubmitTest, ClearsAFloatTexture) {
+    auto floats = std::make_shared<Texture>(
+        biwa::gpu::TextureDesc{.width = 2, .height = 2, .format = biwa::gpu::Format::kRgba32Float});
+    Finish(Submit({List({SetRenderTargets{.colors = {floats}},
+                         ClearColor{.color = {1.5F, -2.0F, 0.125F, 1e9F}, .mask = 0xF}, ReadBack(floats)})}));
+    for (std::uint64_t i = 0; i < 4; ++i) {
+        std::array<float, 4> texel{};
+        std::memcpy(texel.data(), storage_.data() + kReadback + (16 * i), sizeof texel);
+        EXPECT_EQ(texel, (std::array{1.5F, -2.0F, 0.125F, 1e9F})) << i;
+    }
+}
+
 // R8: a byte a texel, copied out rows packed.
 TEST_F(SubmitTest, ClearsAndCopiesAByteTexture) {
     auto red = std::make_shared<Texture>(

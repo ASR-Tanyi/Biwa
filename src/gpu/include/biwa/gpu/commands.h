@@ -52,6 +52,7 @@ enum class Format : std::uint8_t {
     kBc5Snorm,
     kR8Unorm,
     kR32Float,
+    kRgba32Float,
 };
 
 // A texel's bytes in a format of single texels; 0 for a compressed format.
@@ -59,6 +60,8 @@ constexpr std::uint32_t TexelBytes(Format format) {
     switch (format) {
         case Format::kR8Unorm:
             return 1;
+        case Format::kRgba32Float:
+            return 16;
         case Format::kBc1RgbaSrgb:
         case Format::kBc4Unorm:
         case Format::kBc5Snorm:

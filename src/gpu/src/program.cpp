@@ -323,6 +323,8 @@ VkFormat VulkanFormat(Format format) {
             return VK_FORMAT_R8_UNORM;
         case Format::kR32Float:
             return VK_FORMAT_R32_SFLOAT;
+        case Format::kRgba32Float:
+            return VK_FORMAT_R32G32B32A32_SFLOAT;
         case Format::kRgba8Unorm:
             break;
     }
