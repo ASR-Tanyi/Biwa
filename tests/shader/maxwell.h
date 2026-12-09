@@ -44,6 +44,14 @@ inline constexpr std::uint64_t Ald(std::uint32_t reg, std::uint32_t offset, std:
     return (std::uint64_t{0xEFD8} << 48) | (std::uint64_t{words - 1} << 47) | (kRz << 39) |
            (std::uint64_t{offset} << 20) | (kRz << 8) | kPt | reg;
 }
+// TEX Rd..Rd+3, (Rc, Rc+1, ...), the bound texture whose handle is at `offset` (all four components;
+// `type`: 2 2D, 3 2D array, 6 cube).
+inline constexpr std::uint64_t Tex(std::uint32_t dest, std::uint32_t coords, std::uint32_t offset,
+                                   std::uint32_t type = 2) {
+    return (std::uint64_t{0x18} << 59) | (std::uint64_t{7} << 51) | (std::uint64_t{offset / 4} << 36) |
+           (std::uint64_t{0xF} << 31) | (std::uint64_t{type} << 28) | (kRz << 20) | kPt | (std::uint64_t{coords} << 8) |
+           dest;
+}
 inline constexpr std::uint64_t kExit = 0xE300'0000'0007'000F;  // flow test T
 inline constexpr std::uint64_t kNop = 0x50B0'0000'0007'0F00;
 inline constexpr std::uint64_t kB2r = (std::uint64_t{0xF0B8} << 48) | kPt;

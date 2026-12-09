@@ -56,11 +56,32 @@ struct ConstantBuffer {
     bool operator==(const ConstantBuffer&) const = default;
 };
 
+// Bound textures: the shader names each by its handle's offset in the constant buffer the driver
+// keeps bound textures in (on NVN, the texture bound at a stage's index; docs/notes/nvn-abi.md),
+// and samples it with the sampler of that handle.
+enum class TextureType : std::uint8_t {
+    k2D,
+    k2DArray,
+    k3D,
+    kCube,
+    kCubeArray,
+};
+struct Texture {
+    std::uint32_t offset = 0;   // of its handle, in the bound textures' constant buffer
+    std::uint32_t binding = 0;  // a combined image sampler's
+    TextureType type = TextureType::k2D;
+    // The recompiler asked for the bound texture's type, and was told 2D (not a rectangle, nor
+    // a buffer): a draw must bind a 2D texture there.
+    bool assumed_2d = false;
+    bool operator==(const Texture&) const = default;
+};
+
 struct Translated {
     Stage stage = Stage::kVertex;
     std::vector<std::uint32_t> spirv;
     std::vector<ConstantBuffer> constant_buffers;  // by index
-    std::vector<std::uint32_t> inputs;             // the generic attributes it reads, as locations
+    std::vector<Texture> textures;
+    std::vector<std::uint32_t> inputs;  // the generic attributes it reads, as locations
 };
 
 // The clip-space depth range the game's device uses (NVNdepthMode): Vulkan's, near at 0, or

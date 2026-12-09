@@ -1293,6 +1293,9 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
         shader::Translated& stage = (*program)[i];
         const GameStage& source = game[i];
         const std::string_view name = i == 0 ? "vertex" : "fragment";
+        if (!stage.textures.empty()) {
+            Stop(std::format("{}: the {} shader samples textures, which Biwa does not bind yet", function, name));
+        }
         for (const shader::ConstantBuffer& buffer : stage.constant_buffers) {
             if (buffer.index != 1) {
                 Stop(

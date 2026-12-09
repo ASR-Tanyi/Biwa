@@ -42,6 +42,14 @@ What Biwa supplies, in `src/shader/`:
 | `RuntimeInfo` | Per pipeline: previous stage's outputs, vertex attribute types, alpha test, point size, transform feedback |
 | `Info` (output) | Constant buffers, storage buffers (global memory found through constant buffers), textures, images → the descriptor layout and per-draw bindings |
 
+So far (P6.2d): shaders are translated when the game sets them, before any texture is bound, so the
+bound textures' constant buffer is a stand-in (18, one past Maxwell's slots) whose "handles" are their
+own offsets; each bound texture is reported by that offset and its binding (after the constant
+buffers'), sampled with its handle's sampler. The recompiler asks for the type of a 2D texture it
+samples (to tell rectangles apart) and is told 2D; the texture is marked so a draw can check what is
+bound there. Bindless textures, separate samplers, depth comparison, texture arrays of descriptors,
+storage buffers and images fail as not implemented yet.
+
 ## Recognising shaders
 
 1. **At run time, always.** Each stage's code is hashed over the range the recompiler's control-flow analysis reaches. The first draw that uses a (shaders, state) combination translates it. Version 1 does this synchronously; a later version compiles on worker threads and waits only for pipelines not ready at draw time (no skipped draws).

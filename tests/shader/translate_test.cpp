@@ -65,6 +65,44 @@ TEST(TranslateTest, TranslatesAVertexProgramThatOnlyExits) {
     ExpectValid(translated->spirv, "vertex");
 }
 
+// A fragment program sampling bound textures (a cube, then a 2D one at what the cube gave): each
+// named by its handle's offset, at a binding of its own after the constant buffers'; the 2D one is
+// assumed 2D (not a rectangle).
+TEST(TranslateTest, NamesTheBoundTexturesAProgramSamples) {
+    const std::vector<std::byte> fragment =
+        StageBytes(kFragmentHeader, 0xF,
+                   {Ipa(0, 0x80), Ipa(1, 0x84), Ipa(2, 0x88), Tex(4, 0, 0x20, 6), Tex(8, 4, 0x28), MovCbuf(0, 1, 0),
+                    Mov32i(1, 0), Mov32i(2, 0), Mov32i(3, 0), kExit});
+    const std::vector<std::byte> sampled = StageBytes(
+        kFragmentHeader, 0xF, {Ipa(0, 0x80), Ipa(1, 0x84), Ipa(2, 0x88), Tex(4, 0, 0x20, 6), Tex(0, 4, 0x28), kExit});
+    const biwa::Result<biwa::shader::Translated> translated =
+        biwa::shader::Translate({.stage = Stage::kFragment, .bytes = sampled});
+    ASSERT_TRUE(translated) << translated.error();
+    ASSERT_EQ(translated->textures.size(), 2U);
+    for (const biwa::shader::Texture& texture : translated->textures) {
+        if (texture.offset == 0x20) {
+            EXPECT_EQ(texture.type, biwa::shader::TextureType::kCube);
+            EXPECT_FALSE(texture.assumed_2d);
+        } else {
+            EXPECT_EQ(texture.offset, 0x28U);
+            EXPECT_EQ(texture.type, biwa::shader::TextureType::k2D);
+            EXPECT_TRUE(texture.assumed_2d);
+        }
+    }
+    EXPECT_NE(translated->textures[0].binding, translated->textures[1].binding);
+    ExpectValid(translated->spirv, "textured_fragment");
+
+    // With a constant buffer read too, it takes binding 0, and the textures follow.
+    const biwa::Result<biwa::shader::Translated> both =
+        biwa::shader::Translate({.stage = Stage::kFragment, .bytes = fragment});
+    ASSERT_TRUE(both) << both.error();
+    ASSERT_EQ(both->constant_buffers.size(), 1U);
+    EXPECT_EQ(both->constant_buffers[0].binding, 0U);
+    ASSERT_EQ(both->textures.size(), 2U);
+    EXPECT_EQ(both->textures[0].binding + both->textures[1].binding, 1U + 2U);
+    ExpectValid(both->spirv, "textured_constant_fragment");
+}
+
 // A vertex program reads generic attribute 0 only when the draw feeds it; else the attribute reads
 // as zero.
 TEST(TranslateTest, ReadsTheVertexAttributesTheDrawFeeds) {

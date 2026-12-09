@@ -8,6 +8,7 @@
 #include <format>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -37,6 +38,10 @@ std::string_view StageName(Stage stage) { return stage == Stage::kVertex ? "vert
 
 // The recompiler's view of one stage: its code, and (not yet) the state it reads. It remembers the
 // last instruction it handed out, which is the one a failure is about.
+// Bound textures' constant buffer, as the recompiler is told it: one past Maxwell's 18, so that
+// no constant buffer a shader reads is mistaken for it (where NVN keeps them is the rt's concern).
+constexpr std::uint32_t kBoundTextures = 18;
+
 class Environment final : public Shader::Environment {
    public:
     explicit Environment(const StageCode& code) : bytes_(code.bytes) {
@@ -59,11 +64,17 @@ class Environment final : public Shader::Environment {
         last_ = Read{.address = address, .word = word};
         return word;
     }
+    // A bound texture's handle stands for its offset: what is bound there is not known until a
+    // draw.
     std::uint32_t ReadCbufValue(std::uint32_t index, std::uint32_t offset) override {
+        if (index == kBoundTextures) {
+            return offset;
+        }
         throw Shader::NotImplementedException("reading constant buffer {} at {:#x} while translating", index, offset);
     }
     Shader::TextureType ReadTextureType(std::uint32_t handle) override {
-        throw Shader::NotImplementedException("the type of texture handle {:#x}", handle);
+        assumed_2d.insert(handle);
+        return Shader::TextureType::Color2D;
     }
     Shader::TexturePixelFormat ReadTexturePixelFormat(std::uint32_t handle) override {
         throw Shader::NotImplementedException("the format of texture handle {:#x}", handle);
@@ -73,9 +84,7 @@ class Environment final : public Shader::Environment {
     }
     // NVN draws with the viewport transform on.
     std::uint32_t ReadViewportTransformState() override { return 1; }
-    [[nodiscard]] std::uint32_t TextureBoundBuffer() const override {
-        throw Shader::NotImplementedException("bound textures (NVN's driver constant buffer)");
-    }
+    [[nodiscard]] std::uint32_t TextureBoundBuffer() const override { return kBoundTextures; }
     [[nodiscard]] std::uint32_t LocalMemorySize() const override {
         return static_cast<std::uint32_t>(sph.LocalMemorySize());
     }
@@ -93,6 +102,8 @@ class Environment final : public Shader::Environment {
         std::uint64_t word = 0;
     };
     [[nodiscard]] const std::optional<Read>& last() const { return last_; }
+    // The handles (offsets) whose texture type the recompiler asked for.
+    std::set<std::uint32_t> assumed_2d;
 
    private:
     std::span<const std::byte> bytes_;
@@ -141,15 +152,54 @@ std::string Where(Stage stage, const Environment& environment) {
 }
 
 // Constant buffers are the only resources Biwa binds for now.
-void RequireOnlyConstantBuffers(const Shader::Info& info) {
+// Constant buffers and bound textures (each one texture, sampled with its handle's own sampler,
+// without depth comparison); no storage buffers, images or texture buffers yet.
+void RequireSupportedResources(const Shader::Info& info) {
     if (!info.storage_buffers_descriptors.empty()) {
         throw Shader::NotImplementedException("storage buffers (global memory)");
     }
-    if (!info.texture_descriptors.empty() || !info.texture_buffer_descriptors.empty()) {
-        throw Shader::NotImplementedException("textures");
+    if (!info.texture_buffer_descriptors.empty()) {
+        throw Shader::NotImplementedException("texture buffers");
     }
     if (!info.image_descriptors.empty() || !info.image_buffer_descriptors.empty()) {
         throw Shader::NotImplementedException("images");
+    }
+    for (const Shader::TextureDescriptor& texture : info.texture_descriptors) {
+        if (texture.cbuf_index != kBoundTextures) {
+            throw Shader::NotImplementedException("bindless textures (a handle in constant buffer {} at {:#x})",
+                                                  texture.cbuf_index, texture.cbuf_offset);
+        }
+        if (texture.has_secondary) {
+            throw Shader::NotImplementedException("a texture with a separate sampler (at {:#x})", texture.cbuf_offset);
+        }
+        if (texture.count != 1) {
+            throw Shader::NotImplementedException("an array of {} textures (at {:#x})", texture.count,
+                                                  texture.cbuf_offset);
+        }
+        if (texture.is_depth) {
+            throw Shader::NotImplementedException("depth comparison (texture at {:#x})", texture.cbuf_offset);
+        }
+        if (texture.is_multisample) {
+            throw Shader::NotImplementedException("a multisampled texture (at {:#x})", texture.cbuf_offset);
+        }
+    }
+}
+
+TextureType TypeOf(const Shader::TextureDescriptor& texture) {
+    switch (texture.type) {
+        case Shader::TextureType::Color2D:
+            return TextureType::k2D;
+        case Shader::TextureType::ColorArray2D:
+            return TextureType::k2DArray;
+        case Shader::TextureType::Color3D:
+            return TextureType::k3D;
+        case Shader::TextureType::ColorCube:
+            return TextureType::kCube;
+        case Shader::TextureType::ColorArrayCube:
+            return TextureType::kCubeArray;
+        default:
+            throw Shader::NotImplementedException("a texture of type {} (at {:#x})", static_cast<int>(texture.type),
+                                                  texture.cbuf_offset);
     }
 }
 
@@ -216,7 +266,7 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
             // The vertex stage is the last before rasterization: it places the depth.
             runtime.convert_depth_mode = code.stage == Stage::kVertex && depth == DepthMode::kNearIsMinusW;
             Shader::Maxwell::ConvertLegacyToGeneric(program, runtime);
-            RequireOnlyConstantBuffers(program.info);
+            RequireSupportedResources(program.info);
             // The constant buffers take the bindings from here on, in index order (as the
             // recompiler's SPIR-V back end gives them out).
             std::uint32_t binding = bindings.unified;
@@ -227,6 +277,14 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
                                                 .binding = binding++,
                                                 .size = program.info.constant_buffer_used_sizes[buffer.index + i]});
                 }
+            }
+            // Then the textures, one binding each (no storage, texture or image buffers come between).
+            std::vector<Texture> textures;
+            for (const Shader::TextureDescriptor& texture : program.info.texture_descriptors) {
+                textures.push_back({.offset = texture.cbuf_offset,
+                                    .binding = binding++,
+                                    .type = TypeOf(texture),
+                                    .assumed_2d = environment->assumed_2d.contains(texture.cbuf_offset)});
             }
             std::vector<std::uint32_t> inputs;
             for (std::uint32_t i = 0; i < kGenericAttributes; ++i) {
@@ -239,6 +297,7 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
                 {.stage = code.stage,
                  .spirv = Shader::Backend::SPIRV::EmitSPIRV(VulkanProfile(), runtime, program, bindings),
                  .constant_buffers = std::move(constant_buffers),
+                 .textures = std::move(textures),
                  .inputs = std::move(inputs)});
             previous = Previous{.stores = program.info.stores, .legacy = program.info.legacy_stores_mapping};
         } catch (const Shader::Exception& error) {
