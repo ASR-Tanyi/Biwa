@@ -208,6 +208,11 @@ there; a buffer of no bytes writes a zero entry and binds nothing.
 buffer 0 anywhere else, uses shared or local memory in a compute stage, or indexes a constant
 buffer stops when translated. Bound textures are bound by index, not through this buffer.
 
+Constant buffer 1 is the shader's compiler's constants (docs/notes/nvn-shader-control.md); from 3
+on, constant buffer 3 + n is the uniform buffer `nvnCommandBufferBindUniformBuffer` binds at
+index n of the stage (a retail game's compute shader reads constant buffer 4), up to index 13.
+A shader reading constant buffer 2 as data, or one past the uniform buffers, stops.
+
 ## Values
 
 Confirmed against NVN:

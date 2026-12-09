@@ -1405,6 +1405,9 @@ GameStage ReadGameStage(State& state, Address data, Address control, std::string
             .constants_size = end - begin};
 }
 
+// The constant buffer a stage's uniform buffer 0 is, the others following it.
+constexpr std::uint32_t kFirstUniformBuffer = 3;
+
 // The index a shader's storage buffer is bound at: NVN's driver keeps a stage's 16 bytes apart from
 // the stage's base (shader::StorageBufferBase).
 std::uint32_t StorageBufferIndex(shader::Stage stage, std::uint32_t offset) {
@@ -1508,11 +1511,21 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
                                          .size = kDriverConstantsSize});
                 continue;
             }
+            // Constant buffers from 3 are the uniform buffers bound at the stage's indices from 0;
+            // 2 holds the handles of its bound textures and images, which no shader reads as data
+            // (docs/notes/nvn-abi.md).
+            if (buffer.index >= kFirstUniformBuffer) {
+                const std::uint32_t index = buffer.index - kFirstUniformBuffer;
+                if (index >= gpu::kUniformBuffersPerStage) {
+                    Stop(std::format("{}: the {} shader reads constant buffer {}, past the uniform buffers", function,
+                                     name, buffer.index));
+                }
+                out.uniforms.push_back({.index = index, .binding = buffer.binding});
+                continue;
+            }
             if (buffer.index != 1) {
-                Stop(
-                    std::format("{}: the {} shader reads constant buffer {}, a uniform buffer Biwa does not bind "
-                                "yet",
-                                function, name, buffer.index));
+                Stop(std::format("{}: the {} shader reads constant buffer {}, its bound handles, as data", function,
+                                 name, buffer.index));
             }
             if (source.constants_size == 0) {
                 Stop(std::format("{}: the {} shader reads its compiler's constants, and has none", function, name));

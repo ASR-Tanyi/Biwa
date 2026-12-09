@@ -1351,10 +1351,29 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
     EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 2, ext}),
               "[nvn] nvnProgramSetShadersExt: the fragment shader reads its compiler's constants, and has none");
     sem_write(control + 0x704, 4, 0x110);
-    sem_write(kPoolStorage + 0x1188, 8, maxwell::MovCbuf(0, 3, 0));
+    // Constant buffer 4 is the uniform buffer bound at index 1; 2 holds the bound handles, and 17 is
+    // past the uniform buffers.
+    sem_write(kPoolStorage + 0x1188, 8, maxwell::MovCbuf(0, 4, 0));
+    ASSERT_EQ(Call("nvnProgramSetShadersExt", {program, 2, ext}), 1U);
+    {
+        const auto& gpu = nvn_->state().Get<nvn::Program>(nvn::Kind::kProgram, program, "test").gpu;
+        if (!gpu || !gpu->translated()) {
+            FAIL() << "not a translated graphics program";
+        }
+        const biwa::gpu::TranslatedStage& fragment = (*gpu->translated())[1];
+        ASSERT_EQ(fragment.uniforms.size(), 1U);
+        EXPECT_EQ(fragment.uniforms[0].index, 1U);
+        EXPECT_EQ(fragment.uniforms[0].binding, 0U);  // its only constant buffer
+        EXPECT_TRUE(fragment.constants.empty());
+    }
+    sem_write(kPoolStorage + 0x1188, 8, maxwell::MovCbuf(0, 2, 0));
     EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 2, ext}),
-              "[nvn] nvnProgramSetShadersExt: the fragment shader reads constant buffer 3, a uniform buffer Biwa "
-              "does not bind yet");
+              "[nvn] nvnProgramSetShadersExt: the fragment shader reads constant buffer 2, its bound handles, as "
+              "data");
+    sem_write(kPoolStorage + 0x1188, 8, maxwell::MovCbuf(0, 17, 0));
+    EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 2, ext}),
+              "[nvn] nvnProgramSetShadersExt: the fragment shader reads constant buffer 17, past the uniform "
+              "buffers");
     EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 1, ext}),
               "[nvn] nvnProgramSetShadersExt: a program needs a vertex and a fragment shader, or a compute shader");
     // A bound texture's handle at 0x28 is the one bound at index 1; one at 0x24 is where NVN binds
