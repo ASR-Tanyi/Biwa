@@ -195,6 +195,7 @@ use it (and as the shader recompiler Biwa builds on assumes for NVN):
 |---|---|---|
 | 0x110 + 16n | vertex storage buffer n: its GPU address (`u64`), its size (`u32`), 0 | from the shaders |
 | 0x200, 0x204, 0x208 | a compute dispatch's workgroups' count in x, y and z | x and y from the shaders, which scale them by the workgroup's size; z assumed |
+| 0x210 + 16n | compute uniform buffer n, the same | from the shaders, which read the uniform buffers past their constant buffers (uniform buffer 11 seen, at 0x2c0) as global memory through it |
 | 0x310 + 16n | compute storage buffer n, the same | from the shaders |
 | 0x510 + 16n | fragment storage buffer n, the same | from the shaders |
 
@@ -203,7 +204,9 @@ constant buffer 0). `nvnCommandBufferBindStorageBuffer(s)` (`NVNbufferRange`: ad
 8 bytes each) writes a buffer's entry there, ordered with the rest of the commands, and binds the
 buffer itself from its address rounded down to 16 bytes, as the shaders' accesses count from
 there; a buffer of no bytes writes a zero entry and binds nothing.
-`nvnCommandBufferDispatchCompute` writes the workgroups' count there before it dispatches. A shader that reads constant
+`nvnCommandBufferDispatchCompute` writes the workgroups' count there before it dispatches, and
+`nvnCommandBufferBindUniformBuffer` for the compute stage writes the buffer's entry too (the
+shaders that read it as global memory read it as a storage buffer). A shader that reads constant
 buffer 0 anywhere else, uses shared or local memory in a compute stage, or indexes a constant
 buffer stops when translated.
 

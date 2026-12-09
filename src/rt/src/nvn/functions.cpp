@@ -1531,10 +1531,14 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
         const std::string_view name = which == shader::Stage::kVertex     ? "vertex"
                                       : which == shader::Stage::kFragment ? "fragment"
                                                                           : "compute";
+        // A compute stage's uniform buffers past its constant buffers are read as storage buffers.
         for (const shader::StorageBuffer& buffer : stage.storage_buffers) {
-            out.storage.push_back({.index = StorageBufferIndex(which, buffer.offset),
+            out.storage.push_back({.index = buffer.uniform ? (buffer.offset - shader::kComputeUniformBufferBase) /
+                                                                 shader::kStorageBufferStride
+                                                           : StorageBufferIndex(which, buffer.offset),
                                    .binding = buffer.binding,
-                                   .written = buffer.written});
+                                   .written = buffer.written,
+                                   .uniform = buffer.uniform});
         }
         for (const shader::Image& image : stage.images) {
             out.images.push_back({.index = BoundImageIndex(image.offset, function),
@@ -1869,6 +1873,21 @@ gpu::Stage StageOf(std::int32_t stage, std::string_view function) {
     }
 }
 
+// A buffer's entry in a stage's driver constant buffer at `offset`: its address, its size, 0.
+gpu::UpdateBuffer DriverEntry(State& state, gpu::Stage stage, std::uint64_t offset, std::uint64_t address,
+                              std::uint64_t size, std::string_view function) {
+    gpu::UpdateBuffer entry{.pool = state.DriverPool(stage),
+                            .offset = offset,
+                            .data = std::vector<std::byte>(shader::kStorageBufferStride)};
+    const auto entry_size = static_cast<std::uint32_t>(size);
+    if (entry_size != size) {
+        Stop(std::format("{}: a buffer of {:#x} bytes", function, size));
+    }
+    std::memcpy(entry.data.data(), &address, sizeof address);
+    std::memcpy(entry.data.data() + sizeof address, &entry_size, sizeof entry_size);
+    return entry;
+}
+
 void CommandBufferBindUniformBuffer(Nvn& nvn, Address buffer, std::int32_t stage, std::int32_t index, Address address,
                                     std::uint64_t size) {
     constexpr std::string_view kFunction = "nvnCommandBufferBindUniformBuffer";
@@ -1880,6 +1899,12 @@ void CommandBufferBindUniformBuffer(Nvn& nvn, Address buffer, std::int32_t stage
         Stop(std::format("{}: uniform buffer {} of {}", kFunction, index, gpu::kUniformBuffersPerStage));
     }
     State::PoolOffset uniforms = state.PoolAt(address, size, kFunction);
+    if (which == gpu::Stage::kCompute) {  // and its address and size where the driver keeps them
+        list.commands.emplace_back(DriverEntry(
+            state, which,
+            shader::kComputeUniformBufferBase + (shader::kStorageBufferStride * static_cast<std::uint64_t>(index)),
+            address, size, kFunction));
+    }
     list.commands.emplace_back(gpu::BindUniformBuffer{.stage = which,
                                                       .index = static_cast<std::uint32_t>(index),
                                                       .pool = std::move(uniforms.pool),
@@ -2061,17 +2086,10 @@ void BindStorageBuffer(State& state, Address buffer, std::int32_t stage, std::in
         address = 0;
         size = 0;
     }
-    gpu::UpdateBuffer entry{.pool = state.DriverPool(which),
-                            .offset = shader::StorageBufferBase(translated) +
-                                      (shader::kStorageBufferStride * static_cast<std::uint64_t>(index)),
-                            .data = std::vector<std::byte>(shader::kStorageBufferStride)};
-    const auto entry_size = static_cast<std::uint32_t>(size);
-    if (entry_size != size) {
-        Stop(std::format("{}: a storage buffer of {:#x} bytes", function, size));
-    }
-    std::memcpy(entry.data.data(), &address, sizeof address);
-    std::memcpy(entry.data.data() + sizeof address, &entry_size, sizeof entry_size);
-    list.commands.emplace_back(std::move(entry));
+    list.commands.emplace_back(DriverEntry(
+        state, which,
+        shader::StorageBufferBase(translated) + (shader::kStorageBufferStride * static_cast<std::uint64_t>(index)),
+        address, size, function));
     if (size == 0) {
         return;
     }

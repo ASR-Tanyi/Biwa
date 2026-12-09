@@ -1516,22 +1516,31 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
 
     nvn::State& state = nvn_->state();
     const std::vector<biwa::gpu::Command>& list = state.lists.at(handle)->commands;
-    ASSERT_EQ(list.size(), 6U);
-    EXPECT_EQ(std::get<biwa::gpu::BindUniformBuffer>(list[1]).stage, biwa::gpu::Stage::kCompute);
+    ASSERT_EQ(list.size(), 7U);
+    // A compute uniform buffer's address and size go where the driver keeps them too: 0x210 + 16n
+    // of the compute stage's constant buffer 0.
+    const auto& entry = std::get<biwa::gpu::UpdateBuffer>(list[1]);
+    EXPECT_EQ(entry.pool, state.DriverPool(biwa::gpu::Stage::kCompute));
+    EXPECT_EQ(entry.offset, 0x240U);
+    std::array<std::uint64_t, 2> words{};
+    ASSERT_EQ(entry.data.size(), sizeof words);
+    std::memcpy(words.data(), entry.data.data(), sizeof words);
+    EXPECT_EQ(words, (std::array<std::uint64_t, 2>{kPoolStorage + 0x200, 0x100}));
+    EXPECT_EQ(std::get<biwa::gpu::BindUniformBuffer>(list[2]).stage, biwa::gpu::Stage::kCompute);
     const auto& bound = std::get<biwa::gpu::BindProgram>(list[0]).program;
     EXPECT_EQ(bound, state.Get<nvn::Program>(nvn::Kind::kProgram, program, "test").gpu);
     EXPECT_EQ(bound->vertex(), biwa::gpu::Shader::kCornerTriangle);
     EXPECT_EQ(bound->fragment(), biwa::gpu::Shader::kUniformColor);
-    const auto& uniforms = std::get<biwa::gpu::BindUniformBuffer>(list[2]);
+    const auto& uniforms = std::get<biwa::gpu::BindUniformBuffer>(list[3]);
     EXPECT_EQ(uniforms.stage, biwa::gpu::Stage::kFragment);
     EXPECT_EQ(uniforms.index, 3U);
     EXPECT_EQ(uniforms.offset, 0x200U);
     EXPECT_EQ(uniforms.size, 0x100U);
     EXPECT_EQ(uniforms.pool, state.Get<nvn::MemoryPool>(nvn::Kind::kMemoryPool, pool, "test").gpu);
-    EXPECT_EQ(std::get<biwa::gpu::SetViewport>(list[3]).height, 4);
-    EXPECT_EQ(std::get<biwa::gpu::SetScissor>(list[4]).x, 5);
-    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[5]).first, 6U);
-    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[5]).count, 9U);
+    EXPECT_EQ(std::get<biwa::gpu::SetViewport>(list[4]).height, 4);
+    EXPECT_EQ(std::get<biwa::gpu::SetScissor>(list[5]).x, 5);
+    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[6]).first, 6U);
+    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[6]).count, 9U);
 
     Call("nvnProgramFinalize", {program});  // the list keeps its program
     EXPECT_EQ(bound->vertex(), biwa::gpu::Shader::kCornerTriangle);
@@ -1619,6 +1628,29 @@ TEST_F(NvnTest, TranslatesComputeProgramsAndBindsTheirStorageBuffers) {
     EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 1, ext}),
               "[nvn] nvnProgramSetShadersExt: compute, at 0xa8: 0x3820038000170000 (IMNMX (imm)): the compiler's "
               "constants at 0x0, past their 0x0 bytes");
+
+    // Uniform buffer 11, past the compute stage's constant buffers, read as global memory through
+    // its address at 0x2c0 of constant buffer 0: read as a storage buffer.
+    const std::vector<std::byte> through = maxwell::StageBytes(
+        0, 0,
+        {maxwell::MovCbuf(0, 0, 0x2C0), maxwell::MovCbuf(1, 0, 0x2C4), maxwell::Ldg(2, 0, 8),
+         maxwell::MovCbuf(0, 0, 0x310), maxwell::MovCbuf(1, 0, 0x314), maxwell::Stg(2, 0, 0), maxwell::kExit});
+    std::memcpy(sem_host(data), through.data(), through.size());
+    sem_write(data, 4, 0x1234'5679);
+    ASSERT_EQ(Call("nvnProgramSetShadersExt", {program, 1, ext}), 1U);
+    {
+        const auto& gpu = state.Get<nvn::Program>(nvn::Kind::kProgram, program, "test").gpu;
+        if (!gpu || !gpu->compute()) {
+            FAIL() << "not a translated compute program";
+        }
+        const std::vector<biwa::gpu::StageStorage>& storage = gpu->compute()->storage;
+        ASSERT_EQ(storage.size(), 2U);
+        EXPECT_EQ(storage[0].index, 11U);
+        EXPECT_TRUE(storage[0].uniform);
+        EXPECT_FALSE(storage[0].written);
+        EXPECT_EQ(storage[1].index, 0U);
+        EXPECT_FALSE(storage[1].uniform);
+    }
 
     const std::uint64_t commands = At(0x100);
     ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
