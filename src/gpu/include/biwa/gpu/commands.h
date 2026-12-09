@@ -224,11 +224,14 @@ struct StageTexture {
     bool image = false;
 };
 // A storage buffer a translated stage reads (and writes, if `written`) at `binding`: the one bound at
-// `index` of its stage (BindStorageBuffer).
+// `index` of its stage (BindStorageBuffer); or (`uniform`) the uniform buffer bound at `index`
+// (BindUniformBuffer), read as a storage buffer, as a game's compute shaders read the uniform
+// buffers past their constant buffers.
 struct StageStorage {
     std::uint32_t index = 0;
     std::uint32_t binding = 0;
     bool written = false;
+    bool uniform = false;
 };
 // An image a translated stage stores to (if `written`) at `binding` (a storage image of no format of
 // its own, which the device must write without one): the one bound at `index` of its stage

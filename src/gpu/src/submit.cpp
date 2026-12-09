@@ -810,11 +810,27 @@ class Translator {
         }
         // The storage buffers it reads and writes; what it writes goes back to the game's memory.
         for (const ProgramBacking::Stored& stored : program.storage) {
-            const std::optional<BindStorageBuffer>& bound =
-                state.storage.at(static_cast<std::uint32_t>(stored.stage)).at(stored.storage.index);
+            std::optional<BindStorageBuffer> bound;
+            if (stored.storage.uniform) {
+                if (const std::optional<BindUniformBuffer>& uniform =
+                        state.uniforms.at(static_cast<std::uint32_t>(stored.stage)).at(stored.storage.index);
+                    uniform) {
+                    if (uniform->offset % impl_.core->storage_alignment != 0) {
+                        return Fail(Errc::kUnsupported,
+                                    std::format("a uniform buffer read as a storage buffer at {:#x} of a pool, which "
+                                                "the device needs aligned to {:#x}",
+                                                uniform->offset, impl_.core->storage_alignment));
+                    }
+                    bound = BindStorageBuffer{.pool = uniform->pool, .offset = uniform->offset, .size = uniform->size};
+                }
+            } else {
+                bound = state.storage.at(static_cast<std::uint32_t>(stored.stage)).at(stored.storage.index);
+            }
             if (!bound) {
-                return Fail(Errc::kInvalidArgument, std::format("no storage buffer at index {} of stage {}",
-                                                                stored.storage.index, static_cast<int>(stored.stage)));
+                return Fail(Errc::kInvalidArgument,
+                            std::format("no {} at index {} of stage {}",
+                                        stored.storage.uniform ? "uniform buffer" : "storage buffer",
+                                        stored.storage.index, static_cast<int>(stored.stage)));
             }
             if (Status written = write(*bound->pool, bound->offset, bound->size, stored.storage.binding,
                                        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);

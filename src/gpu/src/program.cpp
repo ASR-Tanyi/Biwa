@@ -100,7 +100,11 @@ Result<StageSource> SourceOf(const TranslatedStage& stage, Stage which) {
     }
     source.constants = stage.constants;
     for (const StageStorage& storage : stage.storage) {
-        if (storage.index >= kStorageBuffersPerStage) {
+        if (storage.uniform && storage.written) {
+            return Fail(Errc::kInvalidArgument,
+                        std::format("a {} writing uniform buffer {}", source.name, storage.index));
+        }
+        if (storage.index >= (storage.uniform ? kUniformBuffersPerStage : kStorageBuffersPerStage)) {
             return Fail(Errc::kInvalidArgument, std::format("a {} reading storage buffer {} of {}", source.name,
                                                             storage.index, kStorageBuffersPerStage));
         }
