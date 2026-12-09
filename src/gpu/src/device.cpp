@@ -52,7 +52,8 @@ struct Candidate {
     VkPhysicalDevice device = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties properties{};
     std::uint32_t queue_family = 0;
-    int rank = 0;  // lower is better
+    int rank = 0;     // lower is better
+    bool bc = false;  // textureCompressionBC
 };
 
 int Rank(VkPhysicalDeviceType type) {
@@ -95,6 +96,7 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device) {
                                                 .pNext = &features13};
     VkPhysicalDeviceFeatures2 features{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &features12};
     vkGetPhysicalDeviceFeatures2(device, &features);
+    candidate.bc = features.features.textureCompressionBC == VK_TRUE;
     if (features13.dynamicRendering == VK_FALSE || features13.synchronization2 == VK_FALSE ||
         features12.timelineSemaphore == VK_FALSE) {
         return std::unexpected("no dynamic rendering, synchronization2 or timeline semaphores");
@@ -156,6 +158,9 @@ Error VulkanError(std::string_view what, VkResult result) {
 }
 
 Core::~Core() {
+    for (const auto& [desc, sampler] : samplers) {
+        vk.vkDestroySampler(device, sampler, nullptr);
+    }
     if (device != VK_NULL_HANDLE) {
         vk.vkDestroyDevice(device, nullptr);
     }
@@ -271,9 +276,10 @@ Result<std::unique_ptr<Device>> Device::Create() {
                                                 .timelineSemaphore = VK_TRUE};
     // Robust buffer access: a game's draw that reads past its vertex or uniform buffers reads
     // zeros or bytes inside them, not other memory (every Vulkan device supports it).
-    const VkPhysicalDeviceFeatures2 features{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-                                             .pNext = &features12,
-                                             .features = {.robustBufferAccess = VK_TRUE}};
+    const VkPhysicalDeviceFeatures2 features{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &features12,
+        .features = {.robustBufferAccess = VK_TRUE, .textureCompressionBC = best->bc ? VK_TRUE : VK_FALSE}};
     const VkDeviceCreateInfo device_info{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                                          .pNext = &features,
                                          .queueCreateInfoCount = 1,
@@ -290,6 +296,7 @@ Result<std::unique_ptr<Device>> Device::Create() {
     core->vk.vkGetDeviceQueue(core->device, core->queue_family, 0, &core->queue);
     vkGetPhysicalDeviceMemoryProperties(core->physical, &core->memory);
     core->uniform_alignment = best->properties.limits.minUniformBufferOffsetAlignment;
+    core->bc = best->bc;
     VkFormatProperties d24s8{};
     vkGetPhysicalDeviceFormatProperties(core->physical, VK_FORMAT_D24_UNORM_S8_UINT, &d24s8);
     core->depth_stencil_format = (d24s8.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0

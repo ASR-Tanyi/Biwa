@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+// Draws sampling textures, as a game's programs do: a translated fragment shader samples the
+// texture bound at index 0, across a quad that maps each texel to one pixel of the target. The
+// textures' texels start out block-linear in a pool (as a game's GPU reads them), or are what the GPU
+// drew into them. On the machine's Vulkan device (skipped without one), checked pixel by pixel.
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "biwa/core/error.h"
+#include "biwa/gpu/block_linear.h"
+#include "biwa/gpu/commands.h"
+#include "biwa/gpu/device.h"
+#include "biwa/shader/translate.h"
+#include "shader/maxwell.h"
+
+namespace {
+
+using biwa::Errc;
+using biwa::gpu::BindProgram;
+using biwa::gpu::BindTexture;
+using biwa::gpu::BindVertexBuffer;
+using biwa::gpu::BlockLinear;
+using biwa::gpu::ClearColor;
+using biwa::gpu::CommandList;
+using biwa::gpu::CopyTextureToBuffer;
+using biwa::gpu::Device;
+using biwa::gpu::DrawIndexed;
+using biwa::gpu::Format;
+using biwa::gpu::IndexType;
+using biwa::gpu::Pool;
+using biwa::gpu::Program;
+using biwa::gpu::SetRenderTargets;
+using biwa::gpu::SetScissor;
+using biwa::gpu::SetVertexAttributes;
+using biwa::gpu::SetVertexStreams;
+using biwa::gpu::SetViewport;
+using biwa::gpu::Texture;
+using biwa::gpu::TextureDesc;
+using biwa::gpu::VertexFormat;
+using biwa::gpu::ViewType;
+using namespace biwa::test::maxwell;  // NOLINT(google-build-using-namespace): the encoders
+
+constexpr std::uint64_t kForever = ~std::uint64_t{0};
+constexpr std::uint32_t kSize = 16;
+constexpr std::uint64_t kVertices = 0x100;
+constexpr std::uint64_t kIndices = 0x200;
+constexpr std::uint64_t kReadback = 0x400;
+constexpr std::uint64_t kTextures = 0x1000;  // the sampled textures' storage
+constexpr std::uint32_t kRed = 0xFF00'00FF;
+constexpr std::uint32_t kGreen = 0xFF00'FF00;
+constexpr std::uint32_t kBlue = 0xFFFF'0000;
+constexpr std::uint32_t kWhite = 0xFFFF'FFFF;
+
+// Texel (x, y) of the pattern textures: R from x, G from y, B the layer.
+std::uint32_t Pattern(std::uint32_t x, std::uint32_t y, std::uint32_t layer) {
+    return 0xFF00'0000 | (layer << 16) | ((y * 16) << 8) | (x * 16);
+}
+
+class TextureTest : public ::testing::Test {
+   protected:
+    void SetUp() override {
+        biwa::Result<std::unique_ptr<Device>> made = Device::Create();
+        if (!made) {
+            ASSERT_EQ(made.error().code(), Errc::kUnsupported) << made.error();
+            GTEST_SKIP() << made.error();
+        }
+        device_ = std::move(*made);
+        // Vertex: position from attribute 0, (u, v) from attribute 1 passed on as generic 0.
+        // Fragment: the texture at index 0 (its handle at 0x20), sampled at (u, v).
+        const std::vector<std::byte> vertex =
+            StageBytes(kVertexHeader, 0,
+                       {Ald(0, 0x80, 2), Ald(4, 0x90, 2), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), Mov32i(6, 0),
+                        Mov32i(7, Bits(1.0F)), AstPosition(0), Ast(4, 0x80), kExit});
+        const std::vector<std::byte> fragment =
+            StageBytes(kFragmentHeader, 0xF, {Ipa(0, 0x80), Ipa(1, 0x84), Tex(0, 0, 0x20), kExit});
+        biwa::shader::StageCode vertex_code{.stage = biwa::shader::Stage::kVertex, .bytes = vertex};
+        vertex_code.inputs[0] = biwa::shader::InputType::kFloat;
+        vertex_code.inputs[1] = biwa::shader::InputType::kFloat;
+        const std::array<biwa::shader::StageCode, 2> codes = {
+            vertex_code, biwa::shader::StageCode{.stage = biwa::shader::Stage::kFragment, .bytes = fragment}};
+        biwa::Result<std::vector<biwa::shader::Translated>> translated = biwa::shader::TranslateProgram(codes);
+        ASSERT_TRUE(translated) << translated.error();
+        const biwa::shader::Translated& fragment_stage = (*translated)[1];
+        ASSERT_EQ(fragment_stage.textures.size(), 1U);
+        ASSERT_EQ(fragment_stage.textures[0].offset, 0x20U);
+        program_ = std::make_shared<Program>(
+            biwa::gpu::TranslatedStage{.spirv = (*translated)[0].spirv, .inputs = (*translated)[0].inputs},
+            biwa::gpu::TranslatedStage{
+                .spirv = fragment_stage.spirv,
+                .textures = {{.index = 0, .binding = fragment_stage.textures[0].binding, .type = ViewType::k2D}}});
+
+        // (x, y, u, v): the whole target, texel for pixel.
+        Put(kVertices, std::array<float, 16>{-1.0F, -1.0F, 0.0F, 0.0F, 1.0F, -1.0F, 1.0F, 0.0F, -1.0F, 1.0F, 0.0F, 1.0F,
+                                             1.0F, 1.0F, 1.0F, 1.0F});
+        Put(kIndices, std::array<std::uint16_t, 6>{0, 1, 2, 2, 1, 3});
+    }
+
+    template <typename T, std::size_t N>
+    void Put(std::uint64_t offset, const std::array<T, N>& values) {
+        std::memcpy(storage_.data() + offset, values.data(), sizeof values);
+    }
+    // Writes format blocks into a texture's storage at kTextures, block-linear: `block(x, y, layer)`
+    // gives the bytes of block (x, y) of level 0.
+    template <typename Block>
+    void Tile(const BlockLinear& texture, Block block) {
+        const biwa::gpu::Layout layout = biwa::gpu::LayoutOf(texture);
+        const biwa::gpu::LevelLayout& level = layout.levels[0];
+        const std::uint64_t row_bytes = std::uint64_t{level.columns} * texture.bytes;
+        const std::uint64_t gobs_across = (row_bytes + 63) / 64;
+        const std::uint64_t block_gobs = std::uint64_t{1} << level.block_height;
+        for (std::uint32_t layer = 0; layer < texture.layers; ++layer) {
+            for (std::uint32_t y = 0; y < level.rows; ++y) {
+                for (std::uint32_t x = 0; x < level.columns; ++x) {
+                    const auto bytes = block(x, y, layer);
+                    for (std::uint32_t i = 0; i < texture.bytes; ++i) {
+                        const std::uint64_t byte = (std::uint64_t{x} * texture.bytes) + i;
+                        const std::uint64_t at = (layout.layer_stride * layer) +
+                                                 (y / (8 * block_gobs) * gobs_across * 512 * block_gobs) +
+                                                 ((y / 8) % block_gobs * 512) + (byte / 64 * 512 * block_gobs) +
+                                                 biwa::gpu::GobOffset(byte, y);
+                        storage_.at(kTextures + at) = static_cast<std::byte>(bytes[i]);
+                    }
+                }
+            }
+        }
+    }
+    // A pattern texture (RGBA8): its texels in the pool, block-linear.
+    std::shared_ptr<Texture> PatternTexture(std::uint32_t width, std::uint32_t height, std::uint32_t layers) {
+        const BlockLinear layout{.width = width, .height = height, .layers = layers};
+        Tile(layout, [](std::uint32_t x, std::uint32_t y, std::uint32_t layer) {
+            const std::uint32_t texel = Pattern(x, y, layer);
+            std::array<std::uint8_t, 4> bytes{};
+            std::memcpy(bytes.data(), &texel, 4);
+            return bytes;
+        });
+        return std::make_shared<Texture>(
+            TextureDesc{.width = width, .height = height, .layers = layers},
+            biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout});
+    }
+
+    // Draws the quad sampling `bind` into the target, then reads the target back.
+    biwa::Result<std::uint64_t> Draw(const BindTexture& bind) {
+        std::vector<biwa::gpu::Command> commands = {
+            SetRenderTargets{.colors = {target_}},
+            ClearColor{.color = {0.0F, 0.0F, 0.0F, 0.0F}, .mask = 0xF},
+            BindProgram{.program = program_},
+            SetViewport{.width = kSize, .height = kSize},
+            SetScissor{.width = kSize, .height = kSize},
+            SetVertexAttributes{.attributes = {{.location = 0, .format = VertexFormat::kFloat2},
+                                               {.location = 1, .offset = 8, .format = VertexFormat::kFloat2}}},
+            SetVertexStreams{.streams = {{.stride = 16}}},
+            BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = 64},
+            bind,
+            DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices},
+            CopyTextureToBuffer{
+                .texture = target_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback}};
+        const std::vector<std::shared_ptr<const CommandList>> lists = {
+            std::make_shared<const CommandList>(CommandList{.commands = std::move(commands)})};
+        biwa::Result<std::uint64_t> number = device_->Submit(lists);
+        if (number) {
+            EXPECT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+        }
+        return number;
+    }
+    std::uint32_t Pixel(std::uint32_t x, std::uint32_t y) const {
+        std::uint32_t pixel = 0;
+        std::memcpy(&pixel, storage_.data() + kReadback + (std::uint64_t{4} * ((y * kSize) + x)), sizeof pixel);
+        return pixel;
+    }
+    static BindTexture Nearest(std::shared_ptr<Texture> texture, biwa::gpu::ViewDesc view = {}) {
+        return {.stage = biwa::gpu::Stage::kFragment,
+                .index = 0,
+                .texture = std::move(texture),
+                .view = view,
+                .sampler = {.min = biwa::gpu::Filter::kNearest, .mag = biwa::gpu::Filter::kNearest}};
+    }
+
+    std::unique_ptr<Device> device_;
+    std::vector<std::byte> storage_ = std::vector<std::byte>(0x4000);
+    std::shared_ptr<Pool> pool_ = std::make_shared<Pool>(std::span(storage_));
+    std::shared_ptr<Texture> target_ = std::make_shared<Texture>(TextureDesc{.width = kSize, .height = kSize});
+    std::shared_ptr<Program> program_;
+};
+
+// A 16 x 16 RGBA8 texture, block-linear in its pool: each pixel is its texel.
+TEST_F(TextureTest, SamplesABlockLinearTexture) {
+    const biwa::Result<std::uint64_t> number = Draw(Nearest(PatternTexture(kSize, kSize, 1)));
+    ASSERT_TRUE(number) << number.error();
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            EXPECT_EQ(Pixel(x, y), Pattern(x, y, 0)) << x << ", " << y;
+        }
+    }
+}
+
+// A view of layer 2 of a 3-layer texture, as 2D; and the storage changed after a draw is uploaded
+// again for the next (its bytes are still the texture's).
+TEST_F(TextureTest, SamplesALayerAndUploadsChangedStorage) {
+    const std::shared_ptr<Texture> texture = PatternTexture(kSize, kSize, 3);
+    ASSERT_TRUE(Draw(Nearest(texture, {.base_layer = 2})));
+    EXPECT_EQ(Pixel(3, 5), Pattern(3, 5, 2));
+    EXPECT_EQ(Pixel(15, 15), Pattern(15, 15, 2));
+    const std::optional<biwa::gpu::TextureStorage>& storage = texture->storage();
+    ASSERT_TRUE(storage.has_value());
+    if (!storage) {
+        return;
+    }
+    const biwa::gpu::Layout layout = biwa::gpu::LayoutOf(storage->layout);
+    std::memset(storage_.data() + kTextures + (layout.layer_stride * 2), 0xFF, layout.levels[0].size);
+    ASSERT_TRUE(Draw(Nearest(texture, {.base_layer = 2})));
+    EXPECT_EQ(Pixel(3, 5), kWhite);
+}
+
+// BC1: 8 x 8 texels in 2 x 2 blocks of one colour each (both endpoints it, every index 0).
+TEST_F(TextureTest, SamplesABc1Texture) {
+    const BlockLinear layout{.width = 8, .height = 8, .block = 4, .bytes = 8};
+    constexpr std::array<std::uint16_t, 4> kColours = {0xF800, 0x07E0, 0x001F, 0xFFFF};  // RGB565
+    Tile(layout, [&](std::uint32_t x, std::uint32_t y, std::uint32_t /*layer*/) {
+        const std::uint16_t colour = kColours.at((y * 2) + x);
+        return std::array<std::uint8_t, 8>{static_cast<std::uint8_t>(colour),
+                                           static_cast<std::uint8_t>(colour >> 8),
+                                           static_cast<std::uint8_t>(colour),
+                                           static_cast<std::uint8_t>(colour >> 8),
+                                           0,
+                                           0,
+                                           0,
+                                           0};
+    });
+    const auto texture =
+        std::make_shared<Texture>(TextureDesc{.width = 8, .height = 8, .format = Format::kBc1RgbaSrgb},
+                                  biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout});
+    const biwa::Result<std::uint64_t> number = Draw(Nearest(texture));
+    if (!number && number.error().code() == Errc::kUnsupported) {
+        GTEST_SKIP() << number.error();
+    }
+    ASSERT_TRUE(number) << number.error();
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            const std::uint32_t quadrant = ((y / 8) * 2) + (x / 8);
+            EXPECT_EQ(Pixel(x, y), (std::array{kRed, kGreen, kBlue, kWhite}.at(quadrant))) << x << ", " << y;
+        }
+    }
+}
+
+// A texture the GPU drew into is sampled as drawn, not as its storage (still the pattern) holds.
+TEST_F(TextureTest, SamplesWhatTheGpuDrewNotTheStorage) {
+    const std::shared_ptr<Texture> texture = PatternTexture(kSize, kSize, 1);
+    const std::vector<std::shared_ptr<const CommandList>> lists = {std::make_shared<const CommandList>(
+        CommandList{.commands = {SetRenderTargets{.colors = {texture}},
+                                 ClearColor{.color = {0.0F, 1.0F, 0.0F, 1.0F}, .mask = 0xF}}})};
+    ASSERT_TRUE(device_->Submit(lists));
+    ASSERT_TRUE(Draw(Nearest(texture)));
+    EXPECT_EQ(Pixel(0, 0), kGreen);
+    EXPECT_EQ(Pixel(9, 12), kGreen);
+}
+
+TEST_F(TextureTest, RefusesDrawsWithoutTheTexturesTheProgramSamples) {
+    const auto refused = [&](const BindTexture& bind) {
+        const biwa::Result<std::uint64_t> number = Draw(bind);
+        return number ? std::string("submitted") : number.error().message();
+    };
+    EXPECT_EQ(refused({.stage = biwa::gpu::Stage::kFragment}), "a draw with no texture at index 0 of stage 1");
+    const std::shared_ptr<Texture> texture = PatternTexture(kSize, kSize, 1);
+    EXPECT_EQ(refused(Nearest(texture, {.type = ViewType::k2DArray})),
+              "a draw sampling texture 0 of stage 1 as type 0, bound as type 1");
+    EXPECT_EQ(refused(Nearest(texture, {.base_layer = 1})),
+              "a view of levels 0+1, layers 1+1 as type 0 of a texture of 1 levels and 1 layers");
+    EXPECT_EQ(refused(Nearest(target_)), "a draw sampling a texture it draws into");
+}
+
+}  // namespace

@@ -14,6 +14,8 @@
 #include <variant>
 #include <vector>
 
+#include "biwa/gpu/block_linear.h"
+
 // What the GPU runs (docs/design/06-gpu-nvn-vulkan.md, "Commands"): objects, and lists of commands
 // that name them. The runtime records a list when NVN records commands, resolving what the game
 // names (an NVNtexture, a GPU address) to these objects at record time; a list holds its objects by
@@ -73,18 +75,83 @@ struct TextureDesc {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     Format format = Format::kRgba8Unorm;
+    std::uint32_t levels = 1;
+    std::uint32_t layers = 1;  // a multiple of 6, square, can be seen as cubes
 };
 
-// A texture: a render target, and later a texture shaders sample. Its contents live on the GPU.
+class Pool;
+// Where a texture's texels start out: block-linear in a pool, as the game's GPU reads them.
+struct TextureStorage {
+    std::shared_ptr<Pool> pool{};
+    std::uint64_t offset = 0;
+    BlockLinear layout{};  // its width, height, levels and layers the texture's
+};
+
+// A texture: a render target, or a texture shaders sample. Its texels are the GPU's once the GPU
+// writes it (drawing, clearing, blitting into it); until then they are its storage's, uploaded
+// (untiled) whenever a draw samples it and its storage's bytes changed.
 class Texture {
    public:
     explicit Texture(TextureDesc desc) : desc_(desc) {}
+    Texture(TextureDesc desc, TextureStorage storage) : desc_(desc), storage_(std::move(storage)) {}
     [[nodiscard]] const TextureDesc& desc() const { return desc_; }
+    [[nodiscard]] const std::optional<TextureStorage>& storage() const { return storage_; }
 
     std::unique_ptr<Backing> backing;  // the device's; only the device touches it
 
    private:
     TextureDesc desc_;
+    std::optional<TextureStorage> storage_;
+};
+
+enum class ViewType : std::uint8_t {
+    k2D,
+    k2DArray,
+    k3D,
+    kCube,
+    kCubeArray,
+};
+enum class Swizzle : std::uint8_t {
+    kZero,
+    kOne,
+    kR,
+    kG,
+    kB,
+    kA,
+};
+// What a shader sees of a texture: some of its levels and layers, as one type, components
+// swizzled.
+struct ViewDesc {
+    ViewType type = ViewType::k2D;
+    std::uint32_t base_level = 0;
+    std::uint32_t levels = 0;  // 0: all from the base level
+    std::uint32_t base_layer = 0;
+    std::uint32_t layers = 1;
+    std::array<Swizzle, 4> swizzle{Swizzle::kR, Swizzle::kG, Swizzle::kB, Swizzle::kA};
+    auto operator<=>(const ViewDesc&) const = default;
+};
+enum class Filter : std::uint8_t {
+    kNearest,
+    kLinear,
+};
+enum class Wrap : std::uint8_t {
+    kRepeat,
+    kMirroredRepeat,
+    kClampToEdge,
+    kClampToBorder,
+    kMirrorClampToEdge,
+};
+struct SamplerDesc {
+    Filter min = Filter::kLinear;
+    Filter mag = Filter::kLinear;
+    std::optional<Filter> mip{};  // none: level base_level only
+    std::array<Wrap, 3> wrap{Wrap::kRepeat, Wrap::kRepeat, Wrap::kRepeat};
+    float min_lod = 0.0F;
+    float max_lod = 1000.0F;
+    float lod_bias = 0.0F;
+    float anisotropy = 1.0F;  // 1: off
+    std::array<float, 4> border{};
+    auto operator<=>(const SamplerDesc&) const = default;
 };
 
 // A memory pool: the game's memory, which the GPU reads and writes through a buffer of its own.
@@ -109,6 +176,7 @@ enum class Stage : std::uint8_t {
 };
 inline constexpr std::uint32_t kStages = 2;
 inline constexpr std::uint32_t kUniformBuffersPerStage = 14;
+inline constexpr std::uint32_t kTexturesPerStage = 32;
 
 // Biwa's own shaders, built into the executable as SPIR-V (src/gpu/shaders/), which programs use
 // until the game's shaders are translated (docs/design/07-shaders.md).
@@ -134,10 +202,18 @@ struct StageConstants {
     std::uint64_t offset = 0;
     std::uint64_t size = 0;
 };
+// A texture a translated stage samples at `binding` (a combined image sampler): the one bound at
+// `index` of its stage (BindTexture), which must be seen as `type`.
+struct StageTexture {
+    std::uint32_t index = 0;
+    std::uint32_t binding = 0;
+    ViewType type = ViewType::k2D;
+};
 // A stage translated to SPIR-V (biwa::shader), and what it reads.
 struct TranslatedStage {
     std::vector<std::uint32_t> spirv{};
     std::vector<StageUniform> uniforms{};
+    std::vector<StageTexture> textures{};
     std::vector<StageConstants> constants{};
     std::vector<std::uint32_t> inputs{};  // a vertex stage's: the vertex attribute locations it reads
 };
@@ -228,6 +304,15 @@ struct BindProgram {
 };
 // The uniform buffer at `index` of `stage`: `size` bytes of a pool from `offset`, read when draws
 // run.
+// The texture later draws' stage `stage` samples at `index`: a view of it, and a sampler (none:
+// unbound).
+struct BindTexture {
+    Stage stage = Stage::kVertex;
+    std::uint32_t index = 0;
+    std::shared_ptr<Texture> texture{};
+    ViewDesc view{};
+    SamplerDesc sampler{};
+};
 struct BindUniformBuffer {
     Stage stage = Stage::kVertex;
     std::uint32_t index = 0;
@@ -335,10 +420,10 @@ struct Call {
     std::shared_ptr<const CommandList> list{};
 };
 
-using Command =
-    std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer, ClearTexture,
-                 BlitTexture, Barrier, BindProgram, BindUniformBuffer, SetViewport, SetDepthRange, SetDepthState,
-                 SetScissor, SetVertexAttributes, SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Call>;
+using Command = std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer,
+                             ClearTexture, BlitTexture, Barrier, BindProgram, BindUniformBuffer, BindTexture,
+                             SetViewport, SetDepthRange, SetDepthState, SetScissor, SetVertexAttributes,
+                             SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

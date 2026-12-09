@@ -47,6 +47,8 @@ struct Core {
     // Depth-stencil textures' format: D24S8 where the device renders to it, else D32FS8 (every
     // device renders to one of the two).
     VkFormat depth_stencil_format = VK_FORMAT_D24_UNORM_S8_UINT;
+    bool bc = false;                            // samples BC-compressed textures (textureCompressionBC)
+    std::map<SamplerDesc, VkSampler> samplers;  // made as draws need them, under the device's lock
 
     Core() = default;
     ~Core();
@@ -68,6 +70,9 @@ struct TextureBacking final : Backing {
     VkImageView view = VK_NULL_HANDLE;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageAspectFlags aspects = VK_IMAGE_ASPECT_COLOR_BIT;
+    std::map<ViewDesc, VkImageView> views;  // shaders' views, made as draws need them
+    bool gpu_written = false;               // its texels are the GPU's, no longer its storage's
+    std::optional<std::uint64_t> uploaded;  // the hash of its storage's bytes last uploaded
     ~TextureBacking() override;
 };
 
@@ -109,6 +114,11 @@ struct ProgramBacking final : Backing {
         std::uint32_t binding = 0;  // the shader's
     };
     std::vector<Uniform> uniforms;
+    struct Sampled {
+        Stage stage = Stage::kVertex;
+        StageTexture texture;
+    };
+    std::vector<Sampled> textures;
     std::vector<StageConstants> constants;  // the program's own
     std::vector<std::uint32_t> inputs;      // the vertex attribute locations the vertex stage reads
     std::map<PipelineKey, VkPipeline> pipelines;
@@ -138,6 +148,7 @@ struct Pending {
     VkCommandBuffer commands = VK_NULL_HANDLE;
     std::vector<std::shared_ptr<const CommandList>> lists;
     std::vector<WriteBack> write_backs;
+    std::vector<std::shared_ptr<Pool>> staging;  // textures' texels on their way up
 };
 
 struct Device::Impl {
@@ -164,6 +175,7 @@ struct Device::Impl {
         std::vector<VertexAttribute> vertex_attributes;
         std::vector<VertexStream> vertex_streams;
         std::array<std::optional<BindVertexBuffer>, kVertexStreams> vertex_buffers;
+        std::array<std::array<std::optional<BindTexture>, kTexturesPerStage>, kStages> textures;
     };
     State state;
 

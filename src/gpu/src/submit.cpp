@@ -11,6 +11,7 @@
 #include <cstring>
 #include <format>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -44,6 +45,9 @@ Use UseOf(VkImageLayout layout) {
         case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
             return {VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                     VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT};
+        case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+            return {VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
         case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
             return {VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                     VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
@@ -69,12 +73,20 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     if (desc.width == 0 || desc.height == 0) {
         return Fail(Errc::kInvalidArgument, std::format("a texture of {} x {}", desc.width, desc.height));
     }
+    if (desc.levels == 0 || desc.layers == 0) {
+        return Fail(Errc::kInvalidArgument,
+                    std::format("a texture of {} levels and {} layers", desc.levels, desc.layers));
+    }
     const bool depth_stencil = desc.format == Format::kDepth24Stencil8;
+    const bool compressed = TexelBytes(desc.format) == 0;
     switch (desc.format) {
         case Format::kBc1RgbaSrgb:
         case Format::kBc4Unorm:
         case Format::kBc5Snorm:
-            return Fail(Errc::kUnsupported, "compressed textures are not handled yet");
+            if (!core->bc) {
+                return Fail(Errc::kUnsupported, "BC-compressed textures, which the device does not sample");
+            }
+            break;
         case Format::kRgba8Unorm:
         case Format::kRgba8Srgb:
         case Format::kR11G11B10Float:
@@ -86,17 +98,20 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     auto backing = std::make_unique<TextureBacking>();
     backing->core = core;
     const VkFormat format = depth_stencil ? core->depth_stencil_format : VulkanFormat(desc.format);
-    const VkImageUsageFlags attachment =
-        depth_stencil ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    const VkImageUsageFlags attachment = depth_stencil ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                                         : compressed  ? 0U
+                                                       : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    const bool cubes = desc.layers % 6 == 0 && desc.width == desc.height;
     if (depth_stencil) {
         backing->aspects = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
     }
     const VkImageCreateInfo image_info{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                                       .flags = cubes ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0U,
                                        .imageType = VK_IMAGE_TYPE_2D,
                                        .format = format,
                                        .extent = {desc.width, desc.height, 1},
-                                       .mipLevels = 1,
-                                       .arrayLayers = 1,
+                                       .mipLevels = desc.levels,
+                                       .arrayLayers = desc.layers,
                                        .samples = VK_SAMPLE_COUNT_1_BIT,
                                        .tiling = VK_IMAGE_TILING_OPTIMAL,
                                        .usage = attachment | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
@@ -118,6 +133,7 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkBindImageMemory", result));
     }
+    // The view a render target is drawn to through: level 0 of layer 0.
     const VkImageViewCreateInfo view_info{
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .image = backing->image,
@@ -125,7 +141,7 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
         .format = format,
         .subresourceRange = {.aspectMask = backing->aspects, .levelCount = 1, .layerCount = 1}};
     if (const VkResult result = vk.vkCreateImageView(core->device, &view_info, nullptr, &backing->view);
-        result != VK_SUCCESS) {
+        !compressed && result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkCreateImageView", result));
     }
     TextureBacking* const made = backing.get();
@@ -137,6 +153,9 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
 Result<TextureBacking*> ColorImageOf(const std::shared_ptr<Core>& core, Texture& texture) {
     if (texture.desc().format == Format::kDepth24Stencil8) {
         return Fail(Errc::kUnsupported, "clears, blits and copies of depth-stencil textures are not handled yet");
+    }
+    if (TexelBytes(texture.desc().format) == 0) {
+        return Fail(Errc::kUnsupported, "clears, blits and copies of compressed textures are not handled yet");
     }
     return ImageOf(core, texture);
 }
@@ -263,8 +282,10 @@ class Translator {
 
     // Gives the images the layouts they had before: the command buffer will not run.
     void Undo() {
-        for (const auto& [image, layout] : layouts_) {
-            image->layout = layout;
+        for (const Before& before : before_) {
+            before.image->layout = before.layout;
+            before.image->gpu_written = before.gpu_written;
+            before.image->uploaded = before.uploaded;
         }
     }
 
@@ -376,6 +397,7 @@ class Translator {
         }
         EndRendering();
         Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        Written(**image);
         VkClearColorValue color{};
         std::ranges::copy(clear.color, std::begin(color.float32));
         vk_.vkCmdClearColorImage(commands_, (*image)->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &kColor);
@@ -407,6 +429,7 @@ class Translator {
         EndRendering();
         Transition(**source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         Transition(**destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        Written(**destination);
         const auto corners = [](const Rect& rect) {
             return std::array<VkOffset3D, 2>{
                 VkOffset3D{static_cast<std::int32_t>(rect.x), static_cast<std::int32_t>(rect.y), 0},
@@ -523,6 +546,35 @@ class Translator {
                                                             scissor.height, scissor.x, scissor.y));
         }
         impl_.state.scissor = scissor;
+        return {};
+    }
+
+    Status Do(const BindTexture& bind, int /*depth*/) {
+        if (bind.index >= kTexturesPerStage) {
+            return Fail(Errc::kInvalidArgument,
+                        std::format("texture {} of a stage's {}", bind.index, kTexturesPerStage));
+        }
+        auto& slot = impl_.state.textures.at(static_cast<std::uint32_t>(bind.stage)).at(bind.index);
+        if (!bind.texture) {
+            slot.reset();
+            return {};
+        }
+        const TextureDesc& desc = bind.texture->desc();
+        const ViewDesc& view = bind.view;
+        const std::uint32_t levels =
+            view.levels != 0 ? view.levels : desc.levels - std::min(view.base_level, desc.levels);
+        const bool cube = view.type == ViewType::kCube || view.type == ViewType::kCubeArray;
+        if (view.base_level + levels > desc.levels || levels == 0 || view.layers == 0 ||
+            view.base_layer + view.layers > desc.layers || view.type == ViewType::k3D ||
+            (view.type == ViewType::k2D && view.layers != 1) || (view.type == ViewType::kCube && view.layers != 6) ||
+            (cube && (view.layers % 6 != 0 || desc.width != desc.height))) {
+            return Fail(Errc::kInvalidArgument,
+                        std::format("a view of levels {}+{}, layers {}+{} as type {} of a texture of {} levels and {} "
+                                    "layers",
+                                    view.base_level, levels, view.base_layer, view.layers, static_cast<int>(view.type),
+                                    desc.levels, desc.layers));
+        }
+        slot = bind;
         return {};
     }
 
@@ -655,6 +707,57 @@ class Translator {
                 return written;
             }
         }
+        // The textures it samples: uploaded and made readable before rendering resumes.
+        std::vector<VkDescriptorImageInfo> images;
+        images.reserve((*program)->textures.size());
+        for (const ProgramBacking::Sampled& sampled : (*program)->textures) {
+            const std::optional<BindTexture>& bound =
+                state.textures.at(static_cast<std::uint32_t>(sampled.stage)).at(sampled.texture.index);
+            if (!bound) {
+                return Fail(Errc::kInvalidArgument,
+                            std::format("a draw with no texture at index {} of stage {}", sampled.texture.index,
+                                        static_cast<int>(sampled.stage)));
+            }
+            if (bound->view.type != sampled.texture.type) {
+                return Fail(Errc::kInvalidArgument,
+                            std::format("a draw sampling texture {} of stage {} as type {}, bound as type {}",
+                                        sampled.texture.index, static_cast<int>(sampled.stage),
+                                        static_cast<int>(sampled.texture.type), static_cast<int>(bound->view.type)));
+            }
+            const auto is = [&](const std::shared_ptr<Texture>& target) { return target == bound->texture; };
+            if (std::ranges::any_of(state.targets, is) || is(state.depth_target)) {
+                return Fail(Errc::kUnsupported, "a draw sampling a texture it draws into");
+            }
+            if (bound->texture->desc().format == Format::kDepth24Stencil8) {
+                return Fail(Errc::kUnsupported, "a draw sampling a depth-stencil texture");
+            }
+            Result<TextureBacking*> image = ImageOf(impl_.core, *bound->texture);
+            if (!image) {
+                return std::unexpected(std::move(image).error());
+            }
+            if (Status uploaded = Upload(*bound->texture, **image); !uploaded) {
+                return uploaded;
+            }
+            if ((*image)->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+                EndRendering();
+                Transition(**image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            }
+            Result<VkImageView> view = ViewOf(*bound->texture, **image, bound->view);
+            if (!view) {
+                return std::unexpected(std::move(view).error());
+            }
+            Result<VkSampler> sampler = SamplerOf(bound->sampler);
+            if (!sampler) {
+                return std::unexpected(std::move(sampler).error());
+            }
+            images.push_back(
+                {.sampler = *sampler, .imageView = *view, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+            writes.push_back({.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                              .dstBinding = sampled.texture.binding,
+                              .descriptorCount = 1,
+                              .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                              .pImageInfo = &images.back()});
+        }
         PipelineKey key;
         std::vector<VkBuffer> vertex_buffers;
         std::vector<VkDeviceSize> vertex_offsets;
@@ -730,6 +833,190 @@ class Translator {
         return {};
     }
 
+    // A texture whose texels are still its storage's: uploaded, untiled level by level and layer by
+    // layer through a staging buffer, unless its storage's bytes are what was uploaded last.
+    Status Upload(Texture& texture, TextureBacking& image) {
+        if (image.gpu_written || !texture.storage()) {
+            return {};
+        }
+        const TextureStorage& storage = *texture.storage();
+        const TextureDesc& desc = texture.desc();
+        const BlockLinear& tiled = storage.layout;
+        if (tiled.width != desc.width || tiled.height != desc.height || tiled.levels != desc.levels ||
+            tiled.layers != desc.layers || (TexelBytes(desc.format) != 0 && tiled.bytes != TexelBytes(desc.format))) {
+            return Fail(Errc::kInvalidArgument, "a texture whose storage is laid out for another texture");
+        }
+        const Layout layout = LayoutOf(tiled);
+        const std::span<const std::byte> pool = storage.pool ? storage.pool->storage() : std::span<const std::byte>{};
+        if (storage.offset > pool.size() || layout.size > pool.size() - storage.offset) {
+            return Fail(Errc::kInvalidArgument, std::format("a texture of {:#x} bytes at {:#x} of a pool of {:#x}",
+                                                            layout.size, storage.offset, pool.size()));
+        }
+        const std::span<const std::byte> bytes = pool.subspan(storage.offset, layout.size);
+        const std::uint64_t hash = Hash(bytes);
+        if (image.uploaded == hash) {
+            return {};
+        }
+        std::uint64_t total = 0;
+        for (const LevelLayout& level : layout.levels) {
+            total += std::uint64_t{level.columns} * level.rows * tiled.bytes * tiled.layers;
+        }
+        auto staging = std::make_shared<Pool>(total);
+        Result<PoolBacking*> buffer = BufferOf(impl_.core, *staging);
+        if (!buffer) {
+            return std::unexpected(std::move(buffer).error());
+        }
+        std::vector<VkBufferImageCopy> regions;
+        std::uint64_t at = 0;
+        for (std::uint32_t layer = 0; layer < tiled.layers; ++layer) {
+            for (std::uint32_t level = 0; level < tiled.levels; ++level) {
+                const LevelLayout& shape = layout.levels[level];
+                const std::uint64_t size = std::uint64_t{shape.columns} * shape.rows * tiled.bytes;
+                if (!Untile(tiled, layout, level, layer, bytes, std::span((*buffer)->mapped + at, size))) {
+                    return Fail(Errc::kInternal, "a texture's storage that does not untile");
+                }
+                regions.push_back(
+                    {.bufferOffset = at,
+                     .bufferRowLength = shape.columns * tiled.block,
+                     .bufferImageHeight = shape.rows * tiled.block,
+                     .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                          .mipLevel = level,
+                                          .baseArrayLayer = layer,
+                                          .layerCount = 1},
+                     .imageExtent = {std::max(desc.width >> level, 1U), std::max(desc.height >> level, 1U), 1}});
+                at += size;
+            }
+        }
+        EndRendering();
+        Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        vk_.vkCmdCopyBufferToImage(commands_, (*buffer)->buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   static_cast<std::uint32_t>(regions.size()), regions.data());
+        pending_.staging.push_back(std::move(staging));
+        Remember(image);
+        image.uploaded = hash;
+        return {};
+    }
+
+    // FNV-1a over 8-byte words (and the bytes left over).
+    static std::uint64_t Hash(std::span<const std::byte> bytes) {
+        std::uint64_t hash = 0xCBF2'9CE4'8422'2325;
+        std::size_t i = 0;
+        for (; i + 8 <= bytes.size(); i += 8) {
+            std::uint64_t word = 0;
+            std::memcpy(&word, bytes.data() + i, sizeof word);
+            hash = (hash ^ word) * 0x100'0000'01B3;
+        }
+        for (; i < bytes.size(); ++i) {
+            hash = (hash ^ static_cast<std::uint8_t>(bytes[i])) * 0x100'0000'01B3;
+        }
+        return hash;
+    }
+
+    Result<VkImageView> ViewOf(const Texture& texture, TextureBacking& image, const ViewDesc& view) {
+        if (const auto found = image.views.find(view); found != image.views.end()) {
+            return found->second;
+        }
+        const auto component = [](Swizzle swizzle) {
+            switch (swizzle) {
+                case Swizzle::kZero:
+                    return VK_COMPONENT_SWIZZLE_ZERO;
+                case Swizzle::kOne:
+                    return VK_COMPONENT_SWIZZLE_ONE;
+                case Swizzle::kR:
+                    return VK_COMPONENT_SWIZZLE_R;
+                case Swizzle::kG:
+                    return VK_COMPONENT_SWIZZLE_G;
+                case Swizzle::kB:
+                    return VK_COMPONENT_SWIZZLE_B;
+                case Swizzle::kA:
+                    break;
+            }
+            return VK_COMPONENT_SWIZZLE_A;
+        };
+        const auto type = [&] {
+            switch (view.type) {
+                case ViewType::k2DArray:
+                    return VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+                case ViewType::k3D:
+                    return VK_IMAGE_VIEW_TYPE_3D;
+                case ViewType::kCube:
+                    return VK_IMAGE_VIEW_TYPE_CUBE;
+                case ViewType::kCubeArray:
+                    return VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+                case ViewType::k2D:
+                    break;
+            }
+            return VK_IMAGE_VIEW_TYPE_2D;
+        }();
+        const VkImageViewCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .image = image.image,
+            .viewType = type,
+            .format = VulkanFormat(texture.desc().format),
+            .components = {component(view.swizzle[0]), component(view.swizzle[1]), component(view.swizzle[2]),
+                           component(view.swizzle[3])},
+            .subresourceRange = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                 .baseMipLevel = view.base_level,
+                                 .levelCount = view.levels != 0 ? view.levels : VK_REMAINING_MIP_LEVELS,
+                                 .baseArrayLayer = view.base_layer,
+                                 .layerCount = view.layers}};
+        VkImageView made = VK_NULL_HANDLE;
+        if (const VkResult result = vk_.vkCreateImageView(impl_.core->device, &info, nullptr, &made);
+            result != VK_SUCCESS) {
+            return std::unexpected(VulkanError("vkCreateImageView", result));
+        }
+        image.views.emplace(view, made);
+        return made;
+    }
+
+    Result<VkSampler> SamplerOf(const SamplerDesc& desc) {
+        std::map<SamplerDesc, VkSampler>& samplers = impl_.core->samplers;
+        if (const auto found = samplers.find(desc); found != samplers.end()) {
+            return found->second;
+        }
+        const auto filter = [](Filter value) {
+            return value == Filter::kNearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+        };
+        const auto wrap = [](Wrap value) {
+            switch (value) {
+                case Wrap::kMirroredRepeat:
+                    return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+                case Wrap::kClampToEdge:
+                    return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+                case Wrap::kClampToBorder:
+                    return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+                case Wrap::kMirrorClampToEdge:
+                    return VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE;
+                case Wrap::kRepeat:
+                    break;
+            }
+            return VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        };
+        if (desc.anisotropy > 1.0F || desc.border != std::array<float, 4>{}) {
+            return Fail(Errc::kUnsupported, "anisotropic filtering and border colours other than transparent black");
+        }
+        const VkSamplerCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+            .magFilter = filter(desc.mag),
+            .minFilter = filter(desc.min),
+            .mipmapMode = desc.mip == Filter::kLinear ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST,
+            .addressModeU = wrap(desc.wrap[0]),
+            .addressModeV = wrap(desc.wrap[1]),
+            .addressModeW = wrap(desc.wrap[2]),
+            .mipLodBias = desc.lod_bias,
+            // Without a mip filter, only the base level: Vulkan's way is a LOD clamped to 0.25.
+            .minLod = desc.mip ? desc.min_lod : 0.0F,
+            .maxLod = desc.mip ? desc.max_lod : 0.25F,
+            .borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK};
+        VkSampler made = VK_NULL_HANDLE;
+        if (const VkResult result = vk_.vkCreateSampler(impl_.core->device, &info, nullptr, &made);
+            result != VK_SUCCESS) {
+            return std::unexpected(VulkanError("vkCreateSampler", result));
+        }
+        samplers.emplace(desc, made);
+        return made;
+    }
+
     static Status NoTargets() { return Fail(Errc::kInvalidArgument, "a clear or draw with no render targets"); }
 
     // Rendering to the targets, begun at the first clear or draw after they were set.
@@ -747,7 +1034,11 @@ class Translator {
             if (!image) {
                 return std::unexpected(std::move(image).error());
             }
+            if (target->desc().levels != 1 || target->desc().layers != 1) {
+                return Fail(Errc::kUnsupported, "a render target of several levels or layers");
+            }
             Transition(**image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            Written(**image);
             attachments.push_back({.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
                                    .imageView = (*image)->view,
                                    .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -763,6 +1054,7 @@ class Translator {
                 return std::unexpected(std::move(image).error());
             }
             Transition(**image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+            Written(**image);
             depth_stencil = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
                              .imageView = (*image)->view,
                              .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
@@ -791,27 +1083,40 @@ class Translator {
         }
     }
 
+    void Remember(TextureBacking& image) {
+        if (std::ranges::none_of(before_, [&](const Before& before) { return before.image == &image; })) {
+            before_.push_back({.image = &image,
+                               .layout = image.layout,
+                               .gpu_written = image.gpu_written,
+                               .uploaded = image.uploaded});
+        }
+    }
+    // Its texels are the GPU's from here on.
+    void Written(TextureBacking& image) {
+        Remember(image);
+        image.gpu_written = true;
+    }
+
     void Transition(TextureBacking& image, VkImageLayout layout) {
         if (image.layout == layout) {
             return;
         }
-        if (std::ranges::none_of(layouts_, [&](const auto& before) { return before.first == &image; })) {
-            layouts_.emplace_back(&image, image.layout);
-        }
+        Remember(image);
         const Use before = UseOf(image.layout);
         const Use after = UseOf(layout);
-        const VkImageMemoryBarrier2 barrier{
-            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-            .srcStageMask = before.stage,
-            .srcAccessMask = before.access,
-            .dstStageMask = after.stage,
-            .dstAccessMask = after.access,
-            .oldLayout = image.layout,
-            .newLayout = layout,
-            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .image = image.image,
-            .subresourceRange = {.aspectMask = image.aspects, .levelCount = 1, .layerCount = 1}};
+        const VkImageMemoryBarrier2 barrier{.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                            .srcStageMask = before.stage,
+                                            .srcAccessMask = before.access,
+                                            .dstStageMask = after.stage,
+                                            .dstAccessMask = after.access,
+                                            .oldLayout = image.layout,
+                                            .newLayout = layout,
+                                            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                            .image = image.image,
+                                            .subresourceRange = {.aspectMask = image.aspects,
+                                                                 .levelCount = VK_REMAINING_MIP_LEVELS,
+                                                                 .layerCount = VK_REMAINING_ARRAY_LAYERS}};
         const VkDependencyInfo dependency{
             .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier};
         vk_.vkCmdPipelineBarrier2(commands_, &dependency);
@@ -835,12 +1140,21 @@ class Translator {
     Pending& pending_;
     bool rendering_ = false;
     VkExtent2D extent_{};
-    std::vector<std::pair<TextureBacking*, VkImageLayout>> layouts_;  // each image's layout before
+    struct Before {  // an image as it was before this command buffer
+        TextureBacking* image = nullptr;
+        VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        bool gpu_written = false;
+        std::optional<std::uint64_t> uploaded;
+    };
+    std::vector<Before> before_;
 };
 
 }  // namespace
 
 TextureBacking::~TextureBacking() {
+    for (const auto& [desc, shader_view] : views) {
+        core->vk.vkDestroyImageView(core->device, shader_view, nullptr);
+    }
     core->vk.vkDestroyImageView(core->device, view, nullptr);
     core->vk.vkDestroyImage(core->device, image, nullptr);
     core->vk.vkFreeMemory(core->device, memory, nullptr);

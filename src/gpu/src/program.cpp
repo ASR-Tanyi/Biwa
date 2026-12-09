@@ -62,6 +62,7 @@ struct StageSource {
     std::string_view name;
     std::vector<ProgramBacking::Uniform> uniforms;
     std::vector<StageConstants> constants;
+    std::vector<StageTexture> textures;
     std::span<const std::uint32_t> inputs;
 };
 
@@ -91,6 +92,13 @@ Result<std::array<StageSource, kStages>> SourcesOf(const Program& program) {
                 }
             }
             source.constants = stage.constants;
+            for (const StageTexture& texture : stage.textures) {
+                if (texture.index >= kTexturesPerStage) {
+                    return Fail(Errc::kInvalidArgument, std::format("a {} sampling texture {} of {}", source.name,
+                                                                    texture.index, kTexturesPerStage));
+                }
+            }
+            source.textures = stage.textures;
             source.inputs = stage.inputs;
         }
         return sources;
@@ -162,15 +170,13 @@ Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& pr
     auto backing = std::make_unique<ProgramBacking>();
     backing->core = core;
     std::vector<VkDescriptorSetLayoutBinding> bindings;
-    const auto take = [&](std::uint32_t binding, Stage stage) -> Status {
+    const auto take = [&](std::uint32_t binding, Stage stage,
+                          VkDescriptorType type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) -> Status {
         if (std::ranges::any_of(bindings, [&](const auto& taken) { return taken.binding == binding; })) {
-            return Fail(Errc::kInvalidArgument,
-                        std::format("a program reading two uniform buffers at binding {}", binding));
+            return Fail(Errc::kInvalidArgument, std::format("a program reading two resources at binding {}", binding));
         }
-        bindings.push_back({.binding = binding,
-                            .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                            .descriptorCount = 1,
-                            .stageFlags = StageFlags(stage)});
+        bindings.push_back(
+            {.binding = binding, .descriptorType = type, .descriptorCount = 1, .stageFlags = StageFlags(stage)});
         return {};
     };
     for (const StageSource& source : *sources) {
@@ -185,6 +191,12 @@ Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& pr
                 return std::unexpected(std::move(taken).error());
             }
             backing->constants.push_back(constants);
+        }
+        for (const StageTexture& texture : source.textures) {
+            if (Status taken = take(texture.binding, source.stage, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER); !taken) {
+                return std::unexpected(std::move(taken).error());
+            }
+            backing->textures.push_back({.stage = source.stage, .texture = texture});
         }
     }
     backing->inputs.assign(sources->front().inputs.begin(), sources->front().inputs.end());
