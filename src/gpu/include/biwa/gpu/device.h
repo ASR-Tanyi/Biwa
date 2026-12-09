@@ -18,6 +18,16 @@
 
 namespace biwa::gpu {
 
+// What the device's shaders may ask of float arithmetic (Vulkan's float controls), which shaders
+// translated for it must keep to.
+struct FloatControls {
+    bool denorm_flush_32 = false;         // shaderDenormFlushToZeroFloat32
+    bool denorm_preserve_32 = false;      // shaderDenormPreserveFloat32
+    bool signed_zero_inf_nan_32 = false;  // shaderSignedZeroInfNanPreserveFloat32
+    bool separate_denorms = false;        // denormBehaviorIndependence is not NONE
+    bool separate_rounding = false;       // roundingModeIndependence is not NONE
+};
+
 class Device {
    public:
     // A Vulkan 1.3 device with dynamic rendering, synchronization2, timeline semaphores and push
@@ -35,6 +45,7 @@ class Device {
     [[nodiscard]] const std::string& description() const;
     // What the offset of a uniform buffer in its pool must be a multiple of.
     [[nodiscard]] std::uint64_t uniform_alignment() const;
+    [[nodiscard]] const FloatControls& float_controls() const;
 
     // Runs `lists`, in order, after everything submitted before, and gives the submission's number
     // (from 1). Each pool the lists name is copied into the GPU's buffer for it first. Commands the

@@ -57,6 +57,7 @@ struct Candidate {
     bool anisotropy = false;  // samplerAnisotropy
     // shaderStorageImageWriteWithoutFormat: translated shaders store to images in their own format
     bool storage_images = false;
+    FloatControls float_controls;
 };
 
 int Rank(VkPhysicalDeviceType type) {
@@ -102,6 +103,20 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device) {
     candidate.bc = features.features.textureCompressionBC == VK_TRUE;
     candidate.anisotropy = features.features.samplerAnisotropy == VK_TRUE;
     candidate.storage_images = features.features.shaderStorageImageWriteWithoutFormat == VK_TRUE;
+    // Translated shaders declare ImageGatherExtended whatever they do (yuzu's recompiler).
+    if (features.features.shaderImageGatherExtended == VK_FALSE) {
+        return std::unexpected("no shaderImageGatherExtended");
+    }
+    VkPhysicalDeviceFloatControlsProperties floats{.sType =
+                                                       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES};
+    VkPhysicalDeviceProperties2 properties{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &floats};
+    vkGetPhysicalDeviceProperties2(device, &properties);
+    candidate.float_controls = {
+        .denorm_flush_32 = floats.shaderDenormFlushToZeroFloat32 == VK_TRUE,
+        .denorm_preserve_32 = floats.shaderDenormPreserveFloat32 == VK_TRUE,
+        .signed_zero_inf_nan_32 = floats.shaderSignedZeroInfNanPreserveFloat32 == VK_TRUE,
+        .separate_denorms = floats.denormBehaviorIndependence != VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE,
+        .separate_rounding = floats.roundingModeIndependence != VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE};
     if (features13.dynamicRendering == VK_FALSE || features13.synchronization2 == VK_FALSE ||
         features12.timelineSemaphore == VK_FALSE) {
         return std::unexpected("no dynamic rendering, synchronization2 or timeline semaphores");
@@ -287,6 +302,7 @@ Result<std::unique_ptr<Device>> Device::Create() {
         .features = {.robustBufferAccess = VK_TRUE,
                      .samplerAnisotropy = best->anisotropy ? VK_TRUE : VK_FALSE,
                      .textureCompressionBC = best->bc ? VK_TRUE : VK_FALSE,
+                     .shaderImageGatherExtended = VK_TRUE,
                      .shaderStorageImageWriteWithoutFormat = best->storage_images ? VK_TRUE : VK_FALSE}};
     const VkDeviceCreateInfo device_info{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                                          .pNext = &features,
@@ -308,6 +324,7 @@ Result<std::unique_ptr<Device>> Device::Create() {
     core->bc = best->bc;
     core->max_anisotropy = best->anisotropy ? best->properties.limits.maxSamplerAnisotropy : 1.0F;
     core->storage_images = best->storage_images;
+    core->float_controls = best->float_controls;
     VkFormatProperties d24s8{};
     vkGetPhysicalDeviceFormatProperties(core->physical, VK_FORMAT_D24_UNORM_S8_UINT, &d24s8);
     core->depth_stencil_format = (d24s8.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0
@@ -342,5 +359,6 @@ Device::~Device() = default;
 const std::string& Device::description() const { return impl_->description; }
 
 std::uint64_t Device::uniform_alignment() const { return impl_->core->uniform_alignment; }
+const FloatControls& Device::float_controls() const { return impl_->core->float_controls; }
 
 }  // namespace biwa::gpu

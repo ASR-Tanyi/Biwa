@@ -51,6 +51,7 @@ struct Core {
     bool bc = false;              // samples BC-compressed textures (textureCompressionBC)
     float max_anisotropy = 1.0F;  // samplerAnisotropy's limit, or 1 without it
     bool storage_images = false;  // stores to images without a format (shaderStorageImageWriteWithoutFormat)
+    FloatControls float_controls;
     std::map<SamplerDesc, VkSampler> samplers;  // made as draws need them, under the device's lock
 
     Core() = default;
