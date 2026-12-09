@@ -193,7 +193,6 @@ use it (and as the shader recompiler Biwa builds on assumes for NVN):
 
 | Offset | What | |
 |---|---|---|
-| 0x20 + 8n | the handle of the texture bound at index n | from the shaders; to be confirmed at a textured draw |
 | 0x110 + 16n | vertex storage buffer n: its GPU address (`u64`), its size (`u32`), 0 | from the shaders |
 | 0x200, 0x204, 0x208 | a compute dispatch's workgroups' count in x, y and z | x and y from the shaders, which scale them by the workgroup's size; z assumed |
 | 0x310 + 16n | compute storage buffer n, the same | from the shaders |
@@ -206,7 +205,23 @@ buffer itself from its address rounded down to 16 bytes, as the shaders' accesse
 there; a buffer of no bytes writes a zero entry and binds nothing.
 `nvnCommandBufferDispatchCompute` writes the workgroups' count there before it dispatches. A shader that reads constant
 buffer 0 anywhere else, uses shared or local memory in a compute stage, or indexes a constant
-buffer stops when translated. Bound textures are bound by index, not through this buffer.
+buffer stops when translated.
+
+Constant buffer 2 holds a stage's bound handles, which shaders name textures and images by
+(the recompiler is told it is where bound textures are, and that each handle is its offset):
+
+| Offset | What | |
+|---|---|---|
+| 0x20 + 8n | the handle of the texture bound at index n (32) | from the shaders (offsets 0x20–0xf8 seen); to be confirmed at a textured draw |
+| 0x120 + 8n | the handle of the image bound at index n (8) | a retail game's compute shader loads its image's handle from 0x120 |
+
+Biwa binds textures and images by index, not through this buffer.
+
+Images: a texture made with `NVN_TEXTURE_FLAGS_IMAGE` (0x4) may be one;
+`nvnTexturePoolRegisterImage` registers it by ID as its view sees it (Biwa keeps images apart
+from the pool's textures), `nvnDeviceGetImageHandle` gives the ID itself as the handle (Biwa's
+choice), and `nvnCommandBufferBindImage(s)` binds the command buffer's texture pool's image for
+that ID at the stage's index (handle 0 unbinds).
 
 Constant buffer 1 is the shader's compiler's constants (docs/notes/nvn-shader-control.md); from 3
 on, constant buffer 3 + n is the uniform buffer `nvnCommandBufferBindUniformBuffer` binds at

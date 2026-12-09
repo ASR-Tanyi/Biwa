@@ -1113,6 +1113,80 @@ TEST_F(NvnTest, RegistersAndBindsTexturesThroughTheirViews) {
     EXPECT_EQ(std::get<biwa::gpu::BindTexture>(recorded[2]).view.base_layer, 4U);
 }
 
+// Images: a texture made with NVN_TEXTURE_FLAGS_IMAGE may be one; registering it as an image keeps
+// it apart from the pool's textures, as its view sees it (here one level of one layer); its handle
+// is its ID, and binding it records the image from the command buffer's texture pool.
+TEST_F(NvnTest, RegistersAndBindsImages) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t plain = Texture(device, pool, At(0xA00), 0x3000);
+    EXPECT_FALSE(GpuTexture(plain)->desc().storage);
+    const std::uint64_t builder = At(0x880);
+    Call("nvnTextureBuilderSetDevice", {builder, device});
+    Call("nvnTextureBuilderSetDefaults", {builder});
+    Call("nvnTextureBuilderSetFlags", {builder, 0x4});  // IMAGE
+    Call("nvnTextureBuilderSetTarget", {builder, 4});
+    Call("nvnTextureBuilderSetFormat", {builder, 37});
+    Call("nvnTextureBuilderSetSize3D", {builder, 16, 16, 6});
+    Call("nvnTextureBuilderSetLevels", {builder, 2});
+    Call("nvnTextureBuilderSetStorage", {builder, pool, 0});
+    const std::uint64_t texture = At(0xB00);
+    ASSERT_EQ(Call("nvnTextureInitialize", {texture, builder}), 1U);
+    EXPECT_TRUE(GpuTexture(texture)->desc().storage);
+
+    const std::uint64_t textures = At(0x100);
+    ASSERT_EQ(Call("nvnTexturePoolInitialize", {textures, pool, 0, 300}), 1U);
+    const std::uint64_t view = At(0x400);
+    Call("nvnTextureViewSetDefaults", {view});
+    Call("nvnTextureViewSetTarget", {view, 1});
+    Call("nvnTextureViewSetLevels", {view, 1, 1});
+    Call("nvnTextureViewSetLayers", {view, 3, 1});
+    Call("nvnTexturePoolRegisterTexture", {textures, 260, texture, 0});
+    Call("nvnTexturePoolRegisterImage", {textures, 260, texture, view});
+    const auto& descriptors = nvn_->state().Get<nvn::DescriptorPool>(nvn::Kind::kTexturePool, textures, "test");
+    EXPECT_EQ(descriptors.registered.at(260).view.type, biwa::gpu::ViewType::k2DArray);  // kept apart
+    EXPECT_EQ(descriptors.images.at(260).texture, GpuTexture(texture));
+    EXPECT_EQ(descriptors.images.at(260).view,
+              (biwa::gpu::ViewDesc{.type = biwa::gpu::ViewType::k2D, .base_level = 1, .levels = 1, .base_layer = 3}));
+    EXPECT_EQ(Stops("nvnTexturePoolRegisterImage", {textures, 261, plain, 0}),
+              "[nvn] nvnTexturePoolRegisterImage: a texture made without NVN_TEXTURE_FLAGS_IMAGE");
+    EXPECT_EQ(Stops("nvnTexturePoolRegisterImage", {textures, 300, texture, view}),
+              "[nvn] nvnTexturePoolRegisterImage: ID 300 of a pool of 300 descriptors");
+
+    const std::uint64_t commands = At(0x200);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    const std::uint64_t handle = Call("nvnDeviceGetImageHandle", {device, 260});
+    EXPECT_EQ(handle, 260U);
+    EXPECT_EQ(Stops("nvnCommandBufferBindImage", {commands, 5, 0, handle}),
+              "[nvn] nvnCommandBufferBindImage: an image handle with no texture pool set");
+    Call("nvnCommandBufferSetTexturePool", {commands, textures});
+    Call("nvnCommandBufferBindImage", {commands, 5, 0, handle});
+    const std::uint64_t handles = At(0x300);
+    sem_write(handles, 8, 0);  // unbinds
+    sem_write(handles + 8, 8, handle);
+    Call("nvnCommandBufferBindImages", {commands, 1, 6, 2, handles});
+    EXPECT_EQ(Stops("nvnCommandBufferBindImage", {commands, 5, 0, 259}),
+              "[nvn] nvnCommandBufferBindImage: image ID 0x103 is not registered");
+    EXPECT_EQ(Stops("nvnCommandBufferBindImage", {commands, 5, 8, handle}),
+              "[nvn] nvnCommandBufferBindImage: image 8 of stage 5");
+    EXPECT_EQ(Stops("nvnCommandBufferBindImages", {commands, 5, 7, 2, handles}),
+              "[nvn] nvnCommandBufferBindImages: 2 images from 7");
+    const std::uint64_t list = Call("nvnCommandBufferEndRecording", {commands});
+    const std::vector<biwa::gpu::Command>& recorded = nvn_->state().lists.at(list)->commands;
+    ASSERT_EQ(recorded.size(), 3U);
+    const auto& bound = std::get<biwa::gpu::BindImage>(recorded[0]);
+    EXPECT_EQ(bound.stage, biwa::gpu::Stage::kCompute);
+    EXPECT_EQ(bound.index, 0U);
+    EXPECT_EQ(bound.texture, GpuTexture(texture));
+    EXPECT_EQ(bound.view.base_layer, 3U);
+    const auto& unbound = std::get<biwa::gpu::BindImage>(recorded[1]);
+    EXPECT_EQ(unbound.stage, biwa::gpu::Stage::kFragment);
+    EXPECT_EQ(unbound.index, 6U);
+    EXPECT_EQ(unbound.texture, nullptr);
+    EXPECT_EQ(std::get<biwa::gpu::BindImage>(recorded[2]).index, 7U);
+}
+
 TEST_F(NvnTest, StopsAtRecordingItDoesNotHandleYet) {
     const std::uint64_t device = Device();
     const std::uint64_t pool = MemoryPool(device);
@@ -1471,10 +1545,10 @@ TEST_F(NvnTest, TranslatesComputeProgramsAndBindsTheirStorageBuffers) {
     const std::uint64_t program = At(0x700);
     ASSERT_EQ(Call("nvnProgramInitialize", {program, device}), 1U);
     const std::uint64_t data = kPoolStorage + 0x2000;
-    const std::vector<std::byte> code =
-        maxwell::StageBytes(0, 0,
-                            {maxwell::MovCbuf(0, 0, 0x310), maxwell::MovCbuf(1, 0, 0x314), maxwell::Ldg(2, 0, 0),
-                             maxwell::Stg(2, 0, 4), maxwell::kExit});
+    const std::vector<std::byte> code = maxwell::StageBytes(
+        0, 0,
+        {maxwell::MovCbuf(0, 0, 0x310), maxwell::MovCbuf(1, 0, 0x314), maxwell::Ldg(2, 0, 0), maxwell::Stg(2, 0, 4),
+         maxwell::Mov32i(0, 0), maxwell::Mov32i(1, 0), maxwell::Sust(4, 0, 0x128), maxwell::kExit});
     std::memcpy(sem_host(data), code.data(), code.size());
     sem_write(data, 4, 0x1234'5679);
     const std::uint64_t control = At(0xC00);
@@ -1506,6 +1580,11 @@ TEST_F(NvnTest, TranslatesComputeProgramsAndBindsTheirStorageBuffers) {
         ASSERT_EQ(compute->storage.size(), 1U);
         EXPECT_EQ(compute->storage[0].index, 0U);
         EXPECT_TRUE(compute->storage[0].written);
+        // The image whose handle is at 0x128 of constant buffer 2 is image 1.
+        ASSERT_EQ(compute->images.size(), 1U);
+        EXPECT_EQ(compute->images[0].index, 1U);
+        EXPECT_TRUE(compute->images[0].written);
+        EXPECT_EQ(compute->images[0].type, biwa::gpu::ViewType::k2D);
     }
     sem_write(control + 0x748, 4, 0);
     EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 1, ext}),

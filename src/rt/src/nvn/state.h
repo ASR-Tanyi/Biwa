@@ -127,6 +127,7 @@ struct DescriptorPool {         // a texture or sampler pool
     std::uint64_t address = 0;  // the descriptors' guest memory
     std::uint32_t count = 0;
     std::map<std::uint32_t, Descriptor> registered{};  // by ID
+    std::map<std::uint32_t, Descriptor> images{};      // a texture pool's images, by ID
 };
 struct Window {
     std::vector<std::uint64_t> textures{};                   // the NVNtextures, as the game gave them

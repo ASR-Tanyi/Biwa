@@ -49,6 +49,7 @@ constexpr std::uint32_t kTarget2DArray = 4;
 constexpr std::uint32_t kTargetCubemap = 8;
 constexpr std::uint32_t kTargetCubemapArray = 9;
 constexpr std::uint32_t kLinearFlags = 0x10 | 0x40;  // NVN_TEXTURE_FLAGS_LINEAR, LINEAR_RENDER_TARGET
+constexpr std::uint32_t kImageFlag = 0x4;            // NVN_TEXTURE_FLAGS_IMAGE: it may be bound as an image
 // Block-linear layout: GOBs of 64 bytes by 8 rows, stacked into blocks up to 16 GOBs (log2 4) high.
 constexpr std::uint8_t kMaxBlockHeight = 4;
 constexpr std::uint64_t kPoolAlignment = 0x1000;
@@ -245,6 +246,11 @@ void DeviceGetInteger(Nvn& nvn, Address device, std::int32_t info, Address value
 std::uint64_t DeviceGetTextureHandle(Nvn& /*nvn*/, Address /*device*/, std::int32_t texture, std::int32_t sampler) {
     return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(sampler)) << kTextureIdBits) |
            (static_cast<std::uint32_t>(texture) & ((1U << kTextureIdBits) - 1));
+}
+
+// An image's handle is its ID (Biwa's choice: NVN's handles are opaque to the game).
+std::uint64_t DeviceGetImageHandle(Nvn& /*nvn*/, Address /*device*/, std::int32_t image) {
+    return static_cast<std::uint32_t>(image);
 }
 
 // ---- Builders with a device: queue, memory pool, buffer, texture, sampler, window
@@ -682,7 +688,8 @@ std::int32_t TextureInitialize(Nvn& nvn, Address texture, Address builder) {
                                                   .height = settings.height,
                                                   .format = TextureFormat(settings.format, "nvnTextureInitialize"),
                                                   .levels = layout.levels,
-                                                  .layers = layout.layers},
+                                                  .layers = layout.layers,
+                                                  .storage = (settings.flags & kImageFlag) != 0},
                                  gpu::TextureStorage{.pool = pool.gpu, .offset = settings.offset, .layout = layout})});
     return 1;
 }
@@ -1170,6 +1177,22 @@ gpu::SamplerDesc SamplerDescOf(const SamplerSettings& settings, std::string_view
     return desc;
 }
 
+// Images are registered by ID apart from textures (Biwa keeps them apart, so neither replaces the
+// other), each a texture as a view sees it.
+void TexturePoolRegisterImage(Nvn& nvn, Address pool, std::int32_t id, Address texture, Address view) {
+    constexpr std::string_view kFunction = "nvnTexturePoolRegisterImage";
+    const Lock lock(StateOf(nvn).mutex);
+    const Texture& registered = StateOf(nvn).Get<Texture>(Kind::kTexture, texture, kFunction);
+    if ((registered.settings.flags & kImageFlag) == 0) {
+        Stop(std::format("{}: a texture made without NVN_TEXTURE_FLAGS_IMAGE", kFunction));
+    }
+    DescriptorPool& descriptors = StateOf(nvn).Get<DescriptorPool>(Kind::kTexturePool, pool, kFunction);
+    if (id < 0 || static_cast<std::uint32_t>(id) >= descriptors.count) {
+        Stop(std::format("{}: ID {} of a pool of {} descriptors", kFunction, id, descriptors.count));
+    }
+    descriptors.images[static_cast<std::uint32_t>(id)] = Descriptor{
+        .object = texture, .texture = registered.gpu, .view = ViewDescOf(registered.settings, view, kFunction)};
+}
 void TexturePoolRegisterTexture(Nvn& nvn, Address pool, std::int32_t id, Address texture, Address view) {
     constexpr std::string_view kFunction = "nvnTexturePoolRegisterTexture";
     const Lock lock(StateOf(nvn).mutex);
@@ -1436,6 +1459,17 @@ std::uint32_t BoundTextureIndex(std::uint32_t offset, std::string_view function)
     }
     return (offset - kFirst) / kStride;
 }
+// The index a shader's bound image is bound at: NVN keeps a stage's bound image handles 8 bytes
+// apart from 0x120 of the handles' constant buffer (docs/notes/nvn-abi.md).
+std::uint32_t BoundImageIndex(std::uint32_t offset, std::string_view function) {
+    constexpr std::uint32_t kFirst = 0x120;
+    constexpr std::uint32_t kStride = 8;
+    if (offset < kFirst || (offset - kFirst) % kStride != 0 || (offset - kFirst) / kStride >= gpu::kImagesPerStage) {
+        Stop(std::format("{}: a shader stores to a bound image whose handle is at {:#x}, where NVN binds none",
+                         function, offset));
+    }
+    return (offset - kFirst) / kStride;
+}
 gpu::ViewType ViewTypeOf(shader::TextureType type) {
     switch (type) {
         case shader::TextureType::k2DArray:
@@ -1498,8 +1532,11 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
                                    .binding = buffer.binding,
                                    .written = buffer.written});
         }
-        if (!stage.images.empty()) {
-            Stop(std::format("{}: the {} shader stores to images, which Biwa does not bind yet", function, name));
+        for (const shader::Image& image : stage.images) {
+            out.images.push_back({.index = BoundImageIndex(image.offset, function),
+                                  .binding = image.binding,
+                                  .type = ViewTypeOf(image.type),
+                                  .written = image.written});
         }
         for (const shader::Texture& texture : stage.textures) {
             out.textures.push_back({.index = BoundTextureIndex(texture.offset, function),
@@ -1949,6 +1986,50 @@ void CommandBufferBindTextures(Nvn& nvn, Address buffer, std::int32_t stage, std
     for (std::int32_t i = 0; i < count; ++i) {
         BindTexture(StateOf(nvn), buffer, stage, first + i,
                     Load<std::uint64_t>(handles + (8 * static_cast<std::uint64_t>(i))), kFunction);
+    }
+}
+
+// Images, bound per stage and index by handle (docs/notes/nvn-abi.md): the image the command
+// buffer's texture pool holds for its ID as the call is recorded; handle 0 unbinds.
+void BindImage(State& state, Address buffer, std::int32_t stage, std::int32_t index, std::uint64_t handle,
+               std::string_view function) {
+    gpu::CommandList& list = Recording(state, buffer, function);
+    const CommandBuffer& commands = state.Get<CommandBuffer>(Kind::kCommandBuffer, buffer, function);
+    const gpu::Stage which = StageOf(stage, function);
+    if (index < 0 || static_cast<std::uint32_t>(index) >= gpu::kImagesPerStage) {
+        Stop(std::format("{}: image {} of stage {}", function, index, stage));
+    }
+    gpu::BindImage bind{.stage = which, .index = static_cast<std::uint32_t>(index)};
+    if (handle != 0) {
+        if (commands.texture_pool == 0) {
+            Stop(std::format("{}: an image handle with no texture pool set", function));
+        }
+        const DescriptorPool& descriptors =
+            state.Get<DescriptorPool>(Kind::kTexturePool, commands.texture_pool, function);
+        const auto found = handle <= UINT32_MAX ? descriptors.images.find(static_cast<std::uint32_t>(handle))
+                                                : descriptors.images.end();
+        if (found == descriptors.images.end()) {
+            Stop(std::format("{}: image ID {:#x} is not registered", function, handle));
+        }
+        bind.texture = found->second.texture;
+        bind.view = found->second.view;
+    }
+    list.commands.emplace_back(std::move(bind));
+}
+void CommandBufferBindImage(Nvn& nvn, Address buffer, std::int32_t stage, std::int32_t index, std::uint64_t handle) {
+    const Lock lock(StateOf(nvn).mutex);
+    BindImage(StateOf(nvn), buffer, stage, index, handle, "nvnCommandBufferBindImage");
+}
+void CommandBufferBindImages(Nvn& nvn, Address buffer, std::int32_t stage, std::int32_t first, std::int32_t count,
+                             Address handles) {
+    constexpr std::string_view kFunction = "nvnCommandBufferBindImages";
+    const Lock lock(StateOf(nvn).mutex);
+    if (first < 0 || count < 0 || count > static_cast<std::int32_t>(gpu::kImagesPerStage) - first) {
+        Stop(std::format("{}: {} images from {}", kFunction, count, first));
+    }
+    for (std::int32_t i = 0; i < count; ++i) {
+        BindImage(StateOf(nvn), buffer, stage, first + i,
+                  Load<std::uint64_t>(handles + (8 * static_cast<std::uint64_t>(i))), kFunction);
     }
 }
 
@@ -2677,6 +2758,7 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnDeviceSetDepthMode", DeviceSetDepthMode),
     BIWA_NVN("nvnDeviceGetDepthMode", DeviceGetDepthMode),
     BIWA_NVN("nvnDeviceGetTextureHandle", DeviceGetTextureHandle),
+    BIWA_NVN("nvnDeviceGetImageHandle", DeviceGetImageHandle),
     BIWA_NVN("nvnQueueBuilderSetDevice", BuilderSetDevice),
     BIWA_NVN("nvnQueueBuilderSetDefaults", BuilderSetDefaults<kBuilderSize>),
     BIWA_NVN("nvnQueueBuilderSetFlags", QueueBuilderSetFlags),
@@ -2805,6 +2887,7 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnTexturePoolInitialize", TexturePoolInitialize),
     BIWA_NVN("nvnTexturePoolFinalize", TexturePoolFinalize),
     BIWA_NVN("nvnTexturePoolRegisterTexture", TexturePoolRegisterTexture),
+    BIWA_NVN("nvnTexturePoolRegisterImage", TexturePoolRegisterImage),
     BIWA_NVN("nvnSamplerPoolInitialize", SamplerPoolInitialize),
     BIWA_NVN("nvnSamplerPoolFinalize", SamplerPoolFinalize),
     BIWA_NVN("nvnSamplerPoolRegisterSampler", SamplerPoolRegisterSampler),
@@ -2858,6 +2941,8 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnCommandBufferDrawElements", CommandBufferDrawElements),
     BIWA_NVN("nvnCommandBufferBindTexture", CommandBufferBindTexture),
     BIWA_NVN("nvnCommandBufferBindTextures", CommandBufferBindTextures),
+    BIWA_NVN("nvnCommandBufferBindImage", CommandBufferBindImage),
+    BIWA_NVN("nvnCommandBufferBindImages", CommandBufferBindImages),
     BIWA_NVN("nvnCommandBufferBindStorageBuffer", CommandBufferBindStorageBuffer),
     BIWA_NVN("nvnCommandBufferBindStorageBuffers", CommandBufferBindStorageBuffers),
     BIWA_NVN("nvnCommandBufferDispatchCompute", CommandBufferDispatchCompute),
