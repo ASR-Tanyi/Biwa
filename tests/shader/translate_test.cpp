@@ -212,6 +212,33 @@ TEST(TranslateTest, NamesTheImagesAComputeProgramStoresTo) {
     fails(Suld(4, 0, 0x120), "reading an image (at 0x120)");
 }
 
+// Float controls only as the device has them: none by default, so a stage whose arithmetic keeps
+// denormals asks the device for that only where it may (DenormPreserve, capability 4464).
+TEST(TranslateTest, AsksForTheFloatControlsTheDeviceHas) {
+    const std::vector<std::byte> code = StageBytes(0, 0,
+                                                   {S2r(0, 0x25), I2f(4, 0), Fmul32i(4, 4, Bits(0.5F)),
+                                                    MovCbuf(0, 0, 0x310), MovCbuf(1, 0, 0x314), Stg(4, 0, 0), kExit});
+    const auto preserves = [&](const biwa::shader::FloatControls& floats) {
+        const biwa::Result<biwa::shader::Translated> translated =
+            biwa::shader::Translate({.stage = Stage::kCompute, .bytes = code, .code_offset = 0x80}, floats);
+        EXPECT_TRUE(translated) << translated.error();
+        if (!translated) {
+            return false;
+        }
+        constexpr std::uint32_t kOpCapability = (2U << 16) | 17U;
+        constexpr std::uint32_t kDenormPreserve = 4464;
+        const std::vector<std::uint32_t>& words = translated->spirv;
+        for (std::size_t i = 5; i + 1 < words.size(); ++i) {
+            if (words[i] == kOpCapability && words[i + 1] == kDenormPreserve) {
+                return true;
+            }
+        }
+        return false;
+    };
+    EXPECT_FALSE(preserves({}));
+    EXPECT_TRUE(preserves({.denorm_preserve_32 = true}));
+}
+
 TEST(TranslateTest, ReadsTheVertexAttributesTheDrawFeeds) {
     const std::vector<std::byte> code =
         StageBytes(kVertexHeader, 0, {Ald(0, 0x80, 2), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), AstPosition(0), kExit});

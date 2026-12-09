@@ -71,6 +71,10 @@ handled: the recompiler is told the image is not in an integer format, and the G
 what is bound. Typed accesses and loads (which need a format, or a device that reads without one)
 fail; so does a shader reading constant buffer 2 as data (the rt's check).
 
+The profile asks for no float controls the device does not have: a stage keeps denormals, signed
+zeros, infinities and NaNs only where the device's float controls allow it (none by default, so the
+device's own behaviour). The rest of the profile is fixed.
+
 The compiler's constants (constant buffer 1, part of the shader's own data) come with the stage's
 code, and the recompiler reads them while translating where it needs them then: the jump tables of
 indirect branches (BRX), which NVN's compiler writes for switches.

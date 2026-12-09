@@ -142,20 +142,20 @@ class Environment final : public Shader::Environment {
     std::optional<Read> last_;
 };
 
-// What the recompiler may use from a Vulkan 1.3 device. Fixed for now; the device's own features
-// will fill it (docs/design/07-shaders.md).
-Shader::Profile VulkanProfile() {
+// What the recompiler may use from a Vulkan 1.3 device: fixed but for its float controls, which
+// are the device's (docs/design/07-shaders.md).
+Shader::Profile VulkanProfile(const FloatControls& floats) {
     return Shader::Profile{
         .supported_spirv = 0x0001'0300,
         .unified_descriptor_binding = true,
         .support_descriptor_aliasing = true,
         .support_vertex_instance_id = false,
-        .support_float_controls = true,
-        .support_separate_denorm_behavior = true,
-        .support_separate_rounding_mode = true,
-        .support_fp32_denorm_preserve = true,
-        .support_fp32_denorm_flush = true,
-        .support_fp32_signed_zero_nan_preserve = true,
+        .support_float_controls = floats.denorm_flush_32 || floats.denorm_preserve_32 || floats.signed_zero_inf_nan_32,
+        .support_separate_denorm_behavior = floats.separate_denorms,
+        .support_separate_rounding_mode = floats.separate_rounding,
+        .support_fp32_denorm_preserve = floats.denorm_preserve_32,
+        .support_fp32_denorm_flush = floats.denorm_flush_32,
+        .support_fp32_signed_zero_nan_preserve = floats.signed_zero_inf_nan_32,
         .support_demote_to_helper_invocation = true,
         .support_derivative_control = true,
         .support_scaled_attributes = false,
@@ -370,7 +370,8 @@ Shader::RuntimeInfo RuntimeFor(const StageCode& code, const std::optional<Previo
 
 }  // namespace
 
-Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stages, DepthMode depth) {
+Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stages, DepthMode depth,
+                                                 const FloatControls& floats) {
     std::vector<Translated> translated;
     translated.reserve(stages.size());
     Shader::Backend::Bindings bindings;
@@ -444,7 +445,7 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
             }
             translated.push_back(
                 {.stage = code.stage,
-                 .spirv = Shader::Backend::SPIRV::EmitSPIRV(VulkanProfile(), runtime, program, bindings),
+                 .spirv = Shader::Backend::SPIRV::EmitSPIRV(VulkanProfile(floats), runtime, program, bindings),
                  .constant_buffers = std::move(constant_buffers),
                  .storage_buffers = std::move(storage_buffers),
                  .textures = std::move(textures),
@@ -460,8 +461,8 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
     return translated;
 }
 
-Result<Translated> Translate(const StageCode& code) {
-    Result<std::vector<Translated>> translated = TranslateProgram(std::span(&code, 1));
+Result<Translated> Translate(const StageCode& code, const FloatControls& floats) {
+    Result<std::vector<Translated>> translated = TranslateProgram(std::span(&code, 1), DepthMode::kNearIsZero, floats);
     if (!translated) {
         return std::unexpected(std::move(translated).error());
     }

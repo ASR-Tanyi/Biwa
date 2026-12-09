@@ -158,14 +158,26 @@ enum class DepthMode : std::uint8_t {
     kNearIsMinusW,
 };
 
+// What the device's shaders may ask of float arithmetic (Vulkan's float controls): translated
+// stages ask for no more. None by default: they then leave denormals, signed zeros, infinities and
+// NaNs to the device.
+struct FloatControls {
+    bool denorm_flush_32 = false;
+    bool denorm_preserve_32 = false;
+    bool signed_zero_inf_nan_32 = false;
+    bool separate_denorms = false;  // fp16's apart from fp32's
+    bool separate_rounding = false;
+};
+
 // Translates the stages of one program, in pipeline order, to SPIR-V for Vulkan 1.3. Their
 // descriptor bindings follow on from stage to stage, so no two stages share one, and each stage
 // after the first receives what the one before it writes. Code the recompiler does not handle fails
 // with Errc::kUnsupported, naming the stage, the instruction's offset, its word and its opcode:
 // "fragment, at 0x88: 0x… (OPCODE): <the recompiler's message>".
 Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stages,
-                                                 DepthMode depth = DepthMode::kNearIsZero);
+                                                 DepthMode depth = DepthMode::kNearIsZero,
+                                                 const FloatControls& floats = {});
 // One stage on its own: its bindings start at 0.
-Result<Translated> Translate(const StageCode& code);
+Result<Translated> Translate(const StageCode& code, const FloatControls& floats = {});
 
 }  // namespace biwa::shader
