@@ -116,6 +116,65 @@ TEST_F(ComputeTest, UploadsAStorageBufferInAPoolOfItsOwn) {
     EXPECT_EQ(written, 0xCAFE'F00DU);
 }
 
+// An indirect branch through a jump table in the compiler's constants (constant buffer 1), as NVN's
+// compiler writes a switch: the recompiler reads the table while translating, and the shader takes
+// the branch its uniform buffer (constant buffer 3) selects, storing 10 or 20.
+TEST_F(ComputeTest, BranchesThroughAJumpTableInItsConstants) {
+    constexpr std::uint64_t kTable = 0x1800;   // the compiler's constants: the jump table
+    constexpr std::uint64_t kSelect = 0x1900;  // the uniform buffer: which entry
+    const std::vector<std::uint64_t> code = {MovCbuf(4, 0, 0x310),
+                                             MovCbuf(5, 0, 0x314),
+                                             MovCbuf(0, 3, 0),
+                                             Imnmx(0, 0, 1),
+                                             Shl(0, 0, 2),
+                                             Ldc(1, 0, 1, 0),
+                                             Brx(1),
+                                             Mov32i(2, 10),
+                                             Stg(2, 4, 0),
+                                             kExit,
+                                             Mov32i(2, 20),
+                                             Stg(2, 4, 0),
+                                             kExit};
+    const std::array<std::uint32_t, 2> table = {InstructionAt(7) - InstructionAt(6) - 8,
+                                                InstructionAt(10) - InstructionAt(6) - 8};
+    std::memcpy(storage_.data() + kTable, table.data(), sizeof table);
+    const std::vector<std::byte> bytes = StageBytes(0, 0, code);
+    const std::span<const std::byte> constants = std::span(storage_).subspan(kTable, sizeof table);
+    const biwa::Result<biwa::shader::Translated> translated = biwa::shader::Translate(
+        {.stage = biwa::shader::Stage::kCompute, .bytes = bytes, .code_offset = 0x80, .constants = constants});
+    ASSERT_TRUE(translated) << translated.error();
+    ASSERT_EQ(translated->constant_buffers.size(), 3U);  // 0, 1 and 3
+    ASSERT_EQ(translated->storage_buffers.size(), 1U);
+    const auto program = std::make_shared<Program>(biwa::gpu::TranslatedStage{
+        .spirv = translated->spirv,
+        .uniforms = {{.index = 0, .binding = translated->constant_buffers[0].binding},
+                     {.index = 1, .binding = translated->constant_buffers[2].binding}},
+        .storage = {{.index = 0, .binding = translated->storage_buffers[0].binding, .written = true}},
+        .constants = {{.binding = translated->constant_buffers[1].binding,
+                       .pool = pool_,
+                       .offset = kTable,
+                       .size = sizeof table}}});
+    for (const std::uint32_t select : {0U, 1U}) {
+        std::memcpy(storage_.data() + kSelect, &select, sizeof select);
+        const biwa::Result<std::uint64_t> number = Submit(
+            {BindProgram{.program = program},
+             BindUniformBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kDriver, .size = 0x400},
+             BindUniformBuffer{.stage = Stage::kCompute, .index = 1, .pool = pool_, .offset = kSelect, .size = 0x10},
+             BindStorageBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kStorage, .size = 0x10},
+             Dispatch{}});
+        ASSERT_TRUE(number) << number.error();
+        ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+        EXPECT_EQ(Word(kStorage), select == 0 ? 10U : 20U);
+    }
+    // Without the constants the table is in, the program does not translate.
+    const biwa::Result<biwa::shader::Translated> without =
+        biwa::shader::Translate({.stage = biwa::shader::Stage::kCompute, .bytes = bytes, .code_offset = 0x80});
+    ASSERT_FALSE(without);
+    EXPECT_NE(without.error().message().find("the compiler's constants at 0x0, past their 0x0 bytes"),
+              std::string::npos)
+        << without.error().message();
+}
+
 TEST_F(ComputeTest, RefusesDispatchesWithoutWhatTheProgramReads) {
     const auto refused = [&](std::vector<biwa::gpu::Command> commands) {
         const biwa::Result<std::uint64_t> number = Submit(std::move(commands));

@@ -49,6 +49,9 @@ struct StageCode {
     // and its workgroups are this many invocations each way.
     std::uint32_t code_offset = kCodeOffset;
     std::array<std::uint32_t, 3> workgroup{1, 1, 1};
+    // The stage's compiler's constants, constant buffer 1, which the recompiler reads while
+    // translating where the code needs them then (the jump tables of indirect branches).
+    std::span<const std::byte> constants{};
 };
 
 // A constant buffer a stage reads: the GPU's slot c[index], at this binding of descriptor set 0,

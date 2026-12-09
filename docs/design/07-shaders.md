@@ -67,6 +67,10 @@ handled: the recompiler is told the image is not in an integer format, and the G
 what is bound. Typed accesses and loads (which need a format, or a device that reads without one)
 fail; so does a shader reading constant buffer 2 as data (the rt's check).
 
+The compiler's constants (constant buffer 1, part of the shader's own data) come with the stage's
+code, and the recompiler reads them while translating where it needs them then: the jump tables of
+indirect branches (BRX), which NVN's compiler writes for switches.
+
 ## Recognising shaders
 
 1. **At run time, always.** Each stage's code is hashed over the range the recompiler's control-flow analysis reaches. The first draw that uses a (shaders, state) combination translates it. Version 1 does this synchronously; a later version compiles on worker threads and waits only for pipelines not ready at draw time (no skipped draws).

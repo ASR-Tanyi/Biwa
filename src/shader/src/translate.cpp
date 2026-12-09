@@ -49,9 +49,13 @@ std::string_view StageName(Stage stage) {
 
 // The recompiler's view of one stage: its code, and (not yet) the state it reads. It remembers the
 // last instruction it handed out, which is the one a failure is about.
+// The compiler's constants' constant buffer (NVN's).
+constexpr std::uint32_t kConstantsBuffer = 1;
+
 class Environment final : public Shader::Environment {
    public:
-    explicit Environment(const StageCode& code) : bytes_(code.bytes), workgroup_(code.workgroup) {
+    explicit Environment(const StageCode& code)
+        : bytes_(code.bytes), constants_(code.constants), workgroup_(code.workgroup) {
         if (code.stage == Stage::kCompute) {
             if (bytes_.size() < code.code_offset || code.code_offset % 32 != 0) {
                 throw Shader::InvalidArgument("compute code at {:#x} of {} bytes", code.code_offset, bytes_.size());
@@ -84,6 +88,16 @@ class Environment final : public Shader::Environment {
     std::uint32_t ReadCbufValue(std::uint32_t index, std::uint32_t offset) override {
         if (index == kHandlesBuffer) {
             return offset;
+        }
+        if (index == kConstantsBuffer) {
+            if (offset % sizeof(std::uint32_t) != 0 || offset > constants_.size() ||
+                constants_.size() - offset < sizeof(std::uint32_t)) {
+                throw Shader::InvalidArgument("the compiler's constants at {:#x}, past their {:#x} bytes", offset,
+                                              constants_.size());
+            }
+            std::uint32_t value = 0;
+            std::memcpy(&value, constants_.data() + offset, sizeof value);
+            return value;
         }
         throw Shader::NotImplementedException("reading constant buffer {} at {:#x} while translating", index, offset);
     }
@@ -123,6 +137,7 @@ class Environment final : public Shader::Environment {
 
    private:
     std::span<const std::byte> bytes_;
+    std::span<const std::byte> constants_;
     std::array<std::uint32_t, 3> workgroup_;
     std::optional<Read> last_;
 };

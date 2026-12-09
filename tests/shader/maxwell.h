@@ -78,6 +78,25 @@ inline constexpr std::uint64_t Txq(std::uint32_t dest, std::uint32_t offset) {
     return (std::uint64_t{0x1BE9} << 51) | (std::uint64_t{offset / 4} << 36) | (std::uint64_t{0x3} << 31) |
            (std::uint64_t{1} << 22) | kPt | (kRz << 8) | dest;
 }
+// An indirect branch through a jump table, as NVN's compiler writes one: IMNMX Rd = min(Ra, imm),
+// SHL Rd = Ra << imm, LDC Rd = c[index][Ra + offset] (32 bits), BRX Ra + offset (from the next
+// instruction).
+inline constexpr std::uint64_t Imnmx(std::uint32_t dest, std::uint32_t source, std::uint32_t imm) {
+    return 0x3820'0380'0007'0000 | (std::uint64_t{imm} << 20) | (std::uint64_t{source} << 8) | dest;
+}
+inline constexpr std::uint64_t Shl(std::uint32_t dest, std::uint32_t source, std::uint32_t imm) {
+    return (std::uint64_t{0x3848} << 48) | (std::uint64_t{imm} << 20) | kPt | (std::uint64_t{source} << 8) | dest;
+}
+inline constexpr std::uint64_t Ldc(std::uint32_t dest, std::uint32_t source, std::uint32_t index,
+                                   std::uint32_t offset) {
+    return (std::uint64_t{0xEF94} << 48) | (std::uint64_t{index} << 36) | (std::uint64_t{offset} << 20) | kPt |
+           (std::uint64_t{source} << 8) | dest;
+}
+inline constexpr std::uint64_t Brx(std::uint32_t source) {
+    return (std::uint64_t{0xE25} << 52) | kPt | (std::uint64_t{source} << 8) | 0xF;
+}
+// Where StageBytes puts instruction `i` (bundles of a scheduling word and three instructions).
+inline constexpr std::uint32_t InstructionAt(std::uint32_t i) { return 0x80 + (i / 3 * 32) + 8 + (i % 3 * 8); }
 // SUST.P.2D (all four components, of the image's own format) of the four registers from `data` at
 // the coordinates in `coords`, coords+1: the image whose handle is at `offset` of the bound
 // handles' constant buffer, or (`bindless`) the handle in register `handle`. `typed` makes it
