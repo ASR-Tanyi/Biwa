@@ -824,6 +824,8 @@ TEST_F(NvnTest, MakesFourByteTexturesOfEachFormatItKnows) {
     EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), 16U * 8 * 4);
     Call("nvnTextureBuilderSetFormat", {builder, 53});  // DEPTH24_STENCIL8
     EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), 16U * 8 * 4);
+    Call("nvnTextureBuilderSetFormat", {builder, 46});  // RGBA32F: 16 bytes, 64 to a GOB's row
+    EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), 16U * 8 * 16);
 }
 
 TEST_F(NvnTest, RecordingCopiesWhatTheCallerGives) {

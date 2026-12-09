@@ -622,6 +622,7 @@ struct FormatInfo {
 constexpr auto kFormats = std::to_array<FormatInfo>({
     {.nvn = 1, .gpu = gpu::Format::kR8Unorm, .bytes = 1},                   // R8
     {.nvn = 10, .gpu = gpu::Format::kR32Float},                             // R32F
+    {.nvn = 46, .gpu = gpu::Format::kRgba32Float, .bytes = 16},             // RGBA32F
     {.nvn = 37, .gpu = gpu::Format::kRgba8Unorm},                           // RGBA8
     {.nvn = 53, .gpu = gpu::Format::kDepth24Stencil8},                      // DEPTH24_STENCIL8
     {.nvn = 56, .gpu = gpu::Format::kRgba8Srgb},                            // RGBA8_SRGB
