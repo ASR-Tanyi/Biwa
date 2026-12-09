@@ -1461,14 +1461,15 @@ std::uint32_t BoundTextureIndex(std::uint32_t offset, std::string_view function)
 }
 // The index a shader's bound image is bound at: NVN keeps a stage's bound image handles 8 bytes
 // apart from 0x120 of the handles' constant buffer (docs/notes/nvn-abi.md).
+constexpr std::uint32_t kFirstImageHandle = 0x120;
 std::uint32_t BoundImageIndex(std::uint32_t offset, std::string_view function) {
-    constexpr std::uint32_t kFirst = 0x120;
     constexpr std::uint32_t kStride = 8;
-    if (offset < kFirst || (offset - kFirst) % kStride != 0 || (offset - kFirst) / kStride >= gpu::kImagesPerStage) {
-        Stop(std::format("{}: a shader stores to a bound image whose handle is at {:#x}, where NVN binds none",
-                         function, offset));
+    if (offset < kFirstImageHandle || (offset - kFirstImageHandle) % kStride != 0 ||
+        (offset - kFirstImageHandle) / kStride >= gpu::kImagesPerStage) {
+        Stop(std::format("{}: a shader uses a bound image whose handle is at {:#x}, where NVN binds none", function,
+                         offset));
     }
-    return (offset - kFirst) / kStride;
+    return (offset - kFirstImageHandle) / kStride;
 }
 gpu::ViewType ViewTypeOf(shader::TextureType type) {
     switch (type) {
@@ -1538,10 +1539,15 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
                                   .type = ViewTypeOf(image.type),
                                   .written = image.written});
         }
+        // A texture whose handle is an image's is the image bound there, as a game's shader queries
+        // an image's size through its handle.
         for (const shader::Texture& texture : stage.textures) {
-            out.textures.push_back({.index = BoundTextureIndex(texture.offset, function),
+            const bool image = texture.offset >= kFirstImageHandle;
+            out.textures.push_back({.index = image ? BoundImageIndex(texture.offset, function)
+                                                   : BoundTextureIndex(texture.offset, function),
                                     .binding = texture.binding,
-                                    .type = ViewTypeOf(texture.type)});
+                                    .type = ViewTypeOf(texture.type),
+                                    .image = image});
         }
         for (const shader::ConstantBuffer& buffer : stage.constant_buffers) {
             if (buffer.index == 0) {  // the driver's: the stage's storage buffers' addresses and sizes

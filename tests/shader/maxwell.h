@@ -73,6 +73,11 @@ inline constexpr std::uint64_t I2f(std::uint32_t dest, std::uint32_t source) {
 inline constexpr std::uint64_t Fmul32i(std::uint32_t dest, std::uint32_t source, std::uint32_t imm) {
     return (std::uint64_t{0x1E0} << 52) | (std::uint64_t{imm} << 20) | kPt | (std::uint64_t{source} << 8) | dest;
 }
+// TXQ Rd, Rd+1 = the width and height of level 0 of the bound texture whose handle is at `offset`.
+inline constexpr std::uint64_t Txq(std::uint32_t dest, std::uint32_t offset) {
+    return (std::uint64_t{0x1BE9} << 51) | (std::uint64_t{offset / 4} << 36) | (std::uint64_t{0x3} << 31) |
+           (std::uint64_t{1} << 22) | kPt | (kRz << 8) | dest;
+}
 // SUST.P.2D (all four components, of the image's own format) of the four registers from `data` at
 // the coordinates in `coords`, coords+1: the image whose handle is at `offset` of the bound
 // handles' constant buffer, or (`bindless`) the handle in register `handle`. `typed` makes it

@@ -213,7 +213,7 @@ Constant buffer 2 holds a stage's bound handles, which shaders name textures and
 | Offset | What | |
 |---|---|---|
 | 0x20 + 8n | the handle of the texture bound at index n (32) | from the shaders (offsets 0x20–0xf8 seen); to be confirmed at a textured draw |
-| 0x120 + 8n | the handle of the image bound at index n (8) | a retail game's compute shader loads its image's handle from 0x120 |
+| 0x120 + 8n | the handle of the image bound at index n (8) | a retail game's compute shader loads its images' handles from 0x120–0x148, and queries the size of the first with TXQ through 0x120 (so the handles name texture descriptors too) |
 
 Biwa binds textures and images by index, not through this buffer.
 
@@ -221,7 +221,8 @@ Images: a texture made with `NVN_TEXTURE_FLAGS_IMAGE` (0x4) may be one;
 `nvnTexturePoolRegisterImage` registers it by ID as its view sees it (Biwa keeps images apart
 from the pool's textures), `nvnDeviceGetImageHandle` gives the ID itself as the handle (Biwa's
 choice), and `nvnCommandBufferBindImage(s)` binds the command buffer's texture pool's image for
-that ID at the stage's index (handle 0 unbinds).
+that ID at the stage's index (handle 0 unbinds). A shader that reads a texture whose handle is
+an image's (as the game's queries an image's size) reads the image bound at that index.
 
 Constant buffer 1 is the shader's compiler's constants (docs/notes/nvn-shader-control.md); from 3
 on, constant buffer 3 + n is the uniform buffer `nvnCommandBufferBindUniformBuffer` binds at

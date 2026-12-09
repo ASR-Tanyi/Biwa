@@ -1545,10 +1545,11 @@ TEST_F(NvnTest, TranslatesComputeProgramsAndBindsTheirStorageBuffers) {
     const std::uint64_t program = At(0x700);
     ASSERT_EQ(Call("nvnProgramInitialize", {program, device}), 1U);
     const std::uint64_t data = kPoolStorage + 0x2000;
-    const std::vector<std::byte> code = maxwell::StageBytes(
-        0, 0,
-        {maxwell::MovCbuf(0, 0, 0x310), maxwell::MovCbuf(1, 0, 0x314), maxwell::Ldg(2, 0, 0), maxwell::Stg(2, 0, 4),
-         maxwell::Mov32i(0, 0), maxwell::Mov32i(1, 0), maxwell::Sust(4, 0, 0x128), maxwell::kExit});
+    const std::vector<std::byte> code =
+        maxwell::StageBytes(0, 0,
+                            {maxwell::MovCbuf(0, 0, 0x310), maxwell::MovCbuf(1, 0, 0x314), maxwell::Ldg(2, 0, 0),
+                             maxwell::Stg(2, 0, 4), maxwell::Txq(8, 0x128), maxwell::Stg(8, 0, 8),
+                             maxwell::Mov32i(0, 0), maxwell::Mov32i(1, 0), maxwell::Sust(4, 0, 0x128), maxwell::kExit});
     std::memcpy(sem_host(data), code.data(), code.size());
     sem_write(data, 4, 0x1234'5679);
     const std::uint64_t control = At(0xC00);
@@ -1580,7 +1581,11 @@ TEST_F(NvnTest, TranslatesComputeProgramsAndBindsTheirStorageBuffers) {
         ASSERT_EQ(compute->storage.size(), 1U);
         EXPECT_EQ(compute->storage[0].index, 0U);
         EXPECT_TRUE(compute->storage[0].written);
-        // The image whose handle is at 0x128 of constant buffer 2 is image 1.
+        // The image whose handle is at 0x128 of constant buffer 2 is image 1; querying its size reads
+        // it as a texture.
+        ASSERT_EQ(compute->textures.size(), 1U);
+        EXPECT_EQ(compute->textures[0].index, 1U);
+        EXPECT_TRUE(compute->textures[0].image);
         ASSERT_EQ(compute->images.size(), 1U);
         EXPECT_EQ(compute->images[0].index, 1U);
         EXPECT_TRUE(compute->images[0].written);

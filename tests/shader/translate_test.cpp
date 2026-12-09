@@ -167,6 +167,16 @@ TEST(TranslateTest, NamesTheImagesAComputeProgramStoresTo) {
         EXPECT_TRUE(compute->constant_buffers.empty());  // the handle is not read as data
         ExpectValid(compute->spirv, bindless ? "compute_image_bindless" : "compute_image");
     }
+    // Querying an image's size through its handle reads it as a texture (assumed 2D).
+    const std::vector<std::byte> query =
+        StageBytes(0, 0, {MovCbuf(0, 0, 0x310), MovCbuf(1, 0, 0x314), Txq(8, 0x120), Stg(8, 0, 0), kExit});
+    const biwa::Result<biwa::shader::Translated> queried =
+        biwa::shader::Translate({.stage = Stage::kCompute, .bytes = query, .code_offset = 0x80});
+    ASSERT_TRUE(queried) << queried.error();
+    ASSERT_EQ(queried->textures.size(), 1U);
+    EXPECT_EQ(queried->textures[0].offset, 0x120U);
+    EXPECT_TRUE(queried->textures[0].assumed_2d);
+    ExpectValid(queried->spirv, "compute_image_query");
     // An image in a format of the shader's own, and loads (without a format), are not handled yet.
     const auto fails = [](std::uint64_t instruction, std::string_view message) {
         const std::vector<std::byte> code = StageBytes(0, 0, {Mov32i(0, 1), Mov32i(1, 2), instruction, kExit});
