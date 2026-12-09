@@ -281,7 +281,9 @@ Result<std::unique_ptr<Device>> Device::Create() {
     const VkPhysicalDeviceFeatures2 features{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
         .pNext = &features12,
-        .features = {.robustBufferAccess = VK_TRUE, .textureCompressionBC = best->bc ? VK_TRUE : VK_FALSE}};
+        .features = {.robustBufferAccess = VK_TRUE,
+                     .samplerAnisotropy = best->anisotropy ? VK_TRUE : VK_FALSE,
+                     .textureCompressionBC = best->bc ? VK_TRUE : VK_FALSE}};
     const VkDeviceCreateInfo device_info{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                                          .pNext = &features,
                                          .queueCreateInfoCount = 1,
