@@ -142,7 +142,8 @@ class TextureTest : public ::testing::Test {
         }
     }
     // A pattern texture (RGBA8): its texels in the pool, block-linear.
-    std::shared_ptr<Texture> PatternTexture(std::uint32_t width, std::uint32_t height, std::uint32_t layers) {
+    std::shared_ptr<Texture> PatternTexture(std::uint32_t width, std::uint32_t height, std::uint32_t layers,
+                                            bool storage = false) {
         const BlockLinear layout{.width = width, .height = height, .layers = layers};
         Tile(layout, [](std::uint32_t x, std::uint32_t y, std::uint32_t layer) {
             const std::uint32_t texel = Pattern(x, y, layer);
@@ -151,7 +152,7 @@ class TextureTest : public ::testing::Test {
             return bytes;
         });
         return std::make_shared<Texture>(
-            TextureDesc{.width = width, .height = height, .layers = layers},
+            TextureDesc{.width = width, .height = height, .layers = layers, .storage = storage},
             biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout});
     }
 
@@ -362,6 +363,28 @@ TEST_F(ImageTest, SamplesWhatAComputeProgramStoredToALevel) {
     ASSERT_TRUE(Draw(Nearest(texture, {.levels = 1})));
     EXPECT_EQ(Pixel(0, 0), Stored(0, 0, 51));  // 0.2 * 255
     EXPECT_EQ(Pixel(13, 6), Stored(13, 6, 51));
+}
+
+// A shader that reads an image through its handle as a texture (a game's queries an image's size
+// so) reads the image bound at that index: here the fragment shader samples it.
+TEST_F(ImageTest, ReadsAnImageAsATexture) {
+    const auto& stages = program_->translated();
+    if (!stages) {
+        FAIL() << "the program is not a graphics one";
+    }
+    biwa::gpu::TranslatedStage reading = (*stages)[1];
+    reading.textures[0].image = true;
+    program_ = std::make_shared<Program>((*stages)[0], std::move(reading));
+    const std::shared_ptr<Texture> texture = PatternTexture(kSize, kSize, 1, true);
+    const biwa::Result<std::uint64_t> number =
+        Draw(BindTexture{}, {BindImage{.stage = biwa::gpu::Stage::kFragment, .index = 0, .texture = texture}});
+    ASSERT_TRUE(number) << number.error();
+    EXPECT_EQ(Pixel(3, 5), Pattern(3, 5, 0));
+    EXPECT_EQ(Pixel(15, 0), Pattern(15, 0, 0));
+    const biwa::Result<std::uint64_t> unbound =
+        Draw(BindTexture{}, {BindImage{.stage = biwa::gpu::Stage::kFragment, .index = 0}});
+    ASSERT_FALSE(unbound);
+    EXPECT_EQ(unbound.error().message(), "a draw with no image at index 0 of stage 1");
 }
 
 TEST_F(ImageTest, RefusesImagesItCannotStoreTo) {

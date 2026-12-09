@@ -107,7 +107,7 @@ Result<StageSource> SourceOf(const TranslatedStage& stage, Stage which) {
     }
     source.storage = stage.storage;
     for (const StageTexture& texture : stage.textures) {
-        if (texture.index >= kTexturesPerStage) {
+        if (texture.index >= (texture.image ? kImagesPerStage : kTexturesPerStage)) {
             return Fail(Errc::kInvalidArgument,
                         std::format("a {} sampling texture {} of {}", source.name, texture.index, kTexturesPerStage));
         }

@@ -829,11 +829,20 @@ class Translator {
         std::vector<VkDescriptorImageInfo>& images = out.images;
         images.reserve(program.textures.size() + program.images.size());  // the writes point into it
         for (const ProgramBacking::Sampled& sampled : program.textures) {
-            const std::optional<BindTexture>& bound =
-                state.textures.at(static_cast<std::uint32_t>(sampled.stage)).at(sampled.texture.index);
+            std::optional<BindTexture> bound;
+            if (sampled.texture.image) {
+                if (const std::optional<BindImage>& image =
+                        state.images.at(static_cast<std::uint32_t>(sampled.stage)).at(sampled.texture.index);
+                    image) {
+                    bound = BindTexture{.texture = image->texture, .view = image->view};
+                }
+            } else {
+                bound = state.textures.at(static_cast<std::uint32_t>(sampled.stage)).at(sampled.texture.index);
+            }
             if (!bound) {
                 return Fail(Errc::kInvalidArgument,
-                            std::format("a draw with no texture at index {} of stage {}", sampled.texture.index,
+                            std::format("a draw with no {} at index {} of stage {}",
+                                        sampled.texture.image ? "image" : "texture", sampled.texture.index,
                                         static_cast<int>(sampled.stage)));
             }
             if (bound->view.type != sampled.texture.type) {

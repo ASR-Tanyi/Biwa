@@ -211,11 +211,14 @@ struct StageConstants {
     std::uint64_t size = 0;
 };
 // A texture a translated stage samples at `binding` (a combined image sampler): the one bound at
-// `index` of its stage (BindTexture), which must be seen as `type`.
+// `index` of its stage (BindTexture), which must be seen as `type`; or (`image`) the image bound at
+// `index` (BindImage), seen through its view with a sampler of the defaults, as a game's shader
+// queries an image's size through its handle.
 struct StageTexture {
     std::uint32_t index = 0;
     std::uint32_t binding = 0;
     ViewType type = ViewType::k2D;
+    bool image = false;
 };
 // A storage buffer a translated stage reads (and writes, if `written`) at `binding`: the one bound at
 // `index` of its stage (BindStorageBuffer).
