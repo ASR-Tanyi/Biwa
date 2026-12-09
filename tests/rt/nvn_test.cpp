@@ -1595,6 +1595,28 @@ TEST_F(NvnTest, TranslatesComputeProgramsAndBindsTheirStorageBuffers) {
     EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 1, ext}),
               "[nvn] nvnProgramSetShadersExt: a compute stage's code at 0x80, constants from 0x100 to 0x110, "
               "workgroups of 0 x 4 x 1");
+    sem_write(control + 0x748, 4, 8);
+
+    // A switch through a jump table in its compiler's constants (constant buffer 1), which the
+    // recompiler reads while translating: the stage's own, from 0x140 of its data.
+    const std::vector<std::byte> branching =
+        maxwell::StageBytes(0, 0,
+                            {maxwell::MovCbuf(4, 0, 0x310), maxwell::MovCbuf(5, 0, 0x314), maxwell::MovCbuf(0, 3, 0),
+                             maxwell::Imnmx(0, 0, 1), maxwell::Shl(0, 0, 2), maxwell::Ldc(1, 0, 1, 0), maxwell::Brx(1),
+                             maxwell::Mov32i(2, 10), maxwell::Stg(2, 4, 0), maxwell::kExit, maxwell::Mov32i(2, 20),
+                             maxwell::Stg(2, 4, 0), maxwell::kExit});
+    ASSERT_LE(branching.size(), 0x140U);
+    std::memcpy(sem_host(data), branching.data(), branching.size());
+    sem_write(data, 4, 0x1234'5679);
+    sem_write(data + 0x140, 4, maxwell::InstructionAt(7) - maxwell::InstructionAt(6) - 8);
+    sem_write(data + 0x144, 4, maxwell::InstructionAt(10) - maxwell::InstructionAt(6) - 8);
+    sem_write(control + 0x700, 4, 0x140);
+    sem_write(control + 0x704, 4, 0x148);
+    ASSERT_EQ(Call("nvnProgramSetShadersExt", {program, 1, ext}), 1U);
+    sem_write(control + 0x704, 4, 0x140);  // no constants: the table is past them
+    EXPECT_EQ(Stops("nvnProgramSetShadersExt", {program, 1, ext}),
+              "[nvn] nvnProgramSetShadersExt: compute, at 0xa8: 0x3820038000170000 (IMNMX (imm)): the compiler's "
+              "constants at 0x0, past their 0x0 bytes");
 
     const std::uint64_t commands = At(0x100);
     ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);

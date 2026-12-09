@@ -1396,7 +1396,8 @@ GameStage ReadGameStage(State& state, Address data, Address control, std::string
         return {.code = {.stage = shader::Stage::kCompute,
                          .bytes = at.pool->storage().subspan(at.offset, end),
                          .code_offset = code,
-                         .workgroup = workgroup},
+                         .workgroup = workgroup,
+                         .constants = at.pool->storage().subspan(at.offset + begin, end - begin)},
                 .data = at,
                 .constants_offset = begin,
                 .constants_size = end - begin};
@@ -1422,7 +1423,8 @@ GameStage ReadGameStage(State& state, Address data, Address control, std::string
         Stop(std::format("{}: {} shaders are not translated yet", function, StageName(type)));
     }
     return {.code = {.stage = type == kVertexType ? shader::Stage::kVertex : shader::Stage::kFragment,
-                     .bytes = code.pool->storage().subspan(code.offset)},
+                     .bytes = code.pool->storage().subspan(code.offset),
+                     .constants = code.pool->storage().subspan(code.offset + begin, end - begin)},
             .data = code,
             .constants_offset = begin,
             .constants_size = end - begin};
