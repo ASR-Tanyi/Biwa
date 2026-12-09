@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <memory>
 #include <optional>
 #include <span>
@@ -28,14 +29,17 @@
 namespace {
 
 using biwa::Errc;
+using biwa::gpu::BindImage;
 using biwa::gpu::BindProgram;
 using biwa::gpu::BindTexture;
+using biwa::gpu::BindUniformBuffer;
 using biwa::gpu::BindVertexBuffer;
 using biwa::gpu::BlockLinear;
 using biwa::gpu::ClearColor;
 using biwa::gpu::CommandList;
 using biwa::gpu::CopyTextureToBuffer;
 using biwa::gpu::Device;
+using biwa::gpu::Dispatch;
 using biwa::gpu::DrawIndexed;
 using biwa::gpu::Format;
 using biwa::gpu::IndexType;
@@ -57,6 +61,7 @@ constexpr std::uint32_t kSize = 16;
 constexpr std::uint64_t kVertices = 0x100;
 constexpr std::uint64_t kIndices = 0x200;
 constexpr std::uint64_t kReadback = 0x400;
+constexpr std::uint64_t kUniforms = 0x800;   // a compute program's uniform buffers, 0x100 apart
 constexpr std::uint64_t kTextures = 0x1000;  // the sampled textures' storage
 constexpr std::uint32_t kRed = 0xFF00'00FF;
 constexpr std::uint32_t kGreen = 0xFF00'FF00;
@@ -150,22 +155,21 @@ class TextureTest : public ::testing::Test {
             biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout});
     }
 
-    // Draws the quad sampling `bind` into the target, then reads the target back.
-    biwa::Result<std::uint64_t> Draw(const BindTexture& bind) {
-        std::vector<biwa::gpu::Command> commands = {
-            SetRenderTargets{.colors = {target_}},
-            ClearColor{.color = {0.0F, 0.0F, 0.0F, 0.0F}, .mask = 0xF},
-            BindProgram{.program = program_},
-            SetViewport{.width = kSize, .height = kSize},
-            SetScissor{.width = kSize, .height = kSize},
-            SetVertexAttributes{.attributes = {{.location = 0, .format = VertexFormat::kFloat2},
-                                               {.location = 1, .offset = 8, .format = VertexFormat::kFloat2}}},
-            SetVertexStreams{.streams = {{.stride = 16}}},
-            BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = 64},
-            bind,
-            DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices},
-            CopyTextureToBuffer{
-                .texture = target_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback}};
+    // Draws the quad sampling `bind` into the target, then reads the target back; after `before`.
+    biwa::Result<std::uint64_t> Draw(const BindTexture& bind, std::vector<biwa::gpu::Command> before = {}) {
+        std::vector<biwa::gpu::Command> commands = std::move(before);
+        commands.insert(
+            commands.end(),
+            {SetRenderTargets{.colors = {target_}}, ClearColor{.color = {0.0F, 0.0F, 0.0F, 0.0F}, .mask = 0xF},
+             BindProgram{.program = program_}, SetViewport{.width = kSize, .height = kSize},
+             SetScissor{.width = kSize, .height = kSize},
+             SetVertexAttributes{.attributes = {{.location = 0, .format = VertexFormat::kFloat2},
+                                                {.location = 1, .offset = 8, .format = VertexFormat::kFloat2}}},
+             SetVertexStreams{.streams = {{.stride = 16}}},
+             BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = 64}, bind,
+             DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices},
+             CopyTextureToBuffer{
+                 .texture = target_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback}});
         const std::vector<std::shared_ptr<const CommandList>> lists = {
             std::make_shared<const CommandList>(CommandList{.commands = std::move(commands)})};
         biwa::Result<std::uint64_t> number = device_->Submit(lists);
@@ -284,6 +288,107 @@ TEST_F(TextureTest, RefusesDrawsWithoutTheTexturesTheProgramSamples) {
     EXPECT_EQ(refused(Nearest(texture, {.base_layer = 1})),
               "a view of levels 0+1, layers 1+1 as type 0 of a texture of 1 levels and 1 layers");
     EXPECT_EQ(refused(Nearest(target_)), "a draw sampling a texture it draws into");
+}
+
+// A compute program that stores to an image, then a draw that samples it, as a game makes a
+// texture on the GPU: one invocation per texel writes R and G from its coordinates (x / 32, y / 32)
+// and B and A from its uniform buffer (constant buffer 3, uniform buffer 0), in the image's own
+// format, through the image handle at 0x120 (image 0). Level 0 of a 2-level texture first, then
+// level 1 through a view of that level alone, with other B; the draw samples level 1.
+class ImageTest : public TextureTest {
+   protected:
+    void SetUp() override {
+        TextureTest::SetUp();
+        if (IsSkipped() || HasFatalFailure()) {
+            return;
+        }
+        const std::vector<std::byte> code =
+            StageBytes(0, 0,
+                       {S2r(0, 0x25), S2r(1, 0x26), I2f(4, 0), I2f(5, 1), Fmul32i(4, 4, Bits(1.0F / 32)),
+                        Fmul32i(5, 5, Bits(1.0F / 32)), MovCbuf(6, 3, 0), MovCbuf(7, 3, 4), Sust(4, 0, 0x120), kExit});
+        const biwa::Result<biwa::shader::Translated> translated =
+            biwa::shader::Translate({.stage = biwa::shader::Stage::kCompute, .bytes = code, .code_offset = 0x80});
+        ASSERT_TRUE(translated) << translated.error();
+        ASSERT_EQ(translated->constant_buffers.size(), 1U);
+        ASSERT_EQ(translated->constant_buffers[0].index, 3U);
+        ASSERT_EQ(translated->images.size(), 1U);
+        ASSERT_EQ(translated->images[0].offset, 0x120U);
+        compute_ = std::make_shared<Program>(biwa::gpu::TranslatedStage{
+            .spirv = translated->spirv,
+            .uniforms = {{.index = 0, .binding = translated->constant_buffers[0].binding}},
+            .images = {
+                {.index = 0, .binding = translated->images[0].binding, .type = ViewType::k2D, .written = true}}});
+        Put(kUniforms, std::array<float, 2>{0.2F, 1.0F});
+        Put(kUniforms + 0x100, std::array<float, 2>{0.6F, 1.0F});
+    }
+    // Stores to `view` of `texture` with the uniform buffer at kUniforms + `uniforms`.
+    std::vector<biwa::gpu::Command> Store(std::shared_ptr<Texture> texture, biwa::gpu::ViewDesc view,
+                                          std::uint64_t uniforms, std::uint32_t size) const {
+        return {BindProgram{.program = compute_},
+                BindUniformBuffer{.stage = biwa::gpu::Stage::kCompute,
+                                  .index = 0,
+                                  .pool = pool_,
+                                  .offset = kUniforms + uniforms,
+                                  .size = 8},
+                BindImage{.stage = biwa::gpu::Stage::kCompute, .index = 0, .texture = std::move(texture), .view = view},
+                Dispatch{.x = size, .y = size}};
+    }
+    // What texel (x, y) holds, B from `blue`: as the float stored is converted to 8 bits.
+    static std::uint32_t Stored(std::uint32_t x, std::uint32_t y, std::uint32_t blue) {
+        const auto unorm = [](std::uint32_t coordinate) { return ((coordinate * 255) + 16) / 32; };
+        return 0xFF00'0000 | (blue << 16) | (unorm(y) << 8) | unorm(x);
+    }
+
+    std::shared_ptr<Program> compute_;
+};
+
+TEST_F(ImageTest, SamplesWhatAComputeProgramStoredToALevel) {
+    const auto texture =
+        std::make_shared<Texture>(TextureDesc{.width = kSize, .height = kSize, .levels = 2, .storage = true});
+    std::vector<biwa::gpu::Command> before = Store(texture, {.levels = 1}, 0, kSize);
+    const std::vector<biwa::gpu::Command> level1 = Store(texture, {.base_level = 1, .levels = 1}, 0x100, kSize / 2);
+    before.insert(before.end(), level1.begin(), level1.end());
+    const biwa::Result<std::uint64_t> number = Draw(Nearest(texture, {.base_level = 1}), std::move(before));
+    if (!number && number.error().code() == Errc::kUnsupported) {
+        GTEST_SKIP() << number.error();  // a device that does not store to images without a format
+    }
+    ASSERT_TRUE(number) << number.error();
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            EXPECT_EQ(Pixel(x, y), Stored(x / 2, y / 2, 153)) << x << ", " << y;  // 0.6 * 255
+        }
+    }
+    // Level 0, sampled after: what the first dispatch stored there.
+    ASSERT_TRUE(Draw(Nearest(texture, {.levels = 1})));
+    EXPECT_EQ(Pixel(0, 0), Stored(0, 0, 51));  // 0.2 * 255
+    EXPECT_EQ(Pixel(13, 6), Stored(13, 6, 51));
+}
+
+TEST_F(ImageTest, RefusesImagesItCannotStoreTo) {
+    const std::shared_ptr<Texture> sampled = PatternTexture(kSize, kSize, 1);
+    const auto refused = [&](std::shared_ptr<Texture> texture, biwa::gpu::ViewDesc view) {
+        const biwa::Result<std::uint64_t> number = Draw(Nearest(sampled), Store(std::move(texture), view, 0, 1));
+        return number ? std::string("submitted") : number.error().message();
+    };
+    const std::string unbound = refused(nullptr, {});
+    if (unbound.contains("does not do without a format")) {
+        GTEST_SKIP() << unbound;
+    }
+    EXPECT_EQ(unbound, "no image at index 0 of stage 2");
+    EXPECT_EQ(refused(sampled, {}), "an image of a texture not made to be one");
+    const auto texture =
+        std::make_shared<Texture>(TextureDesc{.width = kSize, .height = kSize, .levels = 2, .storage = true});
+    EXPECT_EQ(refused(texture, {}),
+              "an image of levels 0+2, layers 0+1 as type 0 of a texture of 2 levels and 1 layers");
+    EXPECT_EQ(refused(texture, {.type = ViewType::kCube, .levels = 1}),
+              "an image of levels 0+1, layers 0+1 as type 3 of a texture of 2 levels and 1 layers");
+    const auto srgb = std::make_shared<Texture>(
+        TextureDesc{.width = kSize, .height = kSize, .format = Format::kRgba8Srgb, .storage = true});
+    const std::string message = refused(srgb, {});
+    if (message != "submitted") {  // a device may store to sRGB textures
+        EXPECT_EQ(message, std::format("an image in format {}, which the device does not store to",
+                                       static_cast<int>(Format::kRgba8Srgb)));
+    }
 }
 
 }  // namespace

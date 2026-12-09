@@ -62,6 +62,17 @@ inline constexpr std::uint64_t Stg(std::uint32_t data, std::uint32_t address, st
     return (std::uint64_t{0x1DDB} << 51) | (std::uint64_t{4} << 48) | (std::uint64_t{1} << 45) |
            (std::uint64_t{offset} << 20) | kPt | (std::uint64_t{address} << 8) | data;
 }
+// S2R Rd, SR: a special register (0x21 SR_TID.X, 0x25 SR_CTAID.X, 0x26 SR_CTAID.Y).
+inline constexpr std::uint64_t S2r(std::uint32_t dest, std::uint32_t special) {
+    return (std::uint64_t{0xF0C8} << 48) | (std::uint64_t{special} << 20) | kPt | dest;
+}
+// I2F.F32.U32 Rd, Rb and FMUL32I Rd, Ra, imm.
+inline constexpr std::uint64_t I2f(std::uint32_t dest, std::uint32_t source) {
+    return (std::uint64_t{0x5CB8} << 48) | (std::uint64_t{source} << 20) | kPt | (std::uint64_t{0xA} << 8) | dest;
+}
+inline constexpr std::uint64_t Fmul32i(std::uint32_t dest, std::uint32_t source, std::uint32_t imm) {
+    return (std::uint64_t{0x1E0} << 52) | (std::uint64_t{imm} << 20) | kPt | (std::uint64_t{source} << 8) | dest;
+}
 // SUST.P.2D (all four components, of the image's own format) of the four registers from `data` at
 // the coordinates in `coords`, coords+1: the image whose handle is at `offset` of the bound
 // handles' constant buffer, or (`bindless`) the handle in register `handle`. `typed` makes it

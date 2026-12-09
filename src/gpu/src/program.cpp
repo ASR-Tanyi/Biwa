@@ -72,6 +72,7 @@ struct StageSource {
     std::vector<StageConstants> constants;
     std::vector<StageStorage> storage;
     std::vector<StageTexture> textures;
+    std::vector<StageImage> images;
     std::span<const std::uint32_t> inputs;
 };
 
@@ -112,6 +113,13 @@ Result<StageSource> SourceOf(const TranslatedStage& stage, Stage which) {
         }
     }
     source.textures = stage.textures;
+    for (const StageImage& image : stage.images) {
+        if (image.index >= kImagesPerStage) {
+            return Fail(Errc::kInvalidArgument,
+                        std::format("a {} storing to image {} of {}", source.name, image.index, kImagesPerStage));
+        }
+    }
+    source.images = stage.images;
     source.inputs = stage.inputs;
     return source;
 }
@@ -238,6 +246,17 @@ Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& pr
                 return std::unexpected(std::move(taken).error());
             }
             backing->textures.push_back({.stage = source.stage, .texture = texture});
+        }
+        if (!source.images.empty() && !core->storage_images) {
+            return Fail(
+                Errc::kUnsupported,
+                std::format("a {} storing to images, which the device does not do without a format", source.name));
+        }
+        for (const StageImage& image : source.images) {
+            if (Status taken = take(image.binding, source.stage, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE); !taken) {
+                return std::unexpected(std::move(taken).error());
+            }
+            backing->images.push_back({.stage = source.stage, .image = image});
         }
     }
     backing->inputs.assign(sources->front().inputs.begin(), sources->front().inputs.end());

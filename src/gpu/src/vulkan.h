@@ -48,8 +48,9 @@ struct Core {
     // Depth-stencil textures' format: D24S8 where the device renders to it, else D32FS8 (every
     // device renders to one of the two).
     VkFormat depth_stencil_format = VK_FORMAT_D24_UNORM_S8_UINT;
-    bool bc = false;                            // samples BC-compressed textures (textureCompressionBC)
-    float max_anisotropy = 1.0F;                // samplerAnisotropy's limit, or 1 without it
+    bool bc = false;              // samples BC-compressed textures (textureCompressionBC)
+    float max_anisotropy = 1.0F;  // samplerAnisotropy's limit, or 1 without it
+    bool storage_images = false;  // stores to images without a format (shaderStorageImageWriteWithoutFormat)
     std::map<SamplerDesc, VkSampler> samplers;  // made as draws need them, under the device's lock
 
     Core() = default;
@@ -73,6 +74,7 @@ struct TextureBacking final : Backing {
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageAspectFlags aspects = VK_IMAGE_ASPECT_COLOR_BIT;
     std::map<ViewDesc, VkImageView> views;  // shaders' views, made as draws need them
+    bool storage = false;                   // has STORAGE usage: shaders use it in the GENERAL layout
     bool gpu_written = false;               // its texels are the GPU's, no longer its storage's
     std::optional<std::uint64_t> uploaded;  // the hash of its storage's bytes last uploaded
     ~TextureBacking() override;
@@ -128,6 +130,11 @@ struct ProgramBacking final : Backing {
         StageStorage storage;
     };
     std::vector<Stored> storage;
+    struct Imaged {
+        Stage stage = Stage::kVertex;
+        StageImage image;
+    };
+    std::vector<Imaged> images;
     std::vector<StageConstants> constants;  // the program's own
     std::vector<std::uint32_t> inputs;      // the vertex attribute locations the vertex stage reads
     std::map<PipelineKey, VkPipeline> pipelines;
@@ -187,6 +194,7 @@ struct Device::Impl {
         std::array<std::optional<BindVertexBuffer>, kVertexStreams> vertex_buffers;
         std::array<std::array<std::optional<BindTexture>, kTexturesPerStage>, kStages> textures;
         std::array<std::array<std::optional<BindStorageBuffer>, kStorageBuffersPerStage>, kStages> storage;
+        std::array<std::array<std::optional<BindImage>, kImagesPerStage>, kStages> images;
     };
     State state;
 

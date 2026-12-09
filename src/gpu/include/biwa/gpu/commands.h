@@ -79,6 +79,9 @@ struct TextureDesc {
     Format format = Format::kRgba8Unorm;
     std::uint32_t levels = 1;
     std::uint32_t layers = 1;  // a multiple of 6, square, can be seen as cubes
+    // Shaders may store to it as an image (BindImage), where its format allows that on the device;
+    // a texture that may be is kept in the GENERAL layout for shaders, sampled or stored to.
+    bool storage = false;
 };
 
 class Pool;
@@ -181,6 +184,7 @@ inline constexpr std::uint32_t kStages = 3;
 inline constexpr std::uint32_t kGraphicsStages = 2;
 inline constexpr std::uint32_t kUniformBuffersPerStage = 14;
 inline constexpr std::uint32_t kTexturesPerStage = 32;
+inline constexpr std::uint32_t kImagesPerStage = 8;
 
 // Biwa's own shaders, built into the executable as SPIR-V (src/gpu/shaders/), which programs use
 // until the game's shaders are translated (docs/design/07-shaders.md).
@@ -220,12 +224,22 @@ struct StageStorage {
     std::uint32_t binding = 0;
     bool written = false;
 };
+// An image a translated stage stores to (if `written`) at `binding` (a storage image of no format of
+// its own, which the device must write without one): the one bound at `index` of its stage
+// (BindImage), which must be seen as `type`.
+struct StageImage {
+    std::uint32_t index = 0;
+    std::uint32_t binding = 0;
+    ViewType type = ViewType::k2D;
+    bool written = false;
+};
 // A stage translated to SPIR-V (biwa::shader), and what it reads.
 struct TranslatedStage {
     std::vector<std::uint32_t> spirv{};
     std::vector<StageUniform> uniforms{};
     std::vector<StageStorage> storage{};
     std::vector<StageTexture> textures{};
+    std::vector<StageImage> images{};
     std::vector<StageConstants> constants{};
     std::vector<std::uint32_t> inputs{};  // a vertex stage's: the vertex attribute locations it reads
 };
@@ -338,8 +352,6 @@ struct Dispatch {
     std::uint32_t y = 1;
     std::uint32_t z = 1;
 };
-// The uniform buffer at `index` of `stage`: `size` bytes of a pool from `offset`, read when draws
-// run.
 // The texture later draws' stage `stage` samples at `index`: a view of it, and a sampler (none:
 // unbound).
 struct BindTexture {
@@ -349,6 +361,17 @@ struct BindTexture {
     ViewDesc view{};
     SamplerDesc sampler{};
 };
+// The image shaders of `stage` store to at `index`: one level of a texture whose desc says it
+// may be (TextureDesc::storage), as `view` sees it (one level; its swizzle is not used). Its texels
+// are the GPU's once a shader writes them.
+struct BindImage {
+    Stage stage = Stage::kVertex;
+    std::uint32_t index = 0;
+    std::shared_ptr<Texture> texture{};
+    ViewDesc view{};
+};
+// The uniform buffer at `index` of `stage`: `size` bytes of a pool from `offset`, read when draws
+// run.
 struct BindUniformBuffer {
     Stage stage = Stage::kVertex;
     std::uint32_t index = 0;
@@ -456,10 +479,11 @@ struct Call {
     std::shared_ptr<const CommandList> list{};
 };
 
-using Command = std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer,
-                             ClearTexture, BlitTexture, Barrier, BindProgram, BindUniformBuffer, BindStorageBuffer,
-                             BindTexture, SetViewport, SetDepthRange, SetDepthState, SetScissor, SetVertexAttributes,
-                             SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
+using Command =
+    std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer, ClearTexture,
+                 BlitTexture, Barrier, BindProgram, BindUniformBuffer, BindStorageBuffer, BindTexture, BindImage,
+                 SetViewport, SetDepthRange, SetDepthState, SetScissor, SetVertexAttributes, SetVertexStreams,
+                 BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

@@ -34,6 +34,10 @@ constexpr std::uint32_t kMostVertexOffset = 2047;
 constexpr std::uint32_t kMostVertexStride = 2048;
 constexpr VkImageSubresourceRange kColor{.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1};
 
+constexpr VkPipelineStageFlags2 kShaderStages = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                                                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+
 // How an image in a layout is used: what a barrier waits for before leaving it and makes the image
 // available to after entering it.
 struct Use {
@@ -46,8 +50,10 @@ Use UseOf(VkImageLayout layout) {
             return {VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                     VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT};
         case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-            return {VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+            return {kShaderStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+        case VK_IMAGE_LAYOUT_GENERAL:  // a texture shaders may store to: sampled, or loaded and stored
+            return {kShaderStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                                       VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
         case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
             return {VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                     VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
@@ -102,6 +108,11 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     const VkImageUsageFlags attachment = depth_stencil ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
                                          : compressed  ? 0U
                                                        : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    // A texture shaders may store to has STORAGE usage where its format allows that.
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(core->physical, format, &properties);
+    backing->storage =
+        desc.storage && !depth_stencil && (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
     const bool cubes = desc.layers % 6 == 0 && desc.width == desc.height;
     if (depth_stencil) {
         backing->aspects = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -116,7 +127,8 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
                                        .samples = VK_SAMPLE_COUNT_1_BIT,
                                        .tiling = VK_IMAGE_TILING_OPTIMAL,
                                        .usage = attachment | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                                (backing->storage ? VK_IMAGE_USAGE_STORAGE_BIT : 0U),
                                        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
                                        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     if (const VkResult result = vk.vkCreateImage(core->device, &image_info, nullptr, &backing->image);
@@ -642,6 +654,36 @@ class Translator {
         return {};
     }
 
+    Status Do(const BindImage& bind, int /*depth*/) {
+        if (bind.index >= kImagesPerStage) {
+            return Fail(Errc::kInvalidArgument, std::format("image {} of a stage's {}", bind.index, kImagesPerStage));
+        }
+        auto& slot = impl_.state.images.at(static_cast<std::uint32_t>(bind.stage)).at(bind.index);
+        if (!bind.texture) {
+            slot.reset();
+            return {};
+        }
+        const TextureDesc& desc = bind.texture->desc();
+        const ViewDesc& view = bind.view;
+        const std::uint32_t levels =
+            view.levels != 0 ? view.levels : desc.levels - std::min(view.base_level, desc.levels);
+        if (!desc.storage) {
+            return Fail(Errc::kInvalidArgument, "an image of a texture not made to be one");
+        }
+        if (view.base_level >= desc.levels || levels != 1 || view.layers == 0 ||
+            view.base_layer + view.layers > desc.layers ||
+            (view.type != ViewType::k2D && view.type != ViewType::k2DArray) ||
+            (view.type == ViewType::k2D && view.layers != 1)) {
+            return Fail(Errc::kUnsupported,
+                        std::format("an image of levels {}+{}, layers {}+{} as type {} of a texture of {} levels and "
+                                    "{} layers",
+                                    view.base_level, levels, view.base_layer, view.layers, static_cast<int>(view.type),
+                                    desc.levels, desc.layers));
+        }
+        slot = bind;
+        return {};
+    }
+
     Status Do(const SetVertexAttributes& set, int /*depth*/) {
         if (set.attributes.size() > kVertexAttributes) {
             return Fail(Errc::kUnsupported, std::format("{} vertex attributes", set.attributes.size()));
@@ -716,10 +758,8 @@ class Translator {
 
     Status Do(const Call& call, int depth) { return Run(*call.list, depth + 1); }
 
-    // Everything a draw needs but its vertices: the pipeline for the program, the targets and the
-    // vertex input; the viewport and scissor; the uniform buffers and the vertex buffers.
-    // The descriptors a program's shaders read: uniform buffers, its constants, storage buffers and
-    // textures (uploaded and made readable first, outside rendering).
+    // The descriptors a program's shaders read: uniform buffers, its constants, storage buffers,
+    // textures and images (uploaded and put in their layouts first, outside rendering).
     struct Descriptors {
         std::vector<VkDescriptorBufferInfo> buffers;
         std::vector<VkDescriptorImageInfo> images;
@@ -787,7 +827,7 @@ class Translator {
         }
         // The textures it samples: uploaded and made readable before rendering resumes.
         std::vector<VkDescriptorImageInfo>& images = out.images;
-        images.reserve(program.textures.size());
+        images.reserve(program.textures.size() + program.images.size());  // the writes point into it
         for (const ProgramBacking::Sampled& sampled : program.textures) {
             const std::optional<BindTexture>& bound =
                 state.textures.at(static_cast<std::uint32_t>(sampled.stage)).at(sampled.texture.index);
@@ -816,9 +856,10 @@ class Translator {
             if (Status uploaded = Upload(*bound->texture, **image); !uploaded) {
                 return uploaded;
             }
-            if ((*image)->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            const VkImageLayout layout = ShaderLayout(**image);
+            if ((*image)->layout != layout) {
                 EndRendering();
-                Transition(**image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                Transition(**image, layout);
             }
             Result<VkImageView> view = ViewOf(*bound->texture, **image, bound->view);
             if (!view) {
@@ -828,17 +869,75 @@ class Translator {
             if (!sampler) {
                 return std::unexpected(std::move(sampler).error());
             }
-            images.push_back(
-                {.sampler = *sampler, .imageView = *view, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+            images.push_back({.sampler = *sampler, .imageView = *view, .imageLayout = layout});
             writes.push_back({.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                               .dstBinding = sampled.texture.binding,
                               .descriptorCount = 1,
                               .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                               .pImageInfo = &images.back()});
         }
+        // The images it stores to, in the GENERAL layout (as their textures are sampled too); a
+        // texture stored to is the GPU's from here on, every level and layer of it.
+        for (const ProgramBacking::Imaged& imaged : program.images) {
+            const std::optional<BindImage>& bound =
+                state.images.at(static_cast<std::uint32_t>(imaged.stage)).at(imaged.image.index);
+            if (!bound) {
+                return Fail(Errc::kInvalidArgument, std::format("no image at index {} of stage {}", imaged.image.index,
+                                                                static_cast<int>(imaged.stage)));
+            }
+            if (bound->view.type != imaged.image.type) {
+                return Fail(Errc::kInvalidArgument,
+                            std::format("image {} of stage {} stored to as type {}, bound as type {}",
+                                        imaged.image.index, static_cast<int>(imaged.stage),
+                                        static_cast<int>(imaged.image.type), static_cast<int>(bound->view.type)));
+            }
+            const auto is = [&](const std::shared_ptr<Texture>& target) { return target == bound->texture; };
+            if (graphics && std::ranges::any_of(state.targets, is)) {
+                return Fail(Errc::kUnsupported, "a draw storing to a texture it draws into");
+            }
+            Result<TextureBacking*> image = ImageOf(impl_.core, *bound->texture);
+            if (!image) {
+                return std::unexpected(std::move(image).error());
+            }
+            if (!(*image)->storage) {
+                return Fail(Errc::kUnsupported, std::format("an image in format {}, which the device does not store to",
+                                                            static_cast<int>(bound->texture->desc().format)));
+            }
+            if (Status uploaded = Upload(*bound->texture, **image); !uploaded) {
+                return uploaded;
+            }
+            if ((*image)->layout != VK_IMAGE_LAYOUT_GENERAL) {
+                EndRendering();
+                Transition(**image, VK_IMAGE_LAYOUT_GENERAL);
+            }
+            ViewDesc identity = bound->view;  // storage images are not swizzled
+            identity.swizzle = ViewDesc{}.swizzle;
+            Result<VkImageView> view = ViewOf(*bound->texture, **image, identity);
+            if (!view) {
+                return std::unexpected(std::move(view).error());
+            }
+            images.push_back({.imageView = *view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL});
+            writes.push_back({.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                              .dstBinding = imaged.image.binding,
+                              .descriptorCount = 1,
+                              .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                              .pImageInfo = &images.back()});
+            if (imaged.image.written) {
+                Written(**image);
+                out.writes_storage = true;
+            }
+        }
         return {};
     }
 
+    // The layout shaders use a texture in: GENERAL for one they may store to, so that it can be
+    // sampled and stored to alike (even by one draw, a level each).
+    static VkImageLayout ShaderLayout(const TextureBacking& image) {
+        return image.storage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+
+    // Everything a draw needs but its vertices: the pipeline for the program, the targets and the
+    // vertex input; the viewport and scissor; the descriptors and the vertex buffers.
     Status BeginDraw(Primitive primitive) {
         const Device::Impl::State& state = impl_.state;
         if (!state.program) {
@@ -1190,7 +1289,7 @@ class Translator {
             StorageWritten();
         }
     }
-    // What shaders wrote to storage buffers, made visible to every later read and write.
+    // What shaders wrote to storage buffers and images, made visible to every later read and write.
     void StorageWritten() {
         storage_written_ = false;
         MemoryBarrier(
