@@ -108,6 +108,9 @@ struct StorageBuffer {
     std::uint32_t offset = 0;  // of its address and size, in constant buffer 0
     std::uint32_t binding = 0;
     bool written = false;
+    // A compute stage's uniform buffer, reached as global memory (kComputeUniformBufferBase); never
+    // written.
+    bool uniform = false;
     bool operator==(const StorageBuffer&) const = default;
 };
 // Where NVN's driver keeps a stage's storage buffers in constant buffer 0, as yuzu's recompiler
@@ -125,6 +128,13 @@ constexpr std::uint32_t StorageBufferBase(Stage stage) {
     }
     return 0x110;
 }
+
+// Where NVN's driver keeps a compute stage's uniform buffers' addresses and sizes in constant buffer
+// 0, as for storage buffers: 16 bytes each for the 14 a stage binds. A compute stage has fewer
+// constant buffers than uniform buffers, and its shaders reach those past them (from 5) as global
+// memory through these, which the recompiler reports as storage buffers (StorageBuffer::uniform).
+inline constexpr std::uint32_t kComputeUniformBufferBase = 0x210;
+inline constexpr std::uint32_t kUniformBuffersPerStage = 14;
 
 // Where NVN's driver keeps a compute dispatch's workgroups' count in constant buffer 0: x, y and z,
 // a word each (the shaders seen read x and y, scaling them by the workgroup's size).

@@ -135,6 +135,29 @@ TEST(TranslateTest, TranslatesComputeProgramsWithStorageBuffers) {
     EXPECT_NE(after.error().message().find("the driver's constant buffer read at 0x20c"), std::string::npos)
         << after.error().message();
 
+    // A compute stage's uniform buffer reached as global memory, through its address at
+    // 0x210 + 16n of constant buffer 0 (here uniform buffer 11, past the stage's constant buffers).
+    const std::vector<std::byte> through =
+        StageBytes(0, 0,
+                   {MovCbuf(0, 0, 0x2C0), MovCbuf(1, 0, 0x2C4), Ldg(2, 0, 8), MovCbuf(0, 0, 0x310),
+                    MovCbuf(1, 0, 0x314), Stg(2, 0, 0), kExit});
+    const biwa::Result<biwa::shader::Translated> uniform =
+        biwa::shader::Translate({.stage = Stage::kCompute, .bytes = through, .code_offset = 0x80});
+    ASSERT_TRUE(uniform) << uniform.error();
+    ASSERT_EQ(uniform->storage_buffers.size(), 2U);
+    EXPECT_EQ(uniform->storage_buffers[0].offset, 0x2C0U);
+    EXPECT_TRUE(uniform->storage_buffers[0].uniform);
+    EXPECT_FALSE(uniform->storage_buffers[0].written);
+    EXPECT_FALSE(uniform->storage_buffers[1].uniform);
+    ExpectValid(uniform->spirv, "compute_uniform_through_global");
+    const std::vector<std::byte> stored =
+        StageBytes(0, 0, {MovCbuf(0, 0, 0x2C0), MovCbuf(1, 0, 0x2C4), Mov32i(2, 0), Stg(2, 0, 0), kExit});
+    const biwa::Result<biwa::shader::Translated> store =
+        biwa::shader::Translate({.stage = Stage::kCompute, .bytes = stored, .code_offset = 0x80});
+    ASSERT_FALSE(store);
+    EXPECT_NE(store.error().message().find("a store to uniform buffer 11"), std::string::npos)
+        << store.error().message();
+
     // Constant buffer 0 elsewhere is the driver's, not filled in; global memory reached through
     // another constant buffer is not a storage buffer of NVN's.
     const std::vector<std::byte> driver =

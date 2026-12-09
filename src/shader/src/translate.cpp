@@ -183,11 +183,27 @@ std::string Where(Stage stage, const Environment& environment) {
     return text;
 }
 
+// Whether constant buffer `index` at `offset` is a compute stage's uniform buffer's entry.
+bool IsComputeUniformBuffer(std::uint32_t index, std::uint32_t offset) {
+    return index == 0 && offset >= kComputeUniformBufferBase &&
+           offset < kComputeUniformBufferBase + (kUniformBuffersPerStage * kStorageBufferStride) &&
+           (offset - kComputeUniformBufferBase) % kStorageBufferStride == 0;
+}
+
 // The resources Biwa binds: constant buffers, NVN's storage buffers, bound textures (each one
 // texture, sampled with its handle's own sampler, without depth comparison) and bound images
 // (stored to in their own format); no texture or image buffers yet.
 void RequireSupportedResources(const Shader::Info& info, Stage stage) {
     for (const Shader::StorageBufferDescriptor& buffer : info.storage_buffers_descriptors) {
+        if (stage == Stage::kCompute && IsComputeUniformBuffer(buffer.cbuf_index, buffer.cbuf_offset) &&
+            buffer.count == 1) {
+            if (buffer.is_written) {
+                throw Shader::NotImplementedException(
+                    "a store to uniform buffer {}",
+                    (buffer.cbuf_offset - kComputeUniformBufferBase) / kStorageBufferStride);
+            }
+            continue;
+        }
         const std::uint32_t base = StorageBufferBase(stage);
         if (buffer.cbuf_index != 0 || buffer.count != 1 || buffer.cbuf_offset < base ||
             buffer.cbuf_offset >= base + (kStorageBuffersPerStage * kStorageBufferStride) ||
@@ -242,8 +258,8 @@ void RequireSupportedResources(const Shader::Info& info, Stage stage) {
 
 // What a program reads of memory besides its constant buffers, storage buffers and textures: no
 // local or shared memory yet (a compute stage's sizes are not known), and of constant buffer 0, the
-// driver's, only the stage's storage buffers' addresses and sizes and a compute dispatch's
-// workgroups' count (the rest is not filled in).
+// driver's, only the stage's storage buffers' addresses and sizes, and a compute stage's uniform
+// buffers' and its dispatch's workgroups' count (the rest is not filled in).
 void RequireKnownMemory(const Shader::IR::Program& program, Stage stage) {
     using Shader::IR::Opcode;
     const std::uint32_t base = StorageBufferBase(stage);
@@ -275,7 +291,9 @@ void RequireKnownMemory(const Shader::IR::Program& program, Stage stage) {
                     };
                     if (!inst.Arg(1).IsImmediate() ||
                         !(within(base, kStorageBuffersPerStage * kStorageBufferStride) ||
-                          (stage == Stage::kCompute && within(kWorkgroupCountOffset, kWorkgroupCountSize)))) {
+                          (stage == Stage::kCompute &&
+                           (within(kWorkgroupCountOffset, kWorkgroupCountSize) ||
+                            within(kComputeUniformBufferBase, kUniformBuffersPerStage * kStorageBufferStride))))) {
                         throw Shader::NotImplementedException("the driver's constant buffer read {}",
                                                               inst.Arg(1).IsImmediate()
                                                                   ? std::format("at {:#x}", inst.Arg(1).U32())
@@ -395,8 +413,11 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
             // buffers come between).
             std::vector<StorageBuffer> storage_buffers;
             for (const Shader::StorageBufferDescriptor& buffer : program.info.storage_buffers_descriptors) {
-                storage_buffers.push_back(
-                    {.offset = buffer.cbuf_offset, .binding = binding++, .written = buffer.is_written});
+                storage_buffers.push_back({.offset = buffer.cbuf_offset,
+                                           .binding = binding++,
+                                           .written = buffer.is_written,
+                                           .uniform = code.stage == Stage::kCompute &&
+                                                      IsComputeUniformBuffer(buffer.cbuf_index, buffer.cbuf_offset)});
             }
             std::vector<Texture> textures;
             for (const Shader::TextureDescriptor& texture : program.info.texture_descriptors) {

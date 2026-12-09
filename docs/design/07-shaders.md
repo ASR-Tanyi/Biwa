@@ -57,7 +57,11 @@ reported by that offset, with its binding (after the constant buffers') and whet
 the shader reads constant buffer 0 for them too, and any other read of constant buffer 0 (the rest
 of the driver's) fails, as does a constant buffer chosen as the shader runs. Compute stages have no
 program header: their code starts at an offset the control data gives, with the workgroup size it
-gives; local and shared memory, whose sizes are not known yet, fail.
+gives; local and shared memory, whose sizes are not known yet, fail. A compute stage has fewer
+constant buffers than uniform buffers: its shaders read those past them as global memory through
+their addresses, which NVN's driver keeps from 0x210 of constant buffer 0 (16 bytes each, as for
+storage buffers); the recompiler reports them as storage buffers marked uniform, and a store to one
+fails.
 
 Images (P6.4): a bound image is named, like a bound texture, by its handle's offset in constant
 buffer 2 (NVN keeps images' from 0x120), whether the instruction names the offset or a register
