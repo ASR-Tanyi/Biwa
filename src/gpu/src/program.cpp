@@ -41,7 +41,15 @@ constexpr auto kShaders = std::to_array<BuiltinShader>({
 });
 
 VkShaderStageFlags StageFlags(Stage stage) {
-    return stage == Stage::kVertex ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
+    switch (stage) {
+        case Stage::kFragment:
+            return VK_SHADER_STAGE_FRAGMENT_BIT;
+        case Stage::kCompute:
+            return VK_SHADER_STAGE_COMPUTE_BIT;
+        case Stage::kVertex:
+            break;
+    }
+    return VK_SHADER_STAGE_VERTEX_BIT;
 }
 
 Result<VkShaderModule> MakeModule(const Core& core, std::span<const std::uint32_t> spirv, std::string_view name) {
@@ -62,44 +70,69 @@ struct StageSource {
     std::string_view name;
     std::vector<ProgramBacking::Uniform> uniforms;
     std::vector<StageConstants> constants;
+    std::vector<StageStorage> storage;
     std::vector<StageTexture> textures;
     std::span<const std::uint32_t> inputs;
 };
 
-Result<std::array<StageSource, kStages>> SourcesOf(const Program& program) {
+// A translated stage, checked.
+Result<StageSource> SourceOf(const TranslatedStage& stage, Stage which) {
+    StageSource source;
+    source.stage = which;
+    source.spirv = stage.spirv;
+    source.name = which == Stage::kVertex     ? "translated vertex shader"
+                  : which == Stage::kFragment ? "translated fragment shader"
+                                              : "translated compute shader";
+    for (const StageUniform& uniform : stage.uniforms) {
+        if (uniform.index >= kUniformBuffersPerStage) {
+            return Fail(Errc::kInvalidArgument, std::format("a {} reading uniform buffer {} of {}", source.name,
+                                                            uniform.index, kUniformBuffersPerStage));
+        }
+        source.uniforms.push_back({.stage = which, .index = uniform.index, .binding = uniform.binding});
+    }
+    for (const StageConstants& constants : stage.constants) {
+        const std::uint64_t pool_size = constants.pool ? constants.pool->storage().size() : 0;
+        if (constants.offset > pool_size || constants.size > pool_size - constants.offset) {
+            return Fail(Errc::kInvalidArgument, std::format("a {}'s constants: {:#x} bytes at {:#x} of a pool of {:#x}",
+                                                            source.name, constants.size, constants.offset, pool_size));
+        }
+    }
+    source.constants = stage.constants;
+    for (const StageStorage& storage : stage.storage) {
+        if (storage.index >= kStorageBuffersPerStage) {
+            return Fail(Errc::kInvalidArgument, std::format("a {} reading storage buffer {} of {}", source.name,
+                                                            storage.index, kStorageBuffersPerStage));
+        }
+    }
+    source.storage = stage.storage;
+    for (const StageTexture& texture : stage.textures) {
+        if (texture.index >= kTexturesPerStage) {
+            return Fail(Errc::kInvalidArgument,
+                        std::format("a {} sampling texture {} of {}", source.name, texture.index, kTexturesPerStage));
+        }
+    }
+    source.textures = stage.textures;
+    source.inputs = stage.inputs;
+    return source;
+}
+
+Result<std::vector<StageSource>> SourcesOf(const Program& program) {
+    std::vector<StageSource> sources;
+    if (const auto& compute = program.compute(); compute) {
+        Result<StageSource> source = SourceOf(*compute, Stage::kCompute);
+        if (!source) {
+            return std::unexpected(std::move(source).error());
+        }
+        sources.push_back(std::move(*source));
+        return sources;
+    }
     if (const auto& translated = program.translated(); translated) {
-        std::array<StageSource, kStages> sources;
-        for (std::uint32_t i = 0; i < kStages; ++i) {
-            const TranslatedStage& stage = translated->at(i);
-            StageSource& source = sources.at(i);
-            source.stage = static_cast<Stage>(i);
-            source.spirv = stage.spirv;
-            source.name = source.stage == Stage::kVertex ? "translated vertex shader" : "translated fragment shader";
-            for (const StageUniform& uniform : stage.uniforms) {
-                if (uniform.index >= kUniformBuffersPerStage) {
-                    return Fail(Errc::kInvalidArgument, std::format("a {} reading uniform buffer {} of {}", source.name,
-                                                                    uniform.index, kUniformBuffersPerStage));
-                }
-                source.uniforms.push_back({.stage = source.stage, .index = uniform.index, .binding = uniform.binding});
+        for (std::uint32_t i = 0; i < kGraphicsStages; ++i) {
+            Result<StageSource> source = SourceOf(translated->at(i), static_cast<Stage>(i));
+            if (!source) {
+                return std::unexpected(std::move(source).error());
             }
-            for (const StageConstants& constants : stage.constants) {
-                const std::uint64_t pool_size = constants.pool ? constants.pool->storage().size() : 0;
-                if (constants.offset > pool_size || constants.size > pool_size - constants.offset) {
-                    return Fail(Errc::kInvalidArgument,
-                                std::format("a {}'s constants: {:#x} bytes at {:#x} of a pool "
-                                            "of {:#x}",
-                                            source.name, constants.size, constants.offset, pool_size));
-                }
-            }
-            source.constants = stage.constants;
-            for (const StageTexture& texture : stage.textures) {
-                if (texture.index >= kTexturesPerStage) {
-                    return Fail(Errc::kInvalidArgument, std::format("a {} sampling texture {} of {}", source.name,
-                                                                    texture.index, kTexturesPerStage));
-                }
-            }
-            source.textures = stage.textures;
-            source.inputs = stage.inputs;
+            sources.push_back(std::move(*source));
         }
         return sources;
     }
@@ -112,7 +145,7 @@ Result<std::array<StageSource, kStages>> SourcesOf(const Program& program) {
                     std::format("a program of shaders {} and {}, not a vertex and a fragment one",
                                 number(program.vertex()), number(program.fragment())));
     }
-    std::array<StageSource, kStages> sources;
+    sources.resize(kGraphicsStages);
     bool reading = false;
     for (const BuiltinShader* shader : {vertex, fragment}) {
         StageSource& source = sources.at(static_cast<std::uint32_t>(shader->stage));
@@ -149,8 +182,10 @@ ProgramBacking::~ProgramBacking() {
     for (const auto& [targets, pipeline] : pipelines) {
         vk.vkDestroyPipeline(core->device, pipeline, nullptr);
     }
+    vk.vkDestroyPipeline(core->device, compute_pipeline, nullptr);
     vk.vkDestroyPipelineLayout(core->device, layout, nullptr);
     vk.vkDestroyDescriptorSetLayout(core->device, set_layout, nullptr);
+    vk.vkDestroyShaderModule(core->device, compute, nullptr);
     vk.vkDestroyShaderModule(core->device, fragment, nullptr);
     vk.vkDestroyShaderModule(core->device, vertex, nullptr);
 }
@@ -163,7 +198,7 @@ Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& pr
         }
         return backing;
     }
-    Result<std::array<StageSource, kStages>> sources = SourcesOf(program);
+    Result<std::vector<StageSource>> sources = SourcesOf(program);
     if (!sources) {
         return std::unexpected(std::move(sources).error());
     }
@@ -192,6 +227,12 @@ Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& pr
             }
             backing->constants.push_back(constants);
         }
+        for (const StageStorage& storage : source.storage) {
+            if (Status taken = take(storage.binding, source.stage, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER); !taken) {
+                return std::unexpected(std::move(taken).error());
+            }
+            backing->storage.push_back({.stage = source.stage, .storage = storage});
+        }
         for (const StageTexture& texture : source.textures) {
             if (Status taken = take(texture.binding, source.stage, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER); !taken) {
                 return std::unexpected(std::move(taken).error());
@@ -207,7 +248,9 @@ Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& pr
         if (!module) {
             return std::unexpected(std::move(module).error());
         }
-        (source.stage == Stage::kVertex ? backing->vertex : backing->fragment) = *module;
+        (source.stage == Stage::kVertex     ? backing->vertex
+         : source.stage == Stage::kFragment ? backing->fragment
+                                            : backing->compute) = *module;
     }
     const VkDescriptorSetLayoutCreateInfo set_info{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                                    .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
@@ -223,6 +266,20 @@ Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& pr
     if (const VkResult result = vk.vkCreatePipelineLayout(core->device, &layout_info, nullptr, &backing->layout);
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkCreatePipelineLayout", result));
+    }
+    if (backing->compute != VK_NULL_HANDLE) {
+        const VkComputePipelineCreateInfo pipeline_info{
+            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+            .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                      .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                      .module = backing->compute,
+                      .pName = "main"},
+            .layout = backing->layout};
+        if (const VkResult result = vk.vkCreateComputePipelines(core->device, VK_NULL_HANDLE, 1, &pipeline_info,
+                                                                nullptr, &backing->compute_pipeline);
+            result != VK_SUCCESS) {
+            return std::unexpected(VulkanError("vkCreateComputePipelines", result));
+        }
     }
     ProgramBacking* const made = backing.get();
     program.backing = std::move(backing);

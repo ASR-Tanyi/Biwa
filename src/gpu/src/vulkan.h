@@ -44,6 +44,7 @@ struct Core {
     VkQueue queue = VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory{};
     VkDeviceSize uniform_alignment = 256;  // minUniformBufferOffsetAlignment
+    VkDeviceSize storage_alignment = 256;  // minStorageBufferOffsetAlignment
     // Depth-stencil textures' format: D24S8 where the device renders to it, else D32FS8 (every
     // device renders to one of the two).
     VkFormat depth_stencil_format = VK_FORMAT_D24_UNORM_S8_UINT;
@@ -107,6 +108,8 @@ struct ProgramBacking final : Backing {
     std::shared_ptr<Core> core;
     VkShaderModule vertex = VK_NULL_HANDLE;
     VkShaderModule fragment = VK_NULL_HANDLE;
+    VkShaderModule compute = VK_NULL_HANDLE;
+    VkPipeline compute_pipeline = VK_NULL_HANDLE;  // a compute program's
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     struct Uniform {
@@ -120,6 +123,11 @@ struct ProgramBacking final : Backing {
         StageTexture texture;
     };
     std::vector<Sampled> textures;
+    struct Stored {
+        Stage stage = Stage::kVertex;
+        StageStorage storage;
+    };
+    std::vector<Stored> storage;
     std::vector<StageConstants> constants;  // the program's own
     std::vector<std::uint32_t> inputs;      // the vertex attribute locations the vertex stage reads
     std::map<PipelineKey, VkPipeline> pipelines;
@@ -169,6 +177,7 @@ struct Device::Impl {
         std::shared_ptr<Texture> depth_target;
         SetDepthState depth;
         std::shared_ptr<Program> program;
+        std::shared_ptr<Program> compute_program;
         std::optional<SetViewport> viewport;
         SetDepthRange depth_range;
         std::optional<SetScissor> scissor;
@@ -177,6 +186,7 @@ struct Device::Impl {
         std::vector<VertexStream> vertex_streams;
         std::array<std::optional<BindVertexBuffer>, kVertexStreams> vertex_buffers;
         std::array<std::array<std::optional<BindTexture>, kTexturesPerStage>, kStages> textures;
+        std::array<std::array<std::optional<BindStorageBuffer>, kStorageBuffersPerStage>, kStages> storage;
     };
     State state;
 

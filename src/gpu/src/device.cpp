@@ -298,6 +298,7 @@ Result<std::unique_ptr<Device>> Device::Create() {
     core->vk.vkGetDeviceQueue(core->device, core->queue_family, 0, &core->queue);
     vkGetPhysicalDeviceMemoryProperties(core->physical, &core->memory);
     core->uniform_alignment = best->properties.limits.minUniformBufferOffsetAlignment;
+    core->storage_alignment = best->properties.limits.minStorageBufferOffsetAlignment;
     core->bc = best->bc;
     core->max_anisotropy = best->anisotropy ? best->properties.limits.maxSamplerAnisotropy : 1.0F;
     VkFormatProperties d24s8{};

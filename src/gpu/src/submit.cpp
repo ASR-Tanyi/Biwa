@@ -210,13 +210,19 @@ Result<PoolBacking*> BufferOf(const std::shared_ptr<Core>& core, Pool& pool) {
 }
 
 // The pools a program's constants are in.
+void CollectPools(const TranslatedStage& stage, std::set<Pool*>& pools) {
+    for (const StageConstants& constants : stage.constants) {
+        pools.insert(constants.pool.get());
+    }
+}
 void CollectPools(const Program& program, std::set<Pool*>& pools) {
     if (program.translated()) {
         for (const TranslatedStage& stage : *program.translated()) {
-            for (const StageConstants& constants : stage.constants) {
-                pools.insert(constants.pool.get());
-            }
+            CollectPools(stage, pools);
         }
+    }
+    if (program.compute()) {
+        CollectPools(*program.compute(), pools);
     }
 }
 
@@ -224,6 +230,16 @@ void CollectPools(const Program& program, std::set<Pool*>& pools) {
 void CollectPools(const Device::Impl::State& state, std::set<Pool*>& pools) {
     if (state.program) {
         CollectPools(*state.program, pools);
+    }
+    if (state.compute_program) {
+        CollectPools(*state.compute_program, pools);
+    }
+    for (const auto& stage : state.storage) {
+        for (const std::optional<BindStorageBuffer>& bound : stage) {
+            if (bound) {
+                pools.insert(bound->pool.get());
+            }
+        }
     }
     for (const auto& stage : state.uniforms) {
         for (const std::optional<BindUniformBuffer>& bound : stage) {
@@ -251,6 +267,8 @@ void CollectPools(const CommandList& list, std::set<const CommandList*>& seen, s
             pools.insert(copy->pool.get());
         } else if (const auto* uniforms = std::get_if<BindUniformBuffer>(&command)) {
             pools.insert(uniforms->pool.get());
+        } else if (const auto* storage = std::get_if<BindStorageBuffer>(&command)) {
+            pools.insert(storage->pool.get());
         } else if (const auto* program = std::get_if<BindProgram>(&command)) {
             CollectPools(*program->program, pools);
         } else if (const auto* vertices = std::get_if<BindVertexBuffer>(&command)) {
@@ -501,7 +519,52 @@ class Translator {
     }
 
     Status Do(const BindProgram& bind, int /*depth*/) {
-        impl_.state.program = bind.program;
+        if (bind.program && bind.program->compute()) {
+            impl_.state.compute_program = bind.program;
+        } else {
+            impl_.state.program = bind.program;
+        }
+        return {};
+    }
+
+    Status Do(const BindStorageBuffer& bind, int /*depth*/) {
+        const std::uint64_t pool_size = bind.pool ? bind.pool->storage().size() : 0;
+        if (bind.index >= kStorageBuffersPerStage || bind.offset > pool_size || bind.size > pool_size - bind.offset ||
+            bind.size == 0) {
+            return Fail(Errc::kInvalidArgument,
+                        std::format("storage buffer {}: {:#x} bytes at {:#x} of a pool of {:#x}", bind.index, bind.size,
+                                    bind.offset, pool_size));
+        }
+        if (bind.offset % impl_.core->storage_alignment != 0) {
+            return Fail(Errc::kUnsupported, std::format("a storage buffer at {:#x} of a pool, which the device needs "
+                                                        "aligned to {:#x}",
+                                                        bind.offset, impl_.core->storage_alignment));
+        }
+        impl_.state.storage.at(static_cast<std::uint32_t>(bind.stage)).at(bind.index) = bind;
+        return {};
+    }
+
+    Status Do(const Dispatch& dispatch, int /*depth*/) {
+        if (!impl_.state.compute_program) {
+            return Fail(Errc::kInvalidArgument, "a dispatch with no compute program bound");
+        }
+        Result<ProgramBacking*> program = ProgramOf(impl_.core, *impl_.state.compute_program);
+        if (!program) {
+            return std::unexpected(std::move(program).error());
+        }
+        EndRendering();
+        Descriptors descriptors;
+        if (Status prepared = Prepare(**program, false, descriptors); !prepared) {
+            return prepared;
+        }
+        vk_.vkCmdBindPipeline(commands_, VK_PIPELINE_BIND_POINT_COMPUTE, (*program)->compute_pipeline);
+        if (!descriptors.writes.empty()) {
+            vk_.vkCmdPushDescriptorSetKHR(commands_, VK_PIPELINE_BIND_POINT_COMPUTE, (*program)->layout, 0,
+                                          static_cast<std::uint32_t>(descriptors.writes.size()),
+                                          descriptors.writes.data());
+        }
+        vk_.vkCmdDispatch(commands_, dispatch.x, dispatch.y, dispatch.z);
+        StorageWritten();
         return {};
     }
 
@@ -655,25 +718,21 @@ class Translator {
 
     // Everything a draw needs but its vertices: the pipeline for the program, the targets and the
     // vertex input; the viewport and scissor; the uniform buffers and the vertex buffers.
-    Status BeginDraw(Primitive primitive) {
-        const Device::Impl::State& state = impl_.state;
-        if (!state.program) {
-            return Fail(Errc::kInvalidArgument, "a draw with no program bound");
-        }
-        if (!state.viewport || !state.scissor) {
-            return Fail(Errc::kInvalidArgument, "a draw before the viewport and the scissor were set");
-        }
-        if (primitive != Primitive::kTriangles) {
-            return Fail(Errc::kUnsupported, "a draw of other primitives than triangles");
-        }
-        Result<ProgramBacking*> program = ProgramOf(impl_.core, *state.program);
-        if (!program) {
-            return std::unexpected(std::move(program).error());
-        }
+    // The descriptors a program's shaders read: uniform buffers, its constants, storage buffers and
+    // textures (uploaded and made readable first, outside rendering).
+    struct Descriptors {
         std::vector<VkDescriptorBufferInfo> buffers;
+        std::vector<VkDescriptorImageInfo> images;
         std::vector<VkWriteDescriptorSet> writes;
-        buffers.reserve((*program)->uniforms.size() + (*program)->constants.size());
-        const auto write = [&](Pool& pool, std::uint64_t offset, std::uint64_t size, std::uint32_t binding) -> Status {
+        bool writes_storage = false;
+    };
+    Status Prepare(ProgramBacking& program, bool graphics, Descriptors& out) {
+        const Device::Impl::State& state = impl_.state;
+        std::vector<VkDescriptorBufferInfo>& buffers = out.buffers;
+        std::vector<VkWriteDescriptorSet>& writes = out.writes;
+        buffers.reserve(program.uniforms.size() + program.constants.size() + program.storage.size());
+        const auto write = [&](Pool& pool, std::uint64_t offset, std::uint64_t size, std::uint32_t binding,
+                               VkDescriptorType type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) -> Status {
             Result<PoolBacking*> buffer = BufferOf(impl_.core, pool);
             if (!buffer) {
                 return std::unexpected(std::move(buffer).error());
@@ -682,11 +741,11 @@ class Translator {
             writes.push_back({.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                               .dstBinding = binding,
                               .descriptorCount = 1,
-                              .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                              .descriptorType = type,
                               .pBufferInfo = &buffers.back()});
             return {};
         };
-        for (const ProgramBacking::Uniform& uniform : (*program)->uniforms) {
+        for (const ProgramBacking::Uniform& uniform : program.uniforms) {
             const std::optional<BindUniformBuffer>& bound =
                 state.uniforms.at(static_cast<std::uint32_t>(uniform.stage)).at(uniform.index);
             if (!bound) {
@@ -697,7 +756,7 @@ class Translator {
                 return written;
             }
         }
-        for (const StageConstants& constants : (*program)->constants) {
+        for (const StageConstants& constants : program.constants) {
             if (constants.offset % impl_.core->uniform_alignment != 0) {
                 return Fail(Errc::kUnsupported, std::format("a program's constants at {:#x} of a pool, which the "
                                                             "device needs aligned to {:#x}",
@@ -708,10 +767,28 @@ class Translator {
                 return written;
             }
         }
+        // The storage buffers it reads and writes; what it writes goes back to the game's memory.
+        for (const ProgramBacking::Stored& stored : program.storage) {
+            const std::optional<BindStorageBuffer>& bound =
+                state.storage.at(static_cast<std::uint32_t>(stored.stage)).at(stored.storage.index);
+            if (!bound) {
+                return Fail(Errc::kInvalidArgument, std::format("no storage buffer at index {} of stage {}",
+                                                                stored.storage.index, static_cast<int>(stored.stage)));
+            }
+            if (Status written = write(*bound->pool, bound->offset, bound->size, stored.storage.binding,
+                                       VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+                !written) {
+                return written;
+            }
+            if (stored.storage.written) {
+                pending_.write_backs.push_back({.pool = bound->pool, .offset = bound->offset, .size = bound->size});
+                out.writes_storage = true;
+            }
+        }
         // The textures it samples: uploaded and made readable before rendering resumes.
-        std::vector<VkDescriptorImageInfo> images;
-        images.reserve((*program)->textures.size());
-        for (const ProgramBacking::Sampled& sampled : (*program)->textures) {
+        std::vector<VkDescriptorImageInfo>& images = out.images;
+        images.reserve(program.textures.size());
+        for (const ProgramBacking::Sampled& sampled : program.textures) {
             const std::optional<BindTexture>& bound =
                 state.textures.at(static_cast<std::uint32_t>(sampled.stage)).at(sampled.texture.index);
             if (!bound) {
@@ -726,7 +803,7 @@ class Translator {
                                         static_cast<int>(sampled.texture.type), static_cast<int>(bound->view.type)));
             }
             const auto is = [&](const std::shared_ptr<Texture>& target) { return target == bound->texture; };
-            if (std::ranges::any_of(state.targets, is) || is(state.depth_target)) {
+            if (graphics && (std::ranges::any_of(state.targets, is) || is(state.depth_target))) {
                 return Fail(Errc::kUnsupported, "a draw sampling a texture it draws into");
             }
             if (bound->texture->desc().format == Format::kDepth24Stencil8) {
@@ -759,6 +836,30 @@ class Translator {
                               .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                               .pImageInfo = &images.back()});
         }
+        return {};
+    }
+
+    Status BeginDraw(Primitive primitive) {
+        const Device::Impl::State& state = impl_.state;
+        if (!state.program) {
+            return Fail(Errc::kInvalidArgument, "a draw with no program bound");
+        }
+        if (!state.viewport || !state.scissor) {
+            return Fail(Errc::kInvalidArgument, "a draw before the viewport and the scissor were set");
+        }
+        if (primitive != Primitive::kTriangles) {
+            return Fail(Errc::kUnsupported, "a draw of other primitives than triangles");
+        }
+        Result<ProgramBacking*> program = ProgramOf(impl_.core, *state.program);
+        if (!program) {
+            return std::unexpected(std::move(program).error());
+        }
+        Descriptors descriptors;
+        if (Status prepared = Prepare(**program, true, descriptors); !prepared) {
+            return prepared;
+        }
+        storage_written_ = storage_written_ || descriptors.writes_storage;
+        std::vector<VkWriteDescriptorSet>& writes = descriptors.writes;
         PipelineKey key;
         std::vector<VkBuffer> vertex_buffers;
         std::vector<VkDeviceSize> vertex_offsets;
@@ -1085,6 +1186,16 @@ class Translator {
             vk_.vkCmdEndRendering(commands_);
             rendering_ = false;
         }
+        if (storage_written_) {
+            StorageWritten();
+        }
+    }
+    // What shaders wrote to storage buffers, made visible to every later read and write.
+    void StorageWritten() {
+        storage_written_ = false;
+        MemoryBarrier(
+            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT},
+            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT});
     }
 
     void Remember(TextureBacking& image) {
@@ -1143,6 +1254,7 @@ class Translator {
     VkCommandBuffer commands_;
     Pending& pending_;
     bool rendering_ = false;
+    bool storage_written_ = false;  // by draws in the rendering under way
     VkExtent2D extent_{};
     struct Before {  // an image as it was before this command buffer
         TextureBacking* image = nullptr;

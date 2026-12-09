@@ -175,8 +175,10 @@ class Pool {
 enum class Stage : std::uint8_t {
     kVertex,
     kFragment,
+    kCompute,
 };
-inline constexpr std::uint32_t kStages = 2;
+inline constexpr std::uint32_t kStages = 3;
+inline constexpr std::uint32_t kGraphicsStages = 2;
 inline constexpr std::uint32_t kUniformBuffersPerStage = 14;
 inline constexpr std::uint32_t kTexturesPerStage = 32;
 
@@ -211,32 +213,47 @@ struct StageTexture {
     std::uint32_t binding = 0;
     ViewType type = ViewType::k2D;
 };
+// A storage buffer a translated stage reads (and writes, if `written`) at `binding`: the one bound at
+// `index` of its stage (BindStorageBuffer).
+struct StageStorage {
+    std::uint32_t index = 0;
+    std::uint32_t binding = 0;
+    bool written = false;
+};
 // A stage translated to SPIR-V (biwa::shader), and what it reads.
 struct TranslatedStage {
     std::vector<std::uint32_t> spirv{};
     std::vector<StageUniform> uniforms{};
+    std::vector<StageStorage> storage{};
     std::vector<StageTexture> textures{};
     std::vector<StageConstants> constants{};
     std::vector<std::uint32_t> inputs{};  // a vertex stage's: the vertex attribute locations it reads
 };
 
-// A program: a vertex and a fragment shader, Biwa's own or translated.
+// A program: a vertex and a fragment shader, Biwa's own or translated; or a translated compute
+// shader, which dispatches run.
 class Program {
    public:
     Program(Shader vertex, Shader fragment) : vertex_(vertex), fragment_(fragment) {}
     Program(TranslatedStage vertex, TranslatedStage fragment) : translated_{{std::move(vertex), std::move(fragment)}} {}
+    explicit Program(TranslatedStage compute) : compute_(std::move(compute)) {}
+    // The compute shader, if it is a compute program.
+    [[nodiscard]] const std::optional<TranslatedStage>& compute() const { return compute_; }
     // Biwa's own shaders, if it uses them.
     [[nodiscard]] std::optional<Shader> vertex() const { return vertex_; }
     [[nodiscard]] std::optional<Shader> fragment() const { return fragment_; }
     // The translated stages, vertex then fragment, if it has them.
-    [[nodiscard]] const std::optional<std::array<TranslatedStage, kStages>>& translated() const { return translated_; }
+    [[nodiscard]] const std::optional<std::array<TranslatedStage, kGraphicsStages>>& translated() const {
+        return translated_;
+    }
 
     std::unique_ptr<Backing> backing;  // the device's; only the device touches it
 
    private:
     std::optional<Shader> vertex_;
     std::optional<Shader> fragment_;
-    std::optional<std::array<TranslatedStage, kStages>> translated_;
+    std::optional<std::array<TranslatedStage, kGraphicsStages>> translated_;
+    std::optional<TranslatedStage> compute_;
 };
 
 struct CommandList;
@@ -301,8 +318,25 @@ struct BlitTexture {
 // Orders everything before it before everything after it.
 struct Barrier {};
 // The program later draws use.
+// The program later draws run, or for a compute program, later dispatches.
 struct BindProgram {
     std::shared_ptr<Program> program{};
+};
+inline constexpr std::uint32_t kStorageBuffersPerStage = 16;
+// The storage buffer at `index` of `stage`: `size` bytes of a pool from `offset`, which draws and
+// dispatches read and write as they run.
+struct BindStorageBuffer {
+    Stage stage = Stage::kVertex;
+    std::uint32_t index = 0;
+    std::shared_ptr<Pool> pool{};
+    std::uint64_t offset = 0;
+    std::uint64_t size = 0;
+};
+// Runs the bound compute program's workgroups: x by y by z of them.
+struct Dispatch {
+    std::uint32_t x = 1;
+    std::uint32_t y = 1;
+    std::uint32_t z = 1;
 };
 // The uniform buffer at `index` of `stage`: `size` bytes of a pool from `offset`, read when draws
 // run.
@@ -423,9 +457,9 @@ struct Call {
 };
 
 using Command = std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer,
-                             ClearTexture, BlitTexture, Barrier, BindProgram, BindUniformBuffer, BindTexture,
-                             SetViewport, SetDepthRange, SetDepthState, SetScissor, SetVertexAttributes,
-                             SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Call>;
+                             ClearTexture, BlitTexture, Barrier, BindProgram, BindUniformBuffer, BindStorageBuffer,
+                             BindTexture, SetViewport, SetDepthRange, SetDepthState, SetScissor, SetVertexAttributes,
+                             SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};
