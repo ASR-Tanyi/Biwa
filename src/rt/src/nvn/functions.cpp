@@ -1527,7 +1527,17 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
     const shader::DepthMode depth = state.Get<Device>(Kind::kDevice, device, function).depth_mode == kNearIsZero
                                         ? shader::DepthMode::kNearIsZero
                                         : shader::DepthMode::kNearIsMinusW;
-    Result<std::vector<shader::Translated>> program = shader::TranslateProgram(codes, depth);
+    // Translated for the device's float controls, or none without one (it would never run).
+    shader::FloatControls floats;
+    if (const gpu::Device* made = state.GpuIfAny(); made != nullptr) {
+        const gpu::FloatControls& controls = made->float_controls();
+        floats = {.denorm_flush_32 = controls.denorm_flush_32,
+                  .denorm_preserve_32 = controls.denorm_preserve_32,
+                  .signed_zero_inf_nan_32 = controls.signed_zero_inf_nan_32,
+                  .separate_denorms = controls.separate_denorms,
+                  .separate_rounding = controls.separate_rounding};
+    }
+    Result<std::vector<shader::Translated>> program = shader::TranslateProgram(codes, depth, floats);
     if (!program) {
         Stop(std::format("{}: {}", function, program.error().message()));
     }

@@ -160,7 +160,7 @@ std::shared_ptr<gpu::Pool> State::DriverPool(gpu::Stage stage) {
     return pool;
 }
 
-gpu::Device& State::Gpu(std::string_view function) {
+gpu::Device* State::GpuIfAny() {
     if (!gpu && gpu_error.empty()) {
         Result<std::unique_ptr<gpu::Device>> made = gpu::Device::Create();
         if (made) {
@@ -170,7 +170,10 @@ gpu::Device& State::Gpu(std::string_view function) {
             gpu_error = made.error().message();
         }
     }
-    if (!gpu) {
+    return gpu.get();
+}
+gpu::Device& State::Gpu(std::string_view function) {
+    if (GpuIfAny() == nullptr) {
         Stop(std::format("{}: {}", function, gpu_error));
     }
     return *gpu;

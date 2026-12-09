@@ -238,6 +238,8 @@ class State {
     // The Vulkan device, made at the first call that needs one (Stop, saying why, when the machine
     // has none; `function` for the report).
     gpu::Device& Gpu(std::string_view function);
+    // The same, made if it can be, or none (for what can go on without one).
+    gpu::Device* GpuIfAny();
     std::unique_ptr<gpu::Device> gpu;  // once made, kept until the run ends
     std::string gpu_error;             // why none could be made
 
