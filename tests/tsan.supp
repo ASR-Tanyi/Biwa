@@ -1,0 +1,7 @@
+# ThreadSanitizer suppressions for the tests (the linux-tsan test preset passes this file).
+#
+# lavapipe, the software Vulkan device the GPU tests run on, is not built with ThreadSanitizer: its
+# threads free what other of its threads allocated, synchronized in ways TSan cannot see, and TSan
+# now and then reports a race in that malloc and free. Races with lavapipe's code on the stack are
+# not Biwa's.
+race:libvulkan_lvp.so

@@ -204,7 +204,10 @@
     {
       "name": "linux-tsan",
       "inherits": "base",
-      "configurePreset": "linux-tsan"
+      "configurePreset": "linux-tsan",
+      "environment": {
+        "TSAN_OPTIONS": "suppressions=${sourceDir}/tests/tsan.supp"
+      }
     },
     {
       "name": "linux-release",
