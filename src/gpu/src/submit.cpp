@@ -1337,8 +1337,15 @@ class Translator {
         image.gpu_written = true;
     }
 
+    // Puts the image in `layout` after its uses so far. An image already there that is written there
+    // (transfers into it, rendering) gets the barrier all the same, so that writes are ordered after
+    // the uses before them (a blit after a clear, rendering again into a target); stores in GENERAL
+    // get theirs after the dispatch or the rendering (StorageWritten).
     void Transition(TextureBacking& image, VkImageLayout layout) {
-        if (image.layout == layout) {
+        const bool written = layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL ||
+                             layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ||
+                             layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        if (image.layout == layout && !written) {
             return;
         }
         Remember(image);
