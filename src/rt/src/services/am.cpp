@@ -149,6 +149,14 @@ class CommonStateGetter final : public ServiceObject {
                 ctx.Out(0, applet_->focus);
                 return;
             }
+            case 66: {  // SetCpuBoostMode(u32): 0 normal, 1 fast load (the CPU boosted while loading),
+                // accepted: the host's CPU runs as it runs
+                const auto mode = ctx.In<std::uint32_t>(0);
+                if (mode > 1) {
+                    StopRequest(std::format("am SetCpuBoostMode({})", mode));
+                }
+                return;
+            }
             case 900:  // SetRequestExitToLibraryAppletAtExecuteNextProgramEnabled: Biwa runs no other program
                 return;
             default:
