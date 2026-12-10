@@ -320,6 +320,84 @@ TEST_F(TextureTest, SamplesABc1Texture) {
     }
 }
 
+// BC7: 8 x 8 texels in 2 x 2 blocks of one colour each, in mode 6 (7-bit endpoints and a bit each
+// below them, 4-bit indices, all 0): white, and red whose green and blue are 1. Read as sRGB, the
+// 1s decode to 0; read linearly, they stay 1.
+TEST_F(TextureTest, SamplesBc7Textures) {
+    const BlockLinear layout{.width = 8, .height = 8, .block = 4, .bytes = 16};
+    const auto block = [](std::uint8_t red, std::uint8_t green_blue) {
+        std::array<std::uint8_t, 16> bytes{};
+        const auto put = [&](std::uint32_t at, std::uint32_t bits, std::uint32_t value) {
+            for (std::uint32_t i = 0; i < bits; ++i) {
+                if (((value >> i) & 1) != 0) {
+                    bytes.at((at + i) / 8) |= static_cast<std::uint8_t>(1U << ((at + i) % 8));
+                }
+            }
+        };
+        put(6, 1, 1);  // mode 6
+        const std::array<std::uint8_t, 4> channels = {red, green_blue, green_blue, 0x7F};
+        for (std::uint32_t channel = 0; channel < 4; ++channel) {
+            put(7 + (channel * 14), 7, channels.at(channel));
+            put(14 + (channel * 14), 7, channels.at(channel));
+        }
+        put(63, 2, 3);  // both endpoints' low bits 1
+        return bytes;
+    };
+    Tile(layout, [&](std::uint32_t x, std::uint32_t y, std::uint32_t /*layer*/) {
+        return (x + y) % 2 == 0 ? block(0x7F, 0x7F) : block(0x7F, 0);
+    });
+    for (const auto& [format, red] : {std::pair{Format::kBc7Srgb, kRed}, std::pair{Format::kBc7Unorm, 0xFF01'01FFU}}) {
+        const auto texture =
+            std::make_shared<Texture>(TextureDesc{.width = 8, .height = 8, .format = format},
+                                      biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout});
+        const biwa::Result<std::uint64_t> number = Draw(Nearest(texture));
+        if (!number && number.error().code() == Errc::kUnsupported) {
+            GTEST_SKIP() << number.error();
+        }
+        ASSERT_TRUE(number) << number.error();
+        for (std::uint32_t y = 0; y < kSize; ++y) {
+            for (std::uint32_t x = 0; x < kSize; ++x) {
+                EXPECT_EQ(Pixel(x, y), ((x / 8) + (y / 8)) % 2 == 0 ? kWhite : red) << x << ", " << y;
+            }
+        }
+    }
+}
+
+// Every BC format, 8 x 8 texels of blocks all zeros, which each decodes to black (of no alpha, or
+// opaque): sampled, its blocks' sizes as the format has them.
+TEST_F(TextureTest, SamplesEveryBcFormat) {
+    for (const auto& [format, bytes] : std::to_array<std::pair<Format, std::uint32_t>>({
+             {Format::kBc1RgbUnorm, 8},
+             {Format::kBc1RgbaUnorm, 8},
+             {Format::kBc1RgbSrgb, 8},
+             {Format::kBc1RgbaSrgb, 8},
+             {Format::kBc2Unorm, 16},
+             {Format::kBc2Srgb, 16},
+             {Format::kBc3Unorm, 16},
+             {Format::kBc3Srgb, 16},
+             {Format::kBc4Unorm, 8},
+             {Format::kBc4Snorm, 8},
+             {Format::kBc5Unorm, 16},
+             {Format::kBc5Snorm, 16},
+             {Format::kBc6hUfloat, 16},
+             {Format::kBc6hSfloat, 16},
+             {Format::kBc7Unorm, 16},
+             {Format::kBc7Srgb, 16},
+         })) {
+        const BlockLinear layout{.width = 8, .height = 8, .block = 4, .bytes = bytes};
+        std::memset(storage_.data() + kTextures, 0, biwa::gpu::LayoutOf(layout).size);
+        const auto texture =
+            std::make_shared<Texture>(TextureDesc{.width = 8, .height = 8, .format = format},
+                                      biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout});
+        const biwa::Result<std::uint64_t> number = Draw(Nearest(texture));
+        if (!number && number.error().code() == Errc::kUnsupported) {
+            GTEST_SKIP() << number.error();
+        }
+        ASSERT_TRUE(number) << static_cast<int>(format) << ": " << number.error();
+        EXPECT_EQ(Pixel(5, 9) & 0x00FF'FFFFU, 0U) << static_cast<int>(format);
+    }
+}
+
 // A texture the GPU drew into is sampled as drawn, not as its storage (still the pattern) holds.
 TEST_F(TextureTest, SamplesWhatTheGpuDrewNotTheStorage) {
     const std::shared_ptr<Texture> texture = PatternTexture(kSize, kSize, 1);

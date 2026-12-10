@@ -323,6 +323,32 @@ VkFormat VulkanFormat(Format format) {
             return VK_FORMAT_BC4_UNORM_BLOCK;
         case Format::kBc5Snorm:
             return VK_FORMAT_BC5_SNORM_BLOCK;
+        case Format::kBc7Unorm:
+            return VK_FORMAT_BC7_UNORM_BLOCK;
+        case Format::kBc7Srgb:
+            return VK_FORMAT_BC7_SRGB_BLOCK;
+        case Format::kBc1RgbUnorm:
+            return VK_FORMAT_BC1_RGB_UNORM_BLOCK;
+        case Format::kBc1RgbaUnorm:
+            return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+        case Format::kBc2Unorm:
+            return VK_FORMAT_BC2_UNORM_BLOCK;
+        case Format::kBc3Unorm:
+            return VK_FORMAT_BC3_UNORM_BLOCK;
+        case Format::kBc1RgbSrgb:
+            return VK_FORMAT_BC1_RGB_SRGB_BLOCK;
+        case Format::kBc2Srgb:
+            return VK_FORMAT_BC2_SRGB_BLOCK;
+        case Format::kBc3Srgb:
+            return VK_FORMAT_BC3_SRGB_BLOCK;
+        case Format::kBc4Snorm:
+            return VK_FORMAT_BC4_SNORM_BLOCK;
+        case Format::kBc5Unorm:
+            return VK_FORMAT_BC5_UNORM_BLOCK;
+        case Format::kBc6hSfloat:
+            return VK_FORMAT_BC6H_SFLOAT_BLOCK;
+        case Format::kBc6hUfloat:
+            return VK_FORMAT_BC6H_UFLOAT_BLOCK;
         case Format::kR8Unorm:
             return VK_FORMAT_R8_UNORM;
         case Format::kR32Float:

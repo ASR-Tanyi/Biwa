@@ -634,16 +634,29 @@ struct FormatInfo {
     std::uint32_t bytes = 4;
 };
 constexpr auto kFormats = std::to_array<FormatInfo>({
-    {.nvn = 1, .gpu = gpu::Format::kR8Unorm, .bytes = 1},                   // R8
-    {.nvn = 10, .gpu = gpu::Format::kR32Float},                             // R32F
-    {.nvn = 46, .gpu = gpu::Format::kRgba32Float, .bytes = 16},             // RGBA32F
-    {.nvn = 37, .gpu = gpu::Format::kRgba8Unorm},                           // RGBA8
-    {.nvn = 53, .gpu = gpu::Format::kDepth24Stencil8},                      // DEPTH24_STENCIL8
-    {.nvn = 56, .gpu = gpu::Format::kRgba8Srgb},                            // RGBA8_SRGB
-    {.nvn = 63, .gpu = gpu::Format::kR11G11B10Float},                       // R11G11B10F
-    {.nvn = 70, .gpu = gpu::Format::kBc1RgbaSrgb, .block = 4, .bytes = 8},  // RGBA_DXT1_SRGB
-    {.nvn = 73, .gpu = gpu::Format::kBc4Unorm, .block = 4, .bytes = 8},     // RGTC1_UNORM
-    {.nvn = 76, .gpu = gpu::Format::kBc5Snorm, .block = 4, .bytes = 16},    // RGTC2_SNORM
+    {.nvn = 1, .gpu = gpu::Format::kR8Unorm, .bytes = 1},                    // R8
+    {.nvn = 10, .gpu = gpu::Format::kR32Float},                              // R32F
+    {.nvn = 46, .gpu = gpu::Format::kRgba32Float, .bytes = 16},              // RGBA32F
+    {.nvn = 37, .gpu = gpu::Format::kRgba8Unorm},                            // RGBA8
+    {.nvn = 53, .gpu = gpu::Format::kDepth24Stencil8},                       // DEPTH24_STENCIL8
+    {.nvn = 56, .gpu = gpu::Format::kRgba8Srgb},                             // RGBA8_SRGB
+    {.nvn = 63, .gpu = gpu::Format::kR11G11B10Float},                        // R11G11B10F
+    {.nvn = 65, .gpu = gpu::Format::kBc1RgbUnorm, .block = 4, .bytes = 8},   // RGB_DXT1
+    {.nvn = 66, .gpu = gpu::Format::kBc1RgbaUnorm, .block = 4, .bytes = 8},  // RGBA_DXT1
+    {.nvn = 67, .gpu = gpu::Format::kBc2Unorm, .block = 4, .bytes = 16},     // RGBA_DXT3
+    {.nvn = 68, .gpu = gpu::Format::kBc3Unorm, .block = 4, .bytes = 16},     // RGBA_DXT5
+    {.nvn = 69, .gpu = gpu::Format::kBc1RgbSrgb, .block = 4, .bytes = 8},    // RGB_DXT1_SRGB
+    {.nvn = 70, .gpu = gpu::Format::kBc1RgbaSrgb, .block = 4, .bytes = 8},   // RGBA_DXT1_SRGB
+    {.nvn = 71, .gpu = gpu::Format::kBc2Srgb, .block = 4, .bytes = 16},      // RGBA_DXT3_SRGB
+    {.nvn = 72, .gpu = gpu::Format::kBc3Srgb, .block = 4, .bytes = 16},      // RGBA_DXT5_SRGB
+    {.nvn = 73, .gpu = gpu::Format::kBc4Unorm, .block = 4, .bytes = 8},      // RGTC1_UNORM
+    {.nvn = 74, .gpu = gpu::Format::kBc4Snorm, .block = 4, .bytes = 8},      // RGTC1_SNORM
+    {.nvn = 75, .gpu = gpu::Format::kBc5Unorm, .block = 4, .bytes = 16},     // RGTC2_UNORM
+    {.nvn = 76, .gpu = gpu::Format::kBc5Snorm, .block = 4, .bytes = 16},     // RGTC2_SNORM
+    {.nvn = 77, .gpu = gpu::Format::kBc7Unorm, .block = 4, .bytes = 16},     // BPTC_UNORM
+    {.nvn = 78, .gpu = gpu::Format::kBc7Srgb, .block = 4, .bytes = 16},      // BPTC_UNORM_SRGB
+    {.nvn = 79, .gpu = gpu::Format::kBc6hSfloat, .block = 4, .bytes = 16},   // BPTC_SFLOAT
+    {.nvn = 80, .gpu = gpu::Format::kBc6hUfloat, .block = 4, .bytes = 16},   // BPTC_UFLOAT
 });
 // An NVN format Biwa knows; stops at any other.
 const FormatInfo& FormatOf(std::uint32_t format, std::string_view function) {

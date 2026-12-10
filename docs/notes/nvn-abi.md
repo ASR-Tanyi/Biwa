@@ -264,8 +264,12 @@ Confirmed against NVN:
   `NVN_FORMAT_RGBA32F` = 46 (16 bytes a texel), `NVN_FORMAT_RGBA8_SRGB` = 56,
   `NVN_FORMAT_R11G11B10F` = 63, `NVN_FORMAT_DEPTH24_STENCIL8` = 53 (made, not yet drawn with),
   `NVN_FORMAT_RGBA_DXT1_SRGB` = 70,
-  `NVN_FORMAT_RGTC1_UNORM` = 73, `NVN_FORMAT_RGTC2_SNORM` = 76 (BC1, BC4 and BC5: made, not yet
-  sampled; their sizes match a retail game's packages),
+  `NVN_FORMAT_RGTC1_UNORM` = 73, `NVN_FORMAT_RGTC2_SNORM` = 76 (their sizes match a retail game's
+  packages); the BC formats in order from `NVN_FORMAT_RGB_DXT1` = 65 to `NVN_FORMAT_BPTC_UFLOAT` = 80:
+  `RGB_DXT1`, `RGBA_DXT1`, `RGBA_DXT3`, `RGBA_DXT5` and their `_SRGB` forms (BC1, BC1, BC2, BC3),
+  `RGTC1_UNORM`/`_SNORM` (BC4), `RGTC2_UNORM`/`_SNORM` (BC5), `BPTC_UNORM`/`_UNORM_SRGB` (BC7),
+  `BPTC_SFLOAT`/`_UFLOAT` (BC6H): 8 bytes a 4 x 4 block for BC1 and BC4, 16 for the others (a retail
+  game loads BC5 and BC7 sRGB textures),
   `NVN_TEXTURE_TARGET_2D` = 1,
   `NVN_DEPTH_FUNC_LESS` = 2 (a depth-stencil state's default).
 

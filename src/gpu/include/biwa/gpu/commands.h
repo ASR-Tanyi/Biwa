@@ -40,8 +40,7 @@ class Backing {
 // kRgba8Srgb; shaders read and write linear values), kR11G11B10Float's unsigned floats packed in
 // one 32-bit word, R in the low 11 bits, G in the next 11, B in the top 10, or depth and stencil
 // (kDepth24Stencil8). 1 byte a texel: R (kR8Unorm). Or blocks of 4 x 4 texels, compressed as BC1
-// (RGBA, sRGB-encoded), BC4 (R) and BC5 (RG, signed). No submission handles depth-stencil or
-// compressed textures yet.
+// as BC1 to BC7 (Vulkan's BC formats of the same names).
 enum class Format : std::uint8_t {
     kRgba8Unorm,
     kRgba8Srgb,
@@ -53,6 +52,19 @@ enum class Format : std::uint8_t {
     kR8Unorm,
     kR32Float,
     kRgba32Float,
+    kBc7Unorm,
+    kBc7Srgb,
+    kBc1RgbUnorm,
+    kBc1RgbaUnorm,
+    kBc2Unorm,
+    kBc3Unorm,
+    kBc1RgbSrgb,
+    kBc2Srgb,
+    kBc3Srgb,
+    kBc4Snorm,
+    kBc5Unorm,
+    kBc6hSfloat,
+    kBc6hUfloat,
 };
 
 // A texel's bytes in a format of single texels; 0 for a compressed format.
@@ -65,6 +77,19 @@ constexpr std::uint32_t TexelBytes(Format format) {
         case Format::kBc1RgbaSrgb:
         case Format::kBc4Unorm:
         case Format::kBc5Snorm:
+        case Format::kBc7Unorm:
+        case Format::kBc7Srgb:
+        case Format::kBc1RgbUnorm:
+        case Format::kBc1RgbaUnorm:
+        case Format::kBc2Unorm:
+        case Format::kBc3Unorm:
+        case Format::kBc1RgbSrgb:
+        case Format::kBc2Srgb:
+        case Format::kBc3Srgb:
+        case Format::kBc4Snorm:
+        case Format::kBc5Unorm:
+        case Format::kBc6hSfloat:
+        case Format::kBc6hUfloat:
             return 0;
         case Format::kRgba8Unorm:
         case Format::kRgba8Srgb:

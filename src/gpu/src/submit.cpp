@@ -93,6 +93,19 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
         case Format::kBc1RgbaSrgb:
         case Format::kBc4Unorm:
         case Format::kBc5Snorm:
+        case Format::kBc7Unorm:
+        case Format::kBc7Srgb:
+        case Format::kBc1RgbUnorm:
+        case Format::kBc1RgbaUnorm:
+        case Format::kBc2Unorm:
+        case Format::kBc3Unorm:
+        case Format::kBc1RgbSrgb:
+        case Format::kBc2Srgb:
+        case Format::kBc3Srgb:
+        case Format::kBc4Snorm:
+        case Format::kBc5Unorm:
+        case Format::kBc6hSfloat:
+        case Format::kBc6hUfloat:
             if (!core->bc) {
                 return Fail(Errc::kUnsupported, "BC-compressed textures, which the device does not sample");
             }
