@@ -48,8 +48,10 @@ constexpr std::uint32_t kTarget3D = 2;
 constexpr std::uint32_t kTarget2DArray = 4;
 constexpr std::uint32_t kTargetCubemap = 8;
 constexpr std::uint32_t kTargetCubemapArray = 9;
-constexpr std::uint32_t kLinearFlags = 0x10 | 0x40;  // NVN_TEXTURE_FLAGS_LINEAR, LINEAR_RENDER_TARGET
-constexpr std::uint32_t kImageFlag = 0x4;            // NVN_TEXTURE_FLAGS_IMAGE: it may be bound as an image
+constexpr std::uint32_t kLinearFlag = 0x10;              // NVN_TEXTURE_FLAGS_LINEAR: rows a stride apart
+constexpr std::uint32_t kLinearRenderTargetFlag = 0x40;  // NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET
+constexpr std::uint32_t kLinearStrideAlignment = 32;     // LINEAR_TEXTURE_STRIDE_ALIGNMENT, as the device reports it
+constexpr std::uint32_t kImageFlag = 0x4;                // NVN_TEXTURE_FLAGS_IMAGE: it may be bound as an image
 // Block-linear layout: GOBs of 64 bytes by 8 rows, stacked into blocks up to 16 GOBs (log2 4) high
 // and, for a 3D texture, up to 32 slices (log2 5) deep.
 constexpr std::uint8_t kMaxBlockHeight = 4;
@@ -606,6 +608,16 @@ void TextureBuilderSetFlags(Nvn& /*nvn*/, Address builder, std::int32_t flags) {
     settings.flags = static_cast<std::uint32_t>(flags);
     StoreTexture(builder, settings);
 }
+// A linear texture's stride: its bytes from row to row.
+void TextureBuilderSetStride(Nvn& /*nvn*/, Address builder, std::int64_t stride) {
+    if (stride < 0 || stride > std::int64_t{0xFFFFFFFF}) {
+        Stop(std::format("nvnTextureBuilderSetStride: stride {}", stride));
+    }
+    TextureSettings settings = LoadTexture(builder);
+    settings.stride = static_cast<std::uint32_t>(stride);
+    StoreTexture(builder, settings);
+}
+std::int64_t TextureBuilderGetStride(Nvn& /*nvn*/, Address builder) { return LoadTexture(builder).stride; }
 void TextureBuilderSetStorage(Nvn& /*nvn*/, Address builder, Address pool, std::int64_t offset) {
     TextureSettings settings = LoadTexture(builder);
     settings.pool = pool;
@@ -659,8 +671,20 @@ gpu::BlockLinear BlockLinearOf(const TextureSettings& settings, std::string_view
     if (volume && settings.packaged_block_height != 0) {
         Stop(std::format("{}: packaged 3D textures' layout is not known yet", function));
     }
-    if ((settings.flags & kLinearFlags) != 0) {
-        Stop(std::format("{}: linear (pitch) textures' storage is not known yet", function));
+    if ((settings.flags & kLinearRenderTargetFlag) != 0) {
+        Stop(std::format("{}: linear render targets are not drawn to yet", function));
+    }
+    if ((settings.flags & kLinearFlag) != 0) {
+        // Rows of blocks a stride apart: one level of a 2D texture (Biwa's layout holds its size).
+        const std::uint64_t row_bytes =
+            std::uint64_t{(settings.width + format.block - 1) / format.block} * format.bytes;
+        if (settings.target != kTarget2D || std::max(settings.levels, 1U) != 1 || settings.stride < row_bytes ||
+            settings.stride % kLinearStrideAlignment != 0) {
+            Stop(std::format("{}: a linear texture of target {}, {} levels, {} x {} of format {}, stride {:#x}",
+                             function, settings.target, settings.levels, settings.width, settings.height,
+                             settings.format, settings.stride));
+        }
+        return {.width = settings.width, .height = settings.height, .block = format.block, .bytes = format.bytes};
     }
     const std::uint64_t rows = (settings.height + format.block - 1) / format.block;
     return {.width = settings.width,
@@ -676,7 +700,12 @@ gpu::BlockLinear BlockLinearOf(const TextureSettings& settings, std::string_view
             .block_depth = volume ? gpu::FitBlockDepth(kMaxBlockDepth, std::max(settings.depth, 1U)) : std::uint8_t{0}};
 }
 std::uint64_t TextureStorageSize(const TextureSettings& settings, std::string_view function) {
-    return AlignUp(gpu::LayoutOf(BlockLinearOf(settings, function)).size, kTextureAlignment);
+    const gpu::BlockLinear layout = BlockLinearOf(settings, function);
+    if ((settings.flags & kLinearFlag) != 0) {
+        return AlignUp(std::uint64_t{settings.stride} * ((layout.height + layout.block - 1) / layout.block),
+                       kTextureAlignment);
+    }
+    return AlignUp(gpu::LayoutOf(layout).size, kTextureAlignment);
 }
 
 std::uint64_t TextureBuilderGetStorageSize(Nvn& /*nvn*/, Address builder) {
@@ -691,18 +720,22 @@ std::int32_t TextureInitialize(Nvn& nvn, Address texture, Address builder) {
     const std::uint64_t size = TextureStorageSize(settings, "nvnTextureInitialize");
     const MemoryPool& pool = PoolRange(StateOf(nvn), settings.pool, settings.offset, size, "nvnTextureInitialize");
     const gpu::BlockLinear layout = BlockLinearOf(settings, "nvnTextureInitialize");
-    StateOf(nvn).Add(Kind::kTexture, texture,
-                     Texture{.settings = settings,
-                             .address = pool.storage + settings.offset,
-                             .gpu = std::make_shared<gpu::Texture>(
-                                 gpu::TextureDesc{.width = settings.width,
-                                                  .height = settings.height,
-                                                  .format = TextureFormat(settings.format, "nvnTextureInitialize"),
-                                                  .levels = layout.levels,
-                                                  .layers = layout.layers,
-                                                  .depth = settings.target == kTarget3D ? layout.depth : 0U,
-                                                  .storage = (settings.flags & kImageFlag) != 0},
-                                 gpu::TextureStorage{.pool = pool.gpu, .offset = settings.offset, .layout = layout})});
+    StateOf(nvn).Add(
+        Kind::kTexture, texture,
+        Texture{.settings = settings,
+                .address = pool.storage + settings.offset,
+                .gpu = std::make_shared<gpu::Texture>(
+                    gpu::TextureDesc{.width = settings.width,
+                                     .height = settings.height,
+                                     .format = TextureFormat(settings.format, "nvnTextureInitialize"),
+                                     .levels = layout.levels,
+                                     .layers = layout.layers,
+                                     .depth = settings.target == kTarget3D ? layout.depth : 0U,
+                                     .storage = (settings.flags & kImageFlag) != 0},
+                    gpu::TextureStorage{.pool = pool.gpu,
+                                        .offset = settings.offset,
+                                        .layout = layout,
+                                        .pitch = (settings.flags & kLinearFlag) != 0 ? settings.stride : 0U})});
     return 1;
 }
 void TextureFinalize(Nvn& nvn, Address texture) {
@@ -2468,8 +2501,21 @@ void WriteTexels(Nvn& nvn, Address texture, Address view, Address region, Addres
                         sem_host(data + (image * image_step) + (row * row_step)), row_bytes);
         }
     }
-    const gpu::Layout layout = gpu::LayoutOf(tiled);
     const std::span<std::byte> bytes = storage.pool->storage().subspan(storage.offset);
+    if (storage.pitch != 0) {  // a linear texture's rows, a pitch apart (one level, one layer)
+        const std::uint64_t start = (std::uint64_t{x} / block * tiled.bytes);
+        const std::uint64_t texture_columns = (tiled.width + block - 1) / block;
+        const std::uint64_t texture_rows = (tiled.height + block - 1) / block;
+        if ((x / block) + columns > texture_columns || (y / block) + rows > texture_rows) {
+            past();
+        }
+        for (std::uint64_t row = 0; row < rows; ++row) {
+            std::memcpy(bytes.data() + ((y / block) + row) * storage.pitch + start, linear.data() + (row * row_bytes),
+                        row_bytes);
+        }
+        return;
+    }
+    const gpu::Layout layout = gpu::LayoutOf(tiled);
     gpu::Region box{.x = x / block,
                     .y = y / block,
                     .width = static_cast<std::uint32_t>(columns),
@@ -3038,6 +3084,8 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnTextureBuilderSetFlags", TextureBuilderSetFlags),
     BIWA_NVN("nvnTextureBuilderSetPackagedTextureLayout", TextureBuilderSetPackagedTextureLayout),
     BIWA_NVN("nvnTextureBuilderSetStorage", TextureBuilderSetStorage),
+    BIWA_NVN("nvnTextureBuilderSetStride", TextureBuilderSetStride),
+    BIWA_NVN("nvnTextureBuilderGetStride", TextureBuilderGetStride),
     BIWA_NVN("nvnTextureBuilderGetStorageSize", TextureBuilderGetStorageSize),
     BIWA_NVN("nvnTextureBuilderGetStorageAlignment", TextureBuilderGetStorageAlignment),
     BIWA_NVN("nvnTextureInitialize", TextureInitialize),

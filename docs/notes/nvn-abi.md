@@ -105,7 +105,12 @@ overwrites its stack.
   of bound textures. Every offset a retail game's shaders use is 0x20 + 8n, n up to 27: Biwa takes
   the handle bound at index n to be at 0x20 + 8n (from the shaders alone; to be confirmed against
   the game's first textured draw).
-- Textures in a storage flagged `LINEAR` or `LINEAR_RENDER_TARGET` (pitch, not block-linear) stop.
+- A texture flagged `LINEAR` (0x10) is pitch, not block-linear: rows of blocks `nvnTextureBuilderSetStride`
+  bytes apart, its storage size the stride times its rows (aligned as other textures). Biwa takes it
+  for one level of a 2D texture whose stride holds a row and is a multiple of the 32 bytes the device
+  reports as `LINEAR_TEXTURE_STRIDE_ALIGNMENT`; others stop, as do textures flagged
+  `LINEAR_RENDER_TARGET` (0x40). A retail game makes one: 1024 × 2048 `R8`, stride 0x400,
+  flagged `LINEAR | IMAGE`. `nvnTextureWriteTexels` writes into its rows.
 - `NVNcommandHandle` names a recorded command list in the runtime; the game may submit it many
   times and from other command buffers (`nvnCommandBufferCallCommands`).
 

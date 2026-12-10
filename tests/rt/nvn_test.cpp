@@ -1345,6 +1345,68 @@ TEST_F(NvnTest, WritesTexelsIntoTexturesStorage) {
               "4 x 4 x 4");
 }
 
+// A linear texture: rows a stride apart, sized by it, the GPU's texture told the stride; the CPU's
+// texels go into its rows. The stride must hold a row and be aligned as the device reports; linear
+// render targets and linear textures of other targets or more levels stop.
+TEST_F(NvnTest, LaysLinearTexturesOutInRows) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t builder = At(0x880);
+    Call("nvnTextureBuilderSetDevice", {builder, device});
+    Call("nvnTextureBuilderSetDefaults", {builder});
+    Call("nvnTextureBuilderSetFlags", {builder, 0x14});  // LINEAR, IMAGE
+    Call("nvnTextureBuilderSetFormat", {builder, 1});    // R8
+    Call("nvnTextureBuilderSetSize2D", {builder, 40, 10});
+    Call("nvnTextureBuilderSetStride", {builder, 0x40});
+    EXPECT_EQ(Call("nvnTextureBuilderGetStride", {builder}), 0x40U);
+    Call("nvnTextureBuilderSetStorage", {builder, pool, 0x1000});
+    EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), 0x400U);  // 10 rows of 0x40, aligned
+    const std::uint64_t texture = At(0xB00);
+    ASSERT_EQ(Call("nvnTextureInitialize", {texture, builder}), 1U);
+    const std::optional<biwa::gpu::TextureStorage>& storage = GpuTexture(texture)->storage();
+    ASSERT_TRUE(storage.has_value());
+    if (!storage) {
+        return;
+    }
+    EXPECT_EQ(storage->pitch, 0x40U);
+    EXPECT_EQ(storage->offset, 0x1000U);
+
+    // 3 x 2 texels at (5, 4), from rows 3 bytes apart: each row at its place in its row.
+    const std::uint64_t region = At(0xB80);
+    const std::array<std::int32_t, 6> box{5, 4, 0, 3, 2, 1};
+    for (std::size_t i = 0; i < box.size(); ++i) {
+        sem_write(region + (4 * i), 4, static_cast<std::uint32_t>(box.at(i)));
+    }
+    const std::uint64_t data = At(0xC00);
+    sem_write(data, 8, 0x0000'0605'0403'0201ULL);
+    Call("nvnTextureWriteTexels", {texture, 0, region, data});
+    const auto* const bytes = static_cast<const std::uint8_t*>(sem_host(kPoolStorage + 0x1000));
+    EXPECT_EQ(bytes[(4 * 0x40) + 5], 1);
+    EXPECT_EQ(bytes[(4 * 0x40) + 7], 3);
+    EXPECT_EQ(bytes[(5 * 0x40) + 5], 4);
+    EXPECT_EQ(bytes[(5 * 0x40) + 7], 6);
+    EXPECT_EQ(bytes[(4 * 0x40) + 8], 0);
+    const std::array<std::int32_t, 6> past{38, 0, 0, 3, 1, 1};
+    for (std::size_t i = 0; i < past.size(); ++i) {
+        sem_write(region + (4 * i), 4, static_cast<std::uint32_t>(past.at(i)));
+    }
+    EXPECT_EQ(Stops("nvnTextureWriteTexels", {texture, 0, region, data}),
+              "[nvn] nvnTextureWriteTexels: a region of 3 x 1 x 1 at (38, 0, 0) of level 0, layer 0 of a texture of "
+              "40 x 10 x 1");
+
+    Call("nvnTextureBuilderSetStride", {builder, 0x20});  // shorter than a row
+    EXPECT_EQ(Stops("nvnTextureBuilderGetStorageSize", {builder}),
+              "[nvn] nvnTextureBuilderGetStorageSize: a linear texture of target 1, 1 levels, 40 x 10 of format 1, "
+              "stride 0x20");
+    Call("nvnTextureBuilderSetStride", {builder, 0x50});  // not aligned to 32
+    EXPECT_EQ(Stops("nvnTextureBuilderGetStorageSize", {builder}),
+              "[nvn] nvnTextureBuilderGetStorageSize: a linear texture of target 1, 1 levels, 40 x 10 of format 1, "
+              "stride 0x50");
+    Call("nvnTextureBuilderSetFlags", {builder, 0x50});  // LINEAR, LINEAR_RENDER_TARGET
+    EXPECT_EQ(Stops("nvnTextureBuilderGetStorageSize", {builder}),
+              "[nvn] nvnTextureBuilderGetStorageSize: linear render targets are not drawn to yet");
+}
+
 // ZCull, which Biwa does not do: a texture's ZCull data is a page, and saving and restoring it
 // records nothing.
 TEST_F(NvnTest, KeepsNoZCullData) {
