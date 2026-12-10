@@ -1172,7 +1172,7 @@ gpu::ViewDesc ViewDescOf(const TextureSettings& texture, Address view, std::stri
 
 // A sampler's settings as the GPU samples with them (NVNminFilter, NVNmagFilter, NVNwrapMode,
 // NVNcompareMode and NVNcompareFunc). Stops at what Biwa does not sample with yet: reduction, the
-// wrap modes GL's clamp and the mirrored clamps.
+// wrap modes GL's clamp and the mirrored clamps but MIRROR_CLAMP_TO_EDGE.
 gpu::SamplerDesc SamplerDescOf(const SamplerSettings& settings, std::string_view function) {
     constexpr std::uint8_t kCompareRToTexture = 1;  // NVN_COMPARE_MODE_COMPARE_R_TO_TEXTURE
     constexpr std::uint8_t kCompareNever = 1;       // NVN_COMPARE_FUNC_NEVER .. ALWAYS (8): Vulkan's + 1
@@ -1202,6 +1202,9 @@ gpu::SamplerDesc SamplerDescOf(const SamplerSettings& settings, std::string_view
         switch (settings.wrap.at(i)) {
             case 1:  // REPEAT
                 desc.wrap.at(i) = gpu::Wrap::kRepeat;
+                break;
+            case 3:  // MIRROR_CLAMP_TO_EDGE
+                desc.wrap.at(i) = gpu::Wrap::kMirrorClampToEdge;
                 break;
             case 5:  // CLAMP_TO_BORDER
                 desc.wrap.at(i) = gpu::Wrap::kClampToBorder;

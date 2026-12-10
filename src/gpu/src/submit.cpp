@@ -1264,6 +1264,9 @@ class Translator {
             }
             return VK_SAMPLER_ADDRESS_MODE_REPEAT;
         };
+        if (!impl_.core->mirror_clamp && std::ranges::contains(desc.wrap, Wrap::kMirrorClampToEdge)) {
+            return Fail(Errc::kUnsupported, "mirror-clamp-to-edge wrap, which the device does not sample with");
+        }
         if (desc.border != std::array<float, 4>{}) {
             return Fail(Errc::kUnsupported, "border colours other than transparent black");
         }

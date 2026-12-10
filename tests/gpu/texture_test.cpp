@@ -216,6 +216,24 @@ TEST_F(TextureTest, SamplesABlockLinearTexture) {
     }
 }
 
+// Mirror-clamp-to-edge wrap: u from -1 to 1 across the target samples the texture mirrored left
+// of 0, texel 15 - 2x for pixel x, then as it is (where the device samples with it).
+TEST_F(TextureTest, SamplesMirroredAndClampedToTheEdge) {
+    Put(kVertices, std::array<float, 16>{-1.0F, -1.0F, -1.0F, 0.0F, 1.0F, -1.0F, 1.0F, 0.0F, -1.0F, 1.0F, -1.0F, 1.0F,
+                                         1.0F, 1.0F, 1.0F, 1.0F});
+    BindTexture bind = Nearest(PatternTexture(kSize, kSize, 1));
+    bind.sampler.wrap[0] = biwa::gpu::Wrap::kMirrorClampToEdge;
+    const biwa::Result<std::uint64_t> number = Draw(bind);
+    if (!number && number.error().code() == Errc::kUnsupported) {
+        GTEST_SKIP() << number.error();
+    }
+    ASSERT_TRUE(number) << number.error();
+    for (std::uint32_t x = 0; x < kSize; ++x) {
+        const std::uint32_t texel = x < kSize / 2 ? 15 - (2 * x) : (2 * x) - 15;
+        EXPECT_EQ(Pixel(x, 3), Pattern(texel, 3, 0)) << x;
+    }
+}
+
 // A view of layer 2 of a 3-layer texture, as 2D; and the storage changed after a draw is uploaded
 // again for the next (its bytes are still the texture's).
 TEST_F(TextureTest, SamplesALayerAndUploadsChangedStorage) {

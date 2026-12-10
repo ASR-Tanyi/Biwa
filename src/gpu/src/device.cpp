@@ -57,6 +57,7 @@ struct Candidate {
     bool anisotropy = false;  // samplerAnisotropy
     // shaderStorageImageWriteWithoutFormat: translated shaders store to images in their own format
     bool storage_images = false;
+    bool mirror_clamp = false;
     FloatControls float_controls;
 };
 
@@ -103,6 +104,7 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device) {
     candidate.bc = features.features.textureCompressionBC == VK_TRUE;
     candidate.anisotropy = features.features.samplerAnisotropy == VK_TRUE;
     candidate.storage_images = features.features.shaderStorageImageWriteWithoutFormat == VK_TRUE;
+    candidate.mirror_clamp = features12.samplerMirrorClampToEdge == VK_TRUE;
     // Translated shaders declare ImageGatherExtended whatever they do (yuzu's recompiler).
     if (features.features.shaderImageGatherExtended == VK_FALSE) {
         return std::unexpected("no shaderImageGatherExtended");
@@ -292,6 +294,7 @@ Result<std::unique_ptr<Device>> Device::Create() {
                                                 .dynamicRendering = VK_TRUE};
     VkPhysicalDeviceVulkan12Features features12{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                                 .pNext = &features13,
+                                                .samplerMirrorClampToEdge = best->mirror_clamp ? VK_TRUE : VK_FALSE,
                                                 .uniformBufferStandardLayout = VK_TRUE,
                                                 .timelineSemaphore = VK_TRUE};
     // Robust buffer access: a game's draw that reads past its vertex or uniform buffers reads
@@ -324,6 +327,7 @@ Result<std::unique_ptr<Device>> Device::Create() {
     core->bc = best->bc;
     core->max_anisotropy = best->anisotropy ? best->properties.limits.maxSamplerAnisotropy : 1.0F;
     core->storage_images = best->storage_images;
+    core->mirror_clamp = best->mirror_clamp;
     core->float_controls = best->float_controls;
     VkFormatProperties d24s8{};
     vkGetPhysicalDeviceFormatProperties(core->physical, VK_FORMAT_D24_UNORM_S8_UINT, &d24s8);

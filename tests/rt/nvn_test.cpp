@@ -1089,7 +1089,8 @@ TEST_F(NvnTest, RegistersAndBindsTexturesThroughTheirViews) {
     Call("nvnSamplerBuilderSetDevice", {sampler_builder, device});
     Call("nvnSamplerBuilderSetDefaults", {sampler_builder});
     Call("nvnSamplerBuilderSetMinMagFilter", {sampler_builder, 3, 0});  // LINEAR_MIPMAP_NEAREST, NEAREST
-    Call("nvnSamplerBuilderSetWrapMode", {sampler_builder, 7, 6, 1});   // CLAMP_TO_EDGE, MIRRORED_REPEAT, REPEAT
+    Call("nvnSamplerBuilderSetWrapMode",
+         {sampler_builder, 7, 6, 3});  // CLAMP_TO_EDGE, MIRRORED_REPEAT, MIRROR_CLAMP_TO_EDGE
     const std::uint64_t sampler = At(0xC80);
     ASSERT_EQ(Call("nvnSamplerInitialize", {sampler, sampler_builder}), 1U);
     const std::uint64_t samplers = At(0xD00);
@@ -1100,8 +1101,8 @@ TEST_F(NvnTest, RegistersAndBindsTexturesThroughTheirViews) {
     EXPECT_EQ(filtering.min, biwa::gpu::Filter::kLinear);
     EXPECT_EQ(filtering.mag, biwa::gpu::Filter::kNearest);
     EXPECT_EQ(filtering.mip, biwa::gpu::Filter::kNearest);
-    EXPECT_EQ(filtering.wrap,
-              (std::array{biwa::gpu::Wrap::kClampToEdge, biwa::gpu::Wrap::kMirroredRepeat, biwa::gpu::Wrap::kRepeat}));
+    EXPECT_EQ(filtering.wrap, (std::array{biwa::gpu::Wrap::kClampToEdge, biwa::gpu::Wrap::kMirroredRepeat,
+                                          biwa::gpu::Wrap::kMirrorClampToEdge}));
     // A shadow sampler: COMPARE_R_TO_TEXTURE with LESS (NVN's 2, one past Vulkan's).
     Call("nvnSamplerBuilderSetCompare", {sampler_builder, 1, 2});
     const std::uint64_t shadow = At(0xD80);
