@@ -935,6 +935,9 @@ class Translator {
                 }
             } else {
                 bound = state.textures.at(static_cast<std::uint32_t>(sampled.stage)).at(sampled.texture.index);
+                if (!bound && !sampled.texture.depth) {
+                    bound = ZeroTexture(sampled.texture.type);
+                }
             }
             if (!bound) {
                 return Fail(Errc::kInvalidArgument,
@@ -1187,6 +1190,23 @@ class Translator {
     // A texture whose texels are still its storage's: uploaded, untiled level by level and layer by
     // layer through a staging buffer, unless its storage's bytes are what was uploaded last.
     // A depth-stencil texture's texels are the GPU's from the start: Biwa does not convert a game's.
+    // What a shader samples where no texture is bound: zeros, as a texture of one zero texel seen as
+    // the shader's type (the console's GPU reads the handle its driver leaves there, which a game's
+    // shader may sample on a path it does not use).
+    BindTexture ZeroTexture(ViewType type) {
+        const bool volume = type == ViewType::k3D;
+        std::shared_ptr<Texture>& zero = volume ? impl_.zero_volume : impl_.zero_layers;
+        if (!zero) {
+            constexpr std::uint32_t kLayers = 6;
+            const BlockLinear layout{.layers = volume ? 1 : kLayers};
+            zero = std::make_shared<Texture>(
+                TextureDesc{.width = 1, .height = 1, .layers = layout.layers, .depth = volume ? 1U : 0U},
+                TextureStorage{.pool = std::make_shared<Pool>(LayoutOf(layout).size), .layout = layout});
+        }
+        const bool cube = type == ViewType::kCube || type == ViewType::kCubeArray;
+        return BindTexture{.texture = zero, .view = {.type = type, .layers = cube ? zero->desc().layers : 1}};
+    }
+
     Status Upload(Texture& texture, TextureBacking& image) {
         if (image.gpu_written || !texture.storage() || (image.aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0) {
             return {};

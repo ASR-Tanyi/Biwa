@@ -410,12 +410,21 @@ TEST_F(TextureTest, SamplesWhatTheGpuDrewNotTheStorage) {
     EXPECT_EQ(Pixel(9, 12), kGreen);
 }
 
-TEST_F(TextureTest, RefusesDrawsWithoutTheTexturesTheProgramSamples) {
+// Where no texture is bound, the program samples zeros.
+TEST_F(TextureTest, SamplesZerosWhereNoTextureIsBound) {
+    ASSERT_TRUE(Draw(Nearest(PatternTexture(kSize, kSize, 1))));
+    EXPECT_NE(Pixel(3, 5), 0U);
+    const biwa::Result<std::uint64_t> number = Draw(BindTexture{.stage = biwa::gpu::Stage::kFragment});
+    ASSERT_TRUE(number) << number.error();
+    EXPECT_EQ(Pixel(3, 5), 0U);
+    EXPECT_EQ(Pixel(15, 0), 0U);
+}
+
+TEST_F(TextureTest, RefusesDrawsSamplingTexturesAsTheyAreNot) {
     const auto refused = [&](const BindTexture& bind) {
         const biwa::Result<std::uint64_t> number = Draw(bind);
         return number ? std::string("submitted") : number.error().message();
     };
-    EXPECT_EQ(refused({.stage = biwa::gpu::Stage::kFragment}), "a draw with no texture at index 0 of stage 1");
     const std::shared_ptr<Texture> texture = PatternTexture(kSize, kSize, 1);
     EXPECT_EQ(refused(Nearest(texture, {.type = ViewType::k2DArray})),
               "a draw sampling texture 0 of stage 1 as type 0, bound as type 1");

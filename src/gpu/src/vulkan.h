@@ -208,6 +208,10 @@ struct Device::Impl {
         std::array<std::array<std::optional<BindImage>, kImagesPerStage>, kStages> images;
     };
     State state;
+    // Zero texels for what shaders sample where no texture is bound, made when first needed: six
+    // layers of one texel (seen as 2D, a 2D array, a cube or a cube array) and a 3D texel.
+    std::shared_ptr<Texture> zero_layers;
+    std::shared_ptr<Texture> zero_volume;
 
     // The frames presented: the last presentation's number and pool (the texels, rows packed), and
     // how many there were.
