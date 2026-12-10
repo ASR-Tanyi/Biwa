@@ -5,10 +5,10 @@
 // read-only with svcMapSharedMemory, player 1 a wired Pro Controller (style, colours, device type),
 // the settings and activations an application sends, and samples biwatest pushes as the input
 // would (one before the memory is mapped): each read back from the newest entry of player 1's
-// full-key ring buffer with its buttons, sticks and sampling number, the ring buffer wrapping
-// around and keeping the 17 newest; the keyboard's and touch screen's ring buffers with their
-// first sample. Returns 0 when all is as the console does it, else the number of the check that
-// failed.
+// full-key ring buffer with its buttons, sticks and sampling number (the entry's sequence word
+// twice it: even, as written whole), the ring buffer wrapping around and keeping the 17 newest; the keyboard's and
+// touch screen's ring buffers with their first sample. Returns 0 when all is as the console does it, else the number of
+// the check that failed.
 
 #include "ipc.h"
 
@@ -82,8 +82,8 @@ int main(void) {
     CHECK(26, Load32(kAt + 0x3E200) == 0 && (Load32(kAt + 0x3E204) & 0xFF) == 1 && Load32(kAt + 0x3E208) == 0 &&
                   (Load32(kAt + 0x3E20C) & 0xFF) == 1);
     CHECK(22, Load64(kFullKey + 8) == kLifoEntries && Load64(kFullKey + 0x18) == 2 && Load64(kFullKey + 0x10) == 2);
-    CHECK(23, Load64(Npad(1)) == 1 && Load64(Npad(1) + 8) == 1 && Load64(Npad(1) + 16) == 0);
-    CHECK(24, Load64(Npad(2)) == 2 && Load64(Npad(2) + 8) == 2 && Load64(Npad(2) + 16) == kButtonX);
+    CHECK(23, Load64(Npad(1)) == 2 && Load64(Npad(1) + 8) == 1 && Load64(Npad(1) + 16) == 0);
+    CHECK(24, Load64(Npad(2)) == 4 && Load64(Npad(2) + 8) == 2 && Load64(Npad(2) + 16) == kButtonX);
     CHECK(25, Load32(Npad(2) + 40) == kConnectedWired);
 
     // What an application sends: activations, the styles and IDs it supports.
@@ -124,7 +124,7 @@ int main(void) {
     const uint64_t tail = Load64(kFullKey + 0x10);
     CHECK(41, tail == 3 && Load64(kFullKey + 0x18) == 3);
     const uint64_t newest = Npad(tail);
-    CHECK(42, Load64(newest) == 3 && Load64(newest + 8) == 3 && Load64(newest + 16) == (kButtonA | kButtonB));
+    CHECK(42, Load64(newest) == 6 && Load64(newest + 8) == 3 && Load64(newest + 16) == (kButtonA | kButtonB));
     CHECK(43, LoadS32(newest + 24) == 1000 && LoadS32(newest + 28) == -2000);
     CHECK(44, LoadS32(newest + 32) == 0x7FFF && LoadS32(newest + 36) == -0x7FFF);
     CHECK(45, Load32(newest + 40) == kConnectedWired);
@@ -135,17 +135,17 @@ int main(void) {
     }
     const uint64_t last = Load64(kFullKey + 0x10);
     CHECK(51, last == (3 + 20) % kLifoEntries && Load64(kFullKey + 0x18) == kLifoEntries);
-    CHECK(52, Load64(Npad(last)) == 23 && Load64(Npad(last) + 16) == 19);
+    CHECK(52, Load64(Npad(last)) == 46 && Load64(Npad(last) + 16) == 19);
     for (uint64_t back = 0; back < kLifoEntries; ++back) {
         const uint64_t entry = Npad((last + kLifoEntries - back) % kLifoEntries);
-        CHECK(53, Load64(entry) == 23 - back && Load64(entry + 8) == 23 - back);
+        CHECK(53, Load64(entry) == 2 * (23 - back) && Load64(entry + 8) == 23 - back);
     }
 
     // The keyboard's and touch screen's ring buffers: one sample each.
     CHECK(60, Load64(kKeyboard + 8) == kLifoEntries && Load64(kKeyboard + 0x18) == 1);
-    CHECK(61, Load64(kKeyboard + 0x20 + (Load64(kKeyboard + 0x10) * kKeyboardEntry)) == 1);
+    CHECK(61, Load64(kKeyboard + 0x20 + (Load64(kKeyboard + 0x10) * kKeyboardEntry)) == 2);
     CHECK(62, Load64(kTouch + 8) == kLifoEntries && Load64(kTouch + 0x18) == 1);
-    CHECK(63, Load64(kTouch + 0x20 + (Load64(kTouch + 0x10) * kTouchEntry)) == 1);
+    CHECK(63, Load64(kTouch + 0x20 + (Load64(kTouch + 0x10) * kTouchEntry)) == 2);
     CHECK(64, CloseHandle(memory) == kSuccess && CloseHandle(resource) == kSuccess && CloseHandle(hid) == kSuccess);
     return 0;
 }

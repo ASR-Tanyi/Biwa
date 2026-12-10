@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -44,8 +45,9 @@ constexpr std::uint32_t kHoldVertical = 0;  // the default
 constexpr std::uint32_t kHoldHorizontal = 1;
 
 // A ring buffer (Lifo): a header (unused, the entry count, the tail's index, how many entries
-// hold samples), then the entries, each its sample's number and the state, which starts with that
-// number too.
+// hold samples), then the entries, each a sequence word and the state, which starts with its
+// sample's number. The sequence word is odd while the entry is written and twice the sample's number
+// once it is: the SDK's reader retries while it is odd, and when it changed around its copy.
 constexpr std::size_t kLifoBufferCount = 0x08;
 constexpr std::size_t kLifoTail = 0x10;
 constexpr std::size_t kLifoCount = 0x18;
@@ -91,20 +93,23 @@ std::uint64_t* Word(std::span<std::byte> bytes, std::size_t offset) {
 }
 
 // Pushes a sample into the ring buffer at `lifo`, whose entries hold states of `state.size()`
-// bytes: numbered after the newest sample, written whole at the entry after the tail, and only
-// then the tail and count published with release stores, so that a reader starting from the tail
-// never sees part of a sample.
+// bytes: numbered after the newest sample, written whole at the entry after the tail between its
+// sequence word's odd and even values, and only then the tail and count published with release
+// stores, so that a reader starting from the tail never sees part of a sample.
 void PushSample(std::span<std::byte> memory, std::size_t lifo, std::span<std::byte> state) {
     const std::size_t entry_size = sizeof(std::uint64_t) + state.size();
     const std::uint64_t tail = __atomic_load_n(Word(memory, lifo + kLifoTail), __ATOMIC_RELAXED);
     const std::uint64_t count = __atomic_load_n(Word(memory, lifo + kLifoCount), __ATOMIC_RELAXED);
     const std::uint64_t number =
-        count == 0 ? 1 : Get<std::uint64_t>(memory, lifo + kLifoEntries + (tail * entry_size)) + 1;
+        count == 0 ? 1
+                   : Get<std::uint64_t>(memory, lifo + kLifoEntries + (tail * entry_size) + sizeof(std::uint64_t)) + 1;
     const std::uint64_t next = (tail + 1) % kLifoSize;
     const std::size_t entry = lifo + kLifoEntries + (next * entry_size);
     Put(state, 0, number);
+    __atomic_store_n(Word(memory, entry), (2 * number) - 1, __ATOMIC_RELEASE);  // being written
+    std::atomic_thread_fence(std::memory_order_release);
     std::memcpy(memory.data() + entry + sizeof(std::uint64_t), state.data(), state.size());
-    __atomic_store_n(Word(memory, entry), number, __ATOMIC_RELEASE);
+    __atomic_store_n(Word(memory, entry), 2 * number, __ATOMIC_RELEASE);
     __atomic_store_n(Word(memory, lifo + kLifoTail), next, __ATOMIC_RELEASE);
     __atomic_store_n(Word(memory, lifo + kLifoCount), std::min(count + 1, kLifoSize), __ATOMIC_RELEASE);
 }
