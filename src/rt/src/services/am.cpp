@@ -292,6 +292,9 @@ class ApplicationFunctions final : public ServiceObject {
             case 21:  // GetDesiredLanguage -> LanguageCode: the system's, which the NACP lists (not read yet)
                 ctx.Out(0, LanguageCode(kLanguageCode));
                 return;
+            case 40:  // NotifyRunning -> bool: the startup logo is finished, and the application became running
+                ctx.Out(0, std::uint8_t{1});
+                return;
             case 130:  // GetGpuErrorDetectedSystemEvent: never signaled (the SDK aborts when it is)
                 ctx.OutCopyHandle(gpu_error_detected_->readable);
                 return;
