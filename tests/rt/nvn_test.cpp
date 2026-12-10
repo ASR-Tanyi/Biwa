@@ -1985,6 +1985,45 @@ TEST_F(NvnTest, RecordsDepthStencilTargetsAndTheDepthTest) {
     EXPECT_EQ(test.compare, biwa::gpu::CompareOp::kLessOrEqual);
 }
 
+// Blending as the colour and blend states set it: the targets blended into, each target's functions
+// and equations (SRC_ALPHA 5 and ONE_MINUS_SRC_ALPHA 6 adding; ONE and ONE_MINUS_CONSTANT_ALPHA 0x64
+// by MAX 5), and the constant colour.
+TEST_F(NvnTest, RecordsBlending) {
+    const std::uint64_t device = Device();
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    const std::uint64_t color = At(0x300);
+    Call("nvnColorStateSetDefaults", {color});
+    Call("nvnColorStateSetBlendEnable", {color, 1, 1});
+    Call("nvnCommandBufferBindColorState", {commands, color});
+    const std::uint64_t blend = At(0x310);
+    Call("nvnBlendStateSetDefaults", {blend});
+    Call("nvnBlendStateSetBlendTarget", {blend, 1});
+    Call("nvnBlendStateSetBlendFunc", {blend, 5, 6, 2, 0x64});
+    Call("nvnBlendStateSetBlendEquation", {blend, 1, 5});
+    Call("nvnCommandBufferBindBlendState", {commands, blend});
+    const std::uint64_t rgba = At(0x320);
+    const std::array<float, 4> constant = {0.25F, 0.5F, 0.75F, 1.0F};
+    std::memcpy(sem_host(rgba), constant.data(), sizeof constant);
+    Call("nvnCommandBufferSetBlendColor", {commands, rgba});
+    const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
+
+    using biwa::gpu::BlendFactor;
+    const std::vector<biwa::gpu::Command>& list = nvn_->state().lists.at(handle)->commands;
+    ASSERT_EQ(list.size(), 3U);
+    EXPECT_EQ(std::get<biwa::gpu::SetBlendEnables>(list[0]).targets, 2U);
+    const auto& function = std::get<biwa::gpu::SetBlendFunction>(list[1]);
+    EXPECT_EQ(function.target, 1U);
+    EXPECT_EQ(function.function, (biwa::gpu::BlendFunction{.src_color = BlendFactor::kSrcAlpha,
+                                                           .dst_color = BlendFactor::kOneMinusSrcAlpha,
+                                                           .color = biwa::gpu::BlendOp::kAdd,
+                                                           .src_alpha = BlendFactor::kOne,
+                                                           .dst_alpha = BlendFactor::kOneMinusConstantAlpha,
+                                                           .alpha = biwa::gpu::BlendOp::kMax}));
+    EXPECT_EQ(std::get<biwa::gpu::SetBlendColor>(list[2]).color, constant);
+}
+
 // Culling as a polygon state sets it: the faces culled and the front face, NVN's.
 TEST_F(NvnTest, RecordsCulling) {
     const std::uint64_t device = Device();
@@ -2103,7 +2142,7 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     nvn::State& state = nvn_->state();
     const auto& game_pool = state.Get<nvn::MemoryPool>(nvn::Kind::kMemoryPool, pool, "test").gpu;
     const std::vector<biwa::gpu::Command>& list = state.lists.at(handle)->commands;
-    ASSERT_EQ(list.size(), 11U);
+    ASSERT_EQ(list.size(), 14U);
     const auto& set = std::get<biwa::gpu::SetVertexAttributes>(list[0]).attributes;
     ASSERT_EQ(set.size(), 2U);
     EXPECT_EQ(set[0], (biwa::gpu::VertexAttribute{
@@ -2137,11 +2176,18 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     EXPECT_EQ(plain.type, biwa::gpu::IndexType::kU16);
     EXPECT_EQ(plain.count, 3U);
     EXPECT_EQ(plain.base_vertex, 0);
-    const auto& depth = std::get<biwa::gpu::SetDepthState>(list[9]);  // NVN's defaults
+    // NVN's defaults: no blending, a function of ONE and ZERO.
+    EXPECT_EQ(std::get<biwa::gpu::SetBlendFunction>(list[9]).target, 0U);
+    EXPECT_EQ(std::get<biwa::gpu::SetBlendFunction>(list[9]).function, biwa::gpu::BlendFunction{});
+    EXPECT_EQ(std::get<biwa::gpu::SetBlendEnables>(list[10]).targets, 0U);
+    const auto& depth = std::get<biwa::gpu::SetDepthState>(list[11]);
     EXPECT_FALSE(depth.test);
     EXPECT_TRUE(depth.write);
     EXPECT_EQ(depth.compare, biwa::gpu::CompareOp::kLess);
-    EXPECT_EQ(std::get<biwa::gpu::SetCullState>(list[10]).cull, biwa::gpu::CullFace::kNone);  // the polygon state's
+    EXPECT_EQ(std::get<biwa::gpu::SetCullState>(list[12]).cull, biwa::gpu::CullFace::kNone);  // the polygon state's
+    std::array<float, 4> blend_color{};
+    std::memcpy(blend_color.data(), sem_host(rectangles), sizeof blend_color);
+    EXPECT_EQ(std::get<biwa::gpu::SetBlendColor>(list[13]).color, blend_color);
 
     Call("nvnCommandBufferBeginRecording", {commands});
     Call("nvnVertexAttribStateSetFormat", {attributes, 0x19, 0});  // RGB8
@@ -2160,9 +2206,13 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     std::memcpy(sem_host(rectangles), &half, 4);
     EXPECT_EQ(Stops("nvnCommandBufferSetViewports", {commands, 0, 1, rectangles}),
               "[nvn] nvnCommandBufferSetViewports: a viewport of 1280 x 720 at (0.5, 0), not in whole texels");
-    Call("nvnColorStateSetBlendEnable", {states + 0x10, 0, 1});
-    EXPECT_EQ(Stops("nvnCommandBufferBindColorState", {commands, states + 0x10}),
-              "[nvn] nvnCommandBufferBindColorState: blending is not drawn yet");
+    Call("nvnBlendStateSetAdvancedMode", {states, 1});
+    EXPECT_EQ(Stops("nvnCommandBufferBindBlendState", {commands, states}),
+              "[nvn] nvnCommandBufferBindBlendState: advanced blend modes are not drawn yet");
+    Call("nvnBlendStateSetAdvancedMode", {states, 0});
+    Call("nvnBlendStateSetBlendFunc", {states, 0x10, 1, 2, 1});  // SRC1_COLOR
+    EXPECT_EQ(Stops("nvnCommandBufferBindBlendState", {commands, states}),
+              "[nvn] nvnCommandBufferBindBlendState: blend function 0x10 is not drawn yet");
     Call("nvnChannelMaskStateSetChannelMask", {states + 0x20, 0, 1, 1, 1, 0});
     EXPECT_EQ(Stops("nvnCommandBufferBindChannelMaskState", {commands, states + 0x20}),
               "[nvn] nvnCommandBufferBindChannelMaskState: channel masks are not drawn yet");

@@ -427,10 +427,26 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) 
     const VkPipelineMultisampleStateCreateInfo multisample{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
         .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
-    const std::vector<VkPipelineColorBlendAttachmentState> blend_attachments(
-        targets, {.blendEnable = VK_FALSE,
-                  .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
-                                    VK_COLOR_COMPONENT_A_BIT});
+    // BlendFactor and BlendOp are Vulkan's, in its order.
+    static_assert(static_cast<VkBlendFactor>(BlendFactor::kSrcAlphaSaturate) == VK_BLEND_FACTOR_SRC_ALPHA_SATURATE &&
+                  static_cast<VkBlendFactor>(BlendFactor::kDstColor) == VK_BLEND_FACTOR_DST_COLOR &&
+                  static_cast<VkBlendFactor>(BlendFactor::kConstantColor) == VK_BLEND_FACTOR_CONSTANT_COLOR &&
+                  static_cast<VkBlendOp>(BlendOp::kMax) == VK_BLEND_OP_MAX);
+    std::vector<VkPipelineColorBlendAttachmentState> blend_attachments;
+    blend_attachments.reserve(targets);
+    for (std::uint32_t i = 0; i < targets; ++i) {
+        const std::optional<BlendFunction>& blend = key.blends.at(i);
+        const BlendFunction function = blend.value_or(BlendFunction{});
+        blend_attachments.push_back({.blendEnable = blend ? VK_TRUE : VK_FALSE,
+                                     .srcColorBlendFactor = static_cast<VkBlendFactor>(function.src_color),
+                                     .dstColorBlendFactor = static_cast<VkBlendFactor>(function.dst_color),
+                                     .colorBlendOp = static_cast<VkBlendOp>(function.color),
+                                     .srcAlphaBlendFactor = static_cast<VkBlendFactor>(function.src_alpha),
+                                     .dstAlphaBlendFactor = static_cast<VkBlendFactor>(function.dst_alpha),
+                                     .alphaBlendOp = static_cast<VkBlendOp>(function.alpha),
+                                     .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                                       VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT});
+    }
     const VkPipelineColorBlendStateCreateInfo blend{.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
                                                     .attachmentCount = targets,
                                                     .pAttachments = blend_attachments.data()};
@@ -438,10 +454,10 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) 
     // state): set at each draw.
     const VkPipelineDepthStencilStateCreateInfo depth_stencil{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    constexpr std::array<VkDynamicState, 8> kDynamic = {
+    constexpr std::array<VkDynamicState, 9> kDynamic = {
         VK_DYNAMIC_STATE_VIEWPORT,           VK_DYNAMIC_STATE_SCISSOR,          VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
         VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE,
-        VK_DYNAMIC_STATE_CULL_MODE,          VK_DYNAMIC_STATE_FRONT_FACE};
+        VK_DYNAMIC_STATE_CULL_MODE,          VK_DYNAMIC_STATE_FRONT_FACE,       VK_DYNAMIC_STATE_BLEND_CONSTANTS};
     const VkPipelineDynamicStateCreateInfo dynamic{.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
                                                    .dynamicStateCount = static_cast<std::uint32_t>(kDynamic.size()),
                                                    .pDynamicStates = kDynamic.data()};

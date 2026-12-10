@@ -404,6 +404,27 @@ class Translator {
         return {};
     }
 
+    Status Do(const SetBlendEnables& set, int /*depth*/) {
+        if ((set.targets >> kColorTargets) != 0) {
+            return Fail(Errc::kInvalidArgument, std::format("blending of colour targets {:#x}", set.targets));
+        }
+        impl_.state.blend_enables = set.targets;
+        return {};
+    }
+
+    Status Do(const SetBlendFunction& set, int /*depth*/) {
+        if (set.target >= kColorTargets) {
+            return Fail(Errc::kInvalidArgument, std::format("blending of colour target {}", set.target));
+        }
+        impl_.state.blends.at(set.target) = set.function;
+        return {};
+    }
+
+    Status Do(const SetBlendColor& set, int /*depth*/) {
+        impl_.state.blend_color = set.color;
+        return {};
+    }
+
     Status Do(const ClearColor& clear, int /*depth*/) {
         if (impl_.state.targets.empty()) {
             return NoTargets();
@@ -1071,8 +1092,19 @@ class Translator {
             return begun;
         }
         key.formats.reserve(state.targets.size());
-        for (const std::shared_ptr<Texture>& target : state.targets) {
-            key.formats.push_back(VulkanFormat(target->desc().format));
+        for (std::size_t i = 0; i < state.targets.size(); ++i) {
+            key.formats.push_back(VulkanFormat(state.targets[i]->desc().format));
+            if (((state.blend_enables >> i) & 1) != 0) {
+                VkFormatProperties properties{};
+                vkGetPhysicalDeviceFormatProperties(impl_.core->physical, key.formats.back(), &properties);
+                if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) == 0) {
+                    return Fail(Errc::kUnsupported,
+                                std::format("blending into a target of format {}, which the device does not blend",
+                                            static_cast<int>(state.targets[i]->desc().format)));
+                }
+            }
+            key.blends.push_back(((state.blend_enables >> i) & 1) != 0 ? std::optional(state.blends.at(i))
+                                                                       : std::nullopt);
         }
         if (state.depth_target) {
             key.depth_stencil = impl_.core->depth_stencil_format;
@@ -1100,6 +1132,7 @@ class Translator {
         constexpr std::array<VkCullModeFlags, 4> kCull = {VK_CULL_MODE_NONE, VK_CULL_MODE_FRONT_BIT,
                                                           VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_AND_BACK};
         vk_.vkCmdSetCullMode(commands_, kCull.at(static_cast<std::size_t>(state.cull.cull)));
+        vk_.vkCmdSetBlendConstants(commands_, state.blend_color.data());
         // NVN's counter-clockwise, on the same rows, is clockwise in Vulkan's framebuffer coordinates.
         vk_.vkCmdSetFrontFace(
             commands_, state.cull.front_counter_clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);

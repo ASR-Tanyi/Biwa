@@ -185,13 +185,18 @@ are for shaders that pick one, not translated yet), a viewport in whole texels;
 `nvnCommandBufferBindDepthStencilState` sets the depth test, write and function (`NVNdepthFunc`
 `NEVER` = 1 … `ALWAYS` = 8, GL's order, from the SDK's enums); `nvnCommandBufferBindPolygonState`
 culls faces (`NVNface` `NONE` 0, `FRONT` 1, `BACK` 2, `FRONT_AND_BACK` 3) with the front face
-`NVNfrontFace` (`CW` 0, `CCW` 1) as GL winds it in the lower-left origin's window coordinates. Fixed-function state Biwa does not
-draw with yet records nothing while it is off and stops when it is on: blending (`NVNcolorState`),
-channel masks other than all channels, the stencil test, polygon modes other than
-fill and polygon offsets, alpha to coverage, coverage to colour, programmable sample locations,
-multisampled targets, the depth bounds test, depth clamping, rasterizer discard and conservative
-rasterization. The blend state, blend colour, stencil masks and reference and the polygon offset
-clamp matter only while those are on, and are not read yet.
+`NVNfrontFace` (`CW` 0, `CCW` 1) as GL winds it in the lower-left origin's window coordinates.
+`nvnCommandBufferBindColorState` sets the colour targets blended into, and
+`nvnCommandBufferBindBlendState` one target's blending: `NVNblendFunc` `ZERO` 1 …
+`SRC_ALPHA_SATURATE` 11 and the constant colour's `CONSTANT_COLOR` 0x61 … `ONE_MINUS_CONSTANT_ALPHA`
+0x64, with `NVNblendEquation` `ADD` 1, `SUB` 2, `REVERSE_SUB` 3, `MIN` 4, `MAX` 5;
+`nvnCommandBufferSetBlendColor` the constant colour. Fixed-function state Biwa does not draw with yet
+records nothing while it is off and stops when it is on: the second source's blend functions
+(0x10–0x13) and advanced blend modes, channel masks other than all channels, the stencil test,
+polygon modes other than fill and polygon offsets, alpha to coverage, coverage to colour,
+programmable sample locations, multisampled targets, the depth bounds test, depth clamping,
+rasterizer discard and conservative rasterization. The stencil masks and reference and the polygon
+offset clamp matter only while those are on, and are not read yet.
 
 ## Constant buffers (P6.2)
 

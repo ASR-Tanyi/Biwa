@@ -2421,8 +2421,11 @@ void CommandBufferSetRasterizerDiscard(Nvn& nvn, Address buffer, std::int32_t en
 void CommandBufferSetConservativeRasterEnable(Nvn& nvn, Address buffer, std::int32_t enable) {
     Unsupported(nvn, buffer, enable != 0, "nvnCommandBufferSetConservativeRasterEnable", "conservative rasterization");
 }
-void CommandBufferSetBlendColor(Nvn& nvn, Address buffer, Address /*color*/) {
-    Unsupported(nvn, buffer, false, "nvnCommandBufferSetBlendColor", "");
+void CommandBufferSetBlendColor(Nvn& nvn, Address buffer, Address color) {
+    constexpr std::string_view kFunction = "nvnCommandBufferSetBlendColor";
+    const auto rgba = Load<std::array<float, 4>>(color);
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, kFunction).commands.emplace_back(gpu::SetBlendColor{.color = rgba});
 }
 void CommandBufferSetPolygonOffsetClamp(Nvn& nvn, Address buffer, float /*factor*/, float /*units*/, float /*clamp*/) {
     Unsupported(nvn, buffer, false, "nvnCommandBufferSetPolygonOffsetClamp", "");
@@ -2950,11 +2953,64 @@ void VertexStreamStateSetDivisor(Nvn& /*nvn*/, Address state, std::int32_t divis
 std::int32_t VertexStreamStateGetDivisor(Nvn& /*nvn*/, Address state) { return Load<std::int32_t>(state + 0x4); }
 
 // Binding the state objects, read as they are laid out above.
-void CommandBufferBindBlendState(Nvn& nvn, Address buffer, Address /*state*/) {
-    Unsupported(nvn, buffer, false, "nvnCommandBufferBindBlendState", "");  // matters only with blending on
+// An NVNblendFunc as the GPU's factor (ZERO 1 … SRC_ALPHA_SATURATE 11, the constant colour's 0x61
+// to 0x64); the second source's (0x10 to 0x13) stop: dual-source blending is not drawn yet.
+gpu::BlendFactor BlendFactorOf(std::uint8_t function, std::string_view where) {
+    using gpu::BlendFactor;
+    constexpr std::array<BlendFactor, 11> kFactors = {BlendFactor::kZero,
+                                                      BlendFactor::kOne,
+                                                      BlendFactor::kSrcColor,
+                                                      BlendFactor::kOneMinusSrcColor,
+                                                      BlendFactor::kSrcAlpha,
+                                                      BlendFactor::kOneMinusSrcAlpha,
+                                                      BlendFactor::kDstAlpha,
+                                                      BlendFactor::kOneMinusDstAlpha,
+                                                      BlendFactor::kDstColor,
+                                                      BlendFactor::kOneMinusDstColor,
+                                                      BlendFactor::kSrcAlphaSaturate};
+    constexpr std::array<BlendFactor, 4> kConstants = {BlendFactor::kConstantColor, BlendFactor::kOneMinusConstantColor,
+                                                       BlendFactor::kConstantAlpha,
+                                                       BlendFactor::kOneMinusConstantAlpha};
+    if (function >= 1 && function <= kFactors.size()) {
+        return kFactors.at(function - 1U);
+    }
+    if (function >= 0x61 && function <= 0x64) {
+        return kConstants.at(function - 0x61U);
+    }
+    Stop(std::format("{}: blend function {:#x} is not drawn yet", where, function));
 }
+// An NVNblendEquation (ADD 1, SUB 2, REVERSE_SUB 3, MIN 4, MAX 5) as the GPU's operation.
+gpu::BlendOp BlendOpOf(std::uint8_t equation, std::string_view where) {
+    if (equation < 1 || equation > 5) {
+        Stop(std::format("{}: blend equation {}", where, equation));
+    }
+    return static_cast<gpu::BlendOp>(equation - 1);
+}
+// How a colour target blends, while the colour state has its blending on; advanced blend modes
+// are not drawn yet.
+void CommandBufferBindBlendState(Nvn& nvn, Address buffer, Address state) {
+    constexpr std::string_view kFunction = "nvnCommandBufferBindBlendState";
+    const auto bytes = Load<std::array<std::uint8_t, 8>>(state);
+    Unsupported(nvn, buffer, bytes[6] != 0, kFunction, "advanced blend modes");
+    if (bytes[0] >= gpu::kColorTargets) {
+        Stop(std::format("{}: colour target {}", kFunction, bytes[0]));
+    }
+    const gpu::BlendFunction function{.src_color = BlendFactorOf(bytes[1], kFunction),
+                                      .dst_color = BlendFactorOf(bytes[2], kFunction),
+                                      .color = BlendOpOf(bytes[5] & 0xF, kFunction),
+                                      .src_alpha = BlendFactorOf(bytes[3], kFunction),
+                                      .dst_alpha = BlendFactorOf(bytes[4], kFunction),
+                                      .alpha = BlendOpOf(bytes[5] >> 4, kFunction)};
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, kFunction)
+        .commands.emplace_back(gpu::SetBlendFunction{.target = bytes[0], .function = function});
+}
+// The colour targets blended into.
 void CommandBufferBindColorState(Nvn& nvn, Address buffer, Address state) {
-    Unsupported(nvn, buffer, Load<std::uint32_t>(state) != 0, "nvnCommandBufferBindColorState", "blending");
+    constexpr std::string_view kFunction = "nvnCommandBufferBindColorState";
+    const auto targets = Load<std::uint32_t>(state) & 0xFF;
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, kFunction).commands.emplace_back(gpu::SetBlendEnables{.targets = targets});
 }
 void CommandBufferBindChannelMaskState(Nvn& nvn, Address buffer, Address state) {
     Unsupported(nvn, buffer, Load<std::uint32_t>(state) != ~std::uint32_t{0}, "nvnCommandBufferBindChannelMaskState",

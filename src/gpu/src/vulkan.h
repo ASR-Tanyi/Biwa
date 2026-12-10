@@ -103,6 +103,7 @@ struct PipelineKey {
     std::vector<VkFormat> formats;                 // the colour targets'
     VkFormat depth_stencil = VK_FORMAT_UNDEFINED;  // the depth-stencil target's, if any
     VertexInput vertex;
+    std::vector<std::optional<BlendFunction>> blends;  // each colour target's, if it blends
     auto operator<=>(const PipelineKey&) const = default;
 };
 
@@ -186,6 +187,9 @@ struct Device::Impl {
         std::shared_ptr<Texture> depth_target;
         SetDepthState depth;
         SetCullState cull;
+        std::uint32_t blend_enables = 0;
+        std::array<BlendFunction, kColorTargets> blends{};
+        std::array<float, 4> blend_color{};
         std::shared_ptr<Program> program;
         std::shared_ptr<Program> compute_program;
         std::optional<SetViewport> viewport;

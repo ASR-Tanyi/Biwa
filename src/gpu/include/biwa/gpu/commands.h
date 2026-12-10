@@ -441,6 +441,50 @@ struct SetViewport {
     std::int32_t width = 0;
     std::int32_t height = 0;
 };
+// Blending of a colour target: Vulkan's factors and operations (no dual-source factors yet), the
+// colour's and alpha's each.
+enum class BlendFactor : std::uint8_t {
+    kZero,
+    kOne,
+    kSrcColor,
+    kOneMinusSrcColor,
+    kDstColor,
+    kOneMinusDstColor,
+    kSrcAlpha,
+    kOneMinusSrcAlpha,
+    kDstAlpha,
+    kOneMinusDstAlpha,
+    kConstantColor,
+    kOneMinusConstantColor,
+    kConstantAlpha,
+    kOneMinusConstantAlpha,
+    kSrcAlphaSaturate,
+};
+enum class BlendOp : std::uint8_t { kAdd, kSubtract, kReverseSubtract, kMin, kMax };
+struct BlendFunction {
+    BlendFactor src_color = BlendFactor::kOne;
+    BlendFactor dst_color = BlendFactor::kZero;
+    BlendOp color = BlendOp::kAdd;
+    BlendFactor src_alpha = BlendFactor::kOne;
+    BlendFactor dst_alpha = BlendFactor::kZero;
+    BlendOp alpha = BlendOp::kAdd;
+    auto operator<=>(const BlendFunction&) const = default;
+};
+inline constexpr std::uint32_t kColorTargets = 8;
+// Which colour targets later draws blend into (bit i, target i), as NVN's colour state sets it.
+struct SetBlendEnables {
+    std::uint32_t targets = 0;
+};
+// How later draws blend into colour target `target`, as NVN's blend state sets it.
+struct SetBlendFunction {
+    std::uint32_t target = 0;
+    BlendFunction function{};
+};
+// The constant colour the constant factors take, RGBA.
+struct SetBlendColor {
+    std::array<float, 4> color{};
+};
+
 // The depth test later draws make against the depth-stencil target, and whether they write depth
 // (only with the test on, as in NVN and OpenGL).
 struct SetDepthState {
@@ -532,11 +576,11 @@ struct Call {
     std::shared_ptr<const CommandList> list{};
 };
 
-using Command =
-    std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer, ClearTexture,
-                 BlitTexture, Barrier, BindProgram, BindUniformBuffer, BindStorageBuffer, BindTexture, BindImage,
-                 SetViewport, SetDepthRange, SetDepthState, SetCullState, SetScissor, SetVertexAttributes,
-                 SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
+using Command = std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer,
+                             ClearTexture, BlitTexture, Barrier, BindProgram, BindUniformBuffer, BindStorageBuffer,
+                             BindTexture, BindImage, SetViewport, SetDepthRange, SetDepthState, SetCullState,
+                             SetBlendEnables, SetBlendFunction, SetBlendColor, SetScissor, SetVertexAttributes,
+                             SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

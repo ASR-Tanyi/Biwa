@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -147,6 +148,45 @@ TEST_F(DrawTest, CullsFacesAsNvnWindsThem) {
     EXPECT_FALSE(drawn({.cull = CullFace::kBack, .front_counter_clockwise = false}));
     EXPECT_TRUE(drawn({.cull = CullFace::kFront, .front_counter_clockwise = false}));
     EXPECT_FALSE(drawn({.cull = CullFace::kFrontAndBack}));
+}
+
+// Blending, as NVN's colour and blend states set it: half-transparent red over the blue clear by its
+// alpha (0x80 of each, give or take the rounding), its alpha as drawn; then the constant colour's
+// alpha as the factor, and the function kept while blending is off draws red alone.
+TEST_F(DrawTest, BlendsAsTheBlendStateSays) {
+    using biwa::gpu::BlendFactor;
+    using biwa::gpu::SetBlendColor;
+    using biwa::gpu::SetBlendEnables;
+    using biwa::gpu::SetBlendFunction;
+    const auto drawn = [&](std::vector<biwa::gpu::Command> blend) {
+        std::vector<biwa::gpu::Command> commands = Triangle(SetScissor{.width = kSize, .height = kSize});
+        std::get<UpdateBuffer>(commands[2]).data = Floats({1.0F, 0.0F, 0.0F, 0.5F});
+        commands.insert(commands.begin() + 1, blend.begin(), blend.end());
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        EXPECT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->WaitFor(number.value_or(0), kForever).value_or(Device::Wait::kTimedOut),
+                  Device::Wait::kDone);
+        return Texel(0, 0);
+    };
+    const auto near = [](std::uint32_t texel, std::array<std::uint32_t, 4> expected) {
+        for (std::uint32_t i = 0; i < 4; ++i) {
+            const auto channel = static_cast<std::int32_t>((texel >> (8 * i)) & 0xFF);
+            if (std::abs(channel - static_cast<std::int32_t>(expected.at(i))) > 1) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const SetBlendFunction over{
+        .function = {.src_color = BlendFactor::kSrcAlpha, .dst_color = BlendFactor::kOneMinusSrcAlpha}};
+    const std::uint32_t over_blue = drawn({over, SetBlendEnables{.targets = 1}});
+    EXPECT_TRUE(near(over_blue, {0x80, 0, 0x80, 0x80})) << std::hex << over_blue;
+    const SetBlendFunction constant{
+        .function = {.src_color = BlendFactor::kConstantAlpha, .dst_color = BlendFactor::kOneMinusConstantAlpha}};
+    const std::uint32_t quarter =
+        drawn({constant, SetBlendEnables{.targets = 1}, SetBlendColor{.color = {0.0F, 0.0F, 0.0F, 0.25F}}});
+    EXPECT_TRUE(near(quarter, {0x40, 0, 0xBF, 0x80})) << std::hex << quarter;
+    EXPECT_EQ(drawn({over, SetBlendEnables{.targets = 0}}), 0x8000'00FFU);
 }
 
 // One program into a UNORM and an sRGB target: the same linear 0.5 grey, cleared and drawn, is 0x80
