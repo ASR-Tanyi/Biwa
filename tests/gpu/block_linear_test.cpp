@@ -83,4 +83,57 @@ TEST(BlockLinearTest, UntilesBlocksLevelsAndLayers) {
     EXPECT_FALSE(biwa::gpu::Untile(texture, layout, 0, 0, std::vector<std::byte>(16), linear));
 }
 
+// A 3D texture's slices: within a block, a GOB apart (after the GOBs of its height); the slices of
+// the next block deep a whole slice of blocks on. Smaller levels fit their own block depth.
+TEST(BlockLinearTest, UntilesSlicesOf3DTextures) {
+    const BlockLinear texture{.width = 16, .height = 8, .levels = 2, .depth = 4, .block_depth = 1};
+    const biwa::gpu::Layout layout = biwa::gpu::LayoutOf(texture);
+    ASSERT_EQ(layout.levels.size(), 2U);
+    EXPECT_EQ(layout.levels[0].slices, 4U);
+    EXPECT_EQ(layout.levels[0].size, 512U * 4);  // one GOB a slice, blocks 2 deep
+    EXPECT_EQ(layout.levels[1].slices, 2U);
+    EXPECT_EQ(layout.levels[1].block_depth, 1U);
+    EXPECT_EQ(layout.levels[1].size, 512U * 2);
+    const std::vector<std::byte> tiled = Counting(layout.size);
+    std::vector<std::byte> linear(std::size_t{64} * 8 * 4);
+    ASSERT_TRUE(biwa::gpu::Untile(texture, layout, 0, 0, tiled, linear));
+    EXPECT_EQ(linear[(std::size_t{64} * 8) + 16], tiled[512 + 32]);               // slice 1: the block's second GOB
+    EXPECT_EQ(linear[std::size_t{64} * 8 * 2], tiled[1024]);                      // slice 2: the next block deep
+    EXPECT_EQ(linear[(std::size_t{64} * 8 * 3) + 64 + 1], tiled[1536 + 16 + 1]);  // slice 3, row 1
+    // Blocks 4 GOBs tall and 2 deep: across, the next block is 4 x 2 GOBs on.
+    const BlockLinear tall{.width = 32, .height = 32, .block_height = 2, .depth = 2, .block_depth = 1};
+    const biwa::gpu::Layout tall_layout = biwa::gpu::LayoutOf(tall);
+    const std::vector<std::byte> tall_tiled = Counting(tall_layout.size);
+    std::vector<std::byte> tall_linear(std::size_t{128} * 32 * 2);
+    ASSERT_TRUE(biwa::gpu::Untile(tall, tall_layout, 0, 0, tall_tiled, tall_linear));
+    EXPECT_EQ(tall_linear[64], tall_tiled[std::size_t{512} * 4 * 2]);                 // row 0, byte 64
+    EXPECT_EQ(tall_linear[std::size_t{128} * 32], tall_tiled[std::size_t{512} * 4]);  // slice 1
+    EXPECT_EQ(tall_linear[std::size_t{8} * 128], tall_tiled[512]);                    // row 8
+}
+
+// Tiling a region then untiling the level gives the region back where it was, and the rest as
+// it was.
+TEST(BlockLinearTest, TilesRegions) {
+    const BlockLinear texture{.width = 40, .height = 20, .levels = 2, .block_height = 1, .depth = 3, .block_depth = 1};
+    const biwa::gpu::Layout layout = biwa::gpu::LayoutOf(texture);
+    std::vector<std::byte> tiled(layout.size);
+    const biwa::gpu::Region region{.x = 3, .y = 5, .z = 1, .width = 30, .height = 11, .depth = 2};
+    const std::vector<std::byte> source = Counting(std::size_t{30} * 4 * 11 * 2);
+    ASSERT_TRUE(biwa::gpu::Tile(texture, layout, 0, 0, region, source, tiled));
+    std::vector<std::byte> linear(std::size_t{40} * 4 * 20 * 3);
+    ASSERT_TRUE(biwa::gpu::Untile(texture, layout, 0, 0, tiled, linear));
+    for (std::size_t z = 0; z < 3; ++z) {
+        for (std::size_t y = 0; y < 20; ++y) {
+            for (std::size_t x = 0; x < std::size_t{40} * 4; ++x) {
+                const bool inside = z >= 1 && y >= 5 && y < 16 && x >= 12 && x < 132;
+                const std::byte expected =
+                    inside ? source[((((z - 1) * 11) + (y - 5)) * 120) + (x - 12)] : std::byte{0};
+                ASSERT_EQ(linear[(((z * 20) + y) * 160) + x], expected) << x << ", " << y << ", " << z;
+            }
+        }
+    }
+    EXPECT_FALSE(biwa::gpu::Tile(texture, layout, 0, 0, {.x = 11, .width = 30, .height = 1}, source, tiled));
+    EXPECT_FALSE(biwa::gpu::Tile(texture, layout, 1, 0, {.z = 1, .width = 1, .height = 1, .depth = 1}, source, tiled));
+}
+
 }  // namespace

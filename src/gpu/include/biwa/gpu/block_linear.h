@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
 // Textures in GPU memory, laid out block-linear as Tegra X1's GPU reads them: GOBs of 64 bytes by
-// 8 rows, stacked 2^n tall into blocks, blocks side by side across a row; a compressed format's rows
-// are rows of its blocks. Each layer is its levels in turn; each smaller level fits its own block
-// height from level 0's. (docs/notes/nvn-abi.md)
+// 8 rows, stacked 2^n tall (and, for a 3D texture's slices, 2^m deep) into blocks, blocks side by
+// side across a row, rows of blocks down a slice of blocks; a compressed format's rows are rows of
+// its blocks. Each layer is its levels in turn; each smaller level fits its own block height (and
+// depth) from level 0's. (docs/notes/nvn-abi.md)
 #pragma once
 
 #include <cstddef>
@@ -26,6 +27,8 @@ struct BlockLinear {
     std::uint32_t block = 1;        // a format block's texels each way: 4 for BC formats
     std::uint32_t bytes = 4;        // a format block's bytes
     std::uint8_t block_height = 0;  // level 0's blocks' height in GOBs, log2
+    std::uint32_t depth = 1;        // a 3D texture's slices at level 0 (its layers are 1)
+    std::uint8_t block_depth = 0;   // level 0's blocks' depth in GOBs (slices), log2
 };
 
 struct LevelLayout {
@@ -34,6 +37,8 @@ struct LevelLayout {
     std::uint32_t columns = 0;  // format blocks across
     std::uint32_t rows = 0;     // format blocks down
     std::uint8_t block_height = 0;
+    std::uint32_t slices = 1;  // a 3D texture's
+    std::uint8_t block_depth = 0;
 };
 struct Layout {
     std::vector<LevelLayout> levels;
@@ -42,15 +47,31 @@ struct Layout {
 };
 
 // The block height (log2 GOBs) for `rows` rows of format blocks: the largest of `start`'s halvings
-// that the rows more than half fill.
+// that the rows more than half fill. The block depth for `slices` slices: the same, a GOB a slice.
 std::uint8_t FitBlockHeight(std::uint8_t start, std::uint64_t rows);
+std::uint8_t FitBlockDepth(std::uint8_t start, std::uint64_t slices);
 Layout LayoutOf(const BlockLinear& texture);
 // Byte (x, y) of a GOB: its offset within the GOB.
 std::uint64_t GobOffset(std::uint64_t x, std::uint64_t y);
 // One level of one layer, from the texture's whole storage (`tiled`, laid out as `layout`) into
-// `linear`: its rows of format blocks, each `columns * bytes` bytes, one after another. False when
-// `tiled` or `linear` is too small.
+// `linear`: its rows of format blocks, each `columns * bytes` bytes, one after another, slice after
+// slice. False when `tiled` or `linear` is too small.
 bool Untile(const BlockLinear& texture, const Layout& layout, std::uint32_t level, std::uint32_t layer,
             std::span<const std::byte> tiled, std::span<std::byte> linear);
+
+// A box of one level of one layer, in format blocks.
+struct Region {
+    std::uint32_t x = 0;
+    std::uint32_t y = 0;
+    std::uint32_t z = 0;  // a 3D texture's slice
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t depth = 1;
+};
+// The other way, for a region: from `linear` (its rows of `region.width * bytes` bytes, slice after
+// slice) into the texture's storage. False when the region is past the level, or `tiled` or
+// `linear` too small.
+bool Tile(const BlockLinear& texture, const Layout& layout, std::uint32_t level, std::uint32_t layer,
+          const Region& region, std::span<const std::byte> linear, std::span<std::byte> tiled);
 
 }  // namespace biwa::gpu
