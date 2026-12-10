@@ -9,10 +9,20 @@ biwa_add_module(rt LAYER 4
             src/kernel.cpp src/kernel_memory.cpp src/loader.cpp src/memory_map.cpp src/report.cpp
             src/nvn/functions.cpp src/nvn/nvn.cpp
             src/services/acc.cpp src/services/am.cpp src/services/aoc.cpp src/services/apm.cpp src/services/ectx.cpp
-            src/services/fs.cpp src/services/hid.cpp src/services/lm.cpp src/services/pctl.cpp src/services/registry.cpp
-            src/services/set.cpp src/services/sm.cpp src/services/test.cpp src/services/time.cpp
-            src/services/vi.cpp
+            src/services/fs.cpp src/services/hid.cpp src/services/lm.cpp src/services/pctl.cpp src/services/pl.cpp
+            src/services/registry.cpp src/services/set.cpp src/services/sm.cpp src/services/test.cpp
+            src/services/time.cpp src/services/vi.cpp
     DEPS core a64 platform shader gpu)
+
+# The data the runtime carries in itself (src/embedded.h): the shared fonts' stand-in.
+set(biwa_standard_font_source ${CMAKE_CURRENT_BINARY_DIR}/embedded/standard_font.cpp)
+add_custom_command(OUTPUT ${biwa_standard_font_source}
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${BIWA_STANDARD_FONT} -DOUTPUT=${biwa_standard_font_source} -DNAME=kStandardFont
+            -P ${PROJECT_SOURCE_DIR}/cmake/BiwaEmbed.cmake
+    DEPENDS ${BIWA_STANDARD_FONT} ${PROJECT_SOURCE_DIR}/cmake/BiwaEmbed.cmake
+    COMMENT "Embedding the standard shared font"
+    VERBATIM)
+target_sources(biwa_rt PRIVATE ${biwa_standard_font_source})
 
 # On Windows an executable with the runtime does without high-entropy ASLR: its bottom-up
 # randomization starts the process's first allocations (stack, heap) anywhere in its first TiB,

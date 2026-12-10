@@ -23,6 +23,7 @@
 | Boost (Container, Intrusive) | Used by the ported shader recompiler; may be replaced with std / own containers during the port | BSL-1.0 |
 | libopus | `hwopus` (Opus decoding service) | BSD-3-Clause |
 | libvpx | VP9 movies, for games that decode VP9 through a path Biwa implements ([08](08-audio-input-media.md)) | BSD-3-Clause |
+| DejaVu Sans 2.37 | The runtime's stand-in for the console's shared fonts (`pl:u`), carried in the runtime's code. Its licence notice must go with any binary Biwa packages | Bitstream Vera Fonts licence (DejaVu changes public domain) |
 | Capstone (AArch64 only) | Disassembly in the `biwa` command (`biwa lift --explain`) and in test failures. The runtime and game executables never link it: their reports give instruction words, which `biwa lift --explain` disassembles | BSD-3-Clause |
 
 Windows itself provides the window, XInput, Raw Input, WASAPI and the Vulkan loader (installed with the GPU driver). No SDL: Biwa targets Windows only, so the platform layer is a thin Win32 layer with no third-party code.

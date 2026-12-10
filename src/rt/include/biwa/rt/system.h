@@ -65,6 +65,9 @@ struct SystemState {
     // hid's shared memory (the input), made when a client first asks for it.
     std::mutex hid_mutex;
     std::shared_ptr<SharedMemory> hid_memory;
+    // pl:u's shared memory (the shared fonts), made when a client first asks for it.
+    std::mutex font_mutex;
+    std::shared_ptr<SharedMemory> font_memory;
     DisplayState display;
 
     [[nodiscard]] std::uint32_t PerformanceMode() const {

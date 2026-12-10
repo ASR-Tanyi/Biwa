@@ -38,6 +38,17 @@ FetchContent_Declare(nlohmann_json
 set(JSON_Install OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(nlohmann_json)
 
+# DejaVu Sans 2.37: the runtime's stand-in for the console's shared fonts (pl:u, docs/design/
+# 05-runtime-os.md), which are system data Biwa does not ship. Only DejaVuSans.ttf is used; the
+# runtime carries it (cmake/BiwaEmbed.cmake).
+FetchContent_Declare(dejavu
+    URL https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2
+    URL_HASH SHA256=fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+FetchContent_MakeAvailable(dejavu)
+set(BIWA_STANDARD_FONT ${dejavu_SOURCE_DIR}/ttf/DejaVuSans.ttf)
+
 # Capstone 5.0.9: disassembly in `biwa lift --explain`, and the reference disassembler the A64
 # decoder is checked against in tests. Only its AArch64 part is built; the runtime never links it.
 FetchContent_Declare(capstone

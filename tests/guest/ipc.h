@@ -28,7 +28,7 @@ typedef struct Req {
     uint32_t nx;
     Buf a[2];  // sends
     uint32_t na;
-    Buf b[2];  // receives
+    Buf b[3];  // receives
     uint32_t nb;
     Buf w[1];  // exchanges
     uint32_t nw;

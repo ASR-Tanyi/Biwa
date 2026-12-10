@@ -2,13 +2,13 @@
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
 // The runtime's services as the SDK uses them, each through sm: as a game gets it, as far as its
-// NPDM allows (guest_pack's: aoc:u, apm, appletOE, biwa*, ectx:aw, fsp-srv, lm, pctl, time:u): apm
+// NPDM allows (guest_pack's: aoc:u, apm, appletOE, biwa*, ectx:aw, fsp-srv, lm, pctl, pl:u, time:u): apm
 // (the performance mode follows the docked state; configurations are kept for the system), appletOE
 // as far as the SDK's oe initialization goes (the application proxy and its interfaces, the first
 // message, the modes as apm's), what the SDK's initialization gets of aoc:u, ectx:aw and pctl,
 // time:u's shared memory with the clocks, through svcMapSharedMemory and svcUnmapSharedMemory, a
 // transfer memory a service keeps, set's language and region, and acc:u0's one user and its
-// profile. Returns 0 when all is as the console does it, else the number
+// profile, and pl:u's shared fonts. Returns 0 when all is as the console does it, else the number
 // of the check that failed.
 
 #include "ipc.h"
@@ -25,6 +25,7 @@ enum {
 enum { kRead = 1, kReadWrite = 3, kStateFree = 0, kStateShared = 6, kLocked = 1 };
 enum { kDocked = 1, kInFocus = 1, kFocusStateChanged = 15, kProcessId = 0x81 };
 enum { kNormal = 0, kBoost = 1 };
+enum { kFontMemorySize = 0x1100000 };
 enum { kDefaultConfiguration = 0x00020003, kDockedConfiguration = 0x92220007 };
 
 #define CHECK(number, condition) \
@@ -96,6 +97,7 @@ static uint64_t Ticks(void) {
     return ticks;
 }
 
+static uint32_t LoadBig32(uint64_t address) { return __builtin_bswap32(*(const volatile uint32_t*)address); }
 static uint64_t Load64(uint64_t address) {
     uint64_t value;
     __builtin_memcpy(&value, (const void*)address, 8);
@@ -417,5 +419,46 @@ int main(void) {
     CHECK(149, reply.result == kSuccess && image_size > 4 && Get32(reply.out) == image_size && image[0] == 0xFF &&
                    image[1] == 0xD8 && image[image_size - 2] == 0xFF && image[image_size - 1] == 0xD9);  // a JPEG
     CHECK(150, CloseHandle(profile) == kSuccess && CloseHandle(acc) == kSuccess);
+
+    // pl:u: the shared fonts, every type loaded, in a memory mapped read-only, each font a TrueType
+    // one (sfnt version 1.0) of its size, after the header of a decoded font: its marker, then its
+    // size XOR the key, big-endian.
+    const uint32_t pl = GetService(sm.value, "pl:u");
+    CHECK(160, pl != 0);
+    reply = CallCmif(pl, &plain, 4, 0, 0, 0);
+    CHECK(161, reply.result == kSuccess && reply.ncopies == 1);
+    const uint32_t fonts = reply.copies[0];
+    CHECK(162, MapShared(fonts, at, kFontMemorySize, kRead) == kSuccess);
+    uint32_t offsets[6], sizes[6];
+    for (uint32_t type = 0; type < 6; ++type) {
+        CHECK(163, CallCmif(pl, &plain, 0, &type, 4, 0).result == kSuccess);
+        reply = CallCmif(pl, &plain, 1, &type, 4, 4);
+        CHECK(164, reply.result == kSuccess && Get32(reply.out) == 1);
+        reply = CallCmif(pl, &plain, 2, &type, 4, 4);
+        CHECK(165, reply.result == kSuccess);
+        sizes[type] = Get32(reply.out);
+        reply = CallCmif(pl, &plain, 3, &type, 4, 4);
+        CHECK(166, reply.result == kSuccess);
+        offsets[type] = Get32(reply.out);
+        CHECK(167, offsets[type] >= 8 && offsets[type] % 4 == 0 && sizes[type] > 12 &&
+                       offsets[type] + sizes[type] <= kFontMemorySize);
+        const uint64_t font = at + offsets[type];
+        CHECK(168, LoadBig32(font - 8) == 0x7F9A0218 && (LoadBig32(font - 4) ^ 0x49621806) == sizes[type]);
+        CHECK(169, LoadBig32(font) == 0x00010000);
+    }
+    // The fonts in order of priority, the standard one first: as many as each buffer holds.
+    uint32_t types[6] = {0}, priority_offsets[6] = {0}, priority_sizes[6] = {0};
+    Req three = {.type = kCmifRequest, .nb = 3};
+    three.b[0] = (Buf){(uint64_t)types, sizeof types};
+    three.b[1] = (Buf){(uint64_t)priority_offsets, sizeof priority_offsets};
+    three.b[2] = (Buf){(uint64_t)priority_sizes, sizeof priority_sizes};
+    const uint64_t english = 0x53552D6E65ULL;  // "en-US"
+    reply = CallCmif(pl, &three, 5, &english, 8, 8);
+    CHECK(170, reply.result == kSuccess && reply.out[0] == 1 && Get32(reply.out + 4) == 6);
+    for (uint32_t i = 0; i < 6; ++i) {
+        CHECK(171, types[i] == i && priority_offsets[i] == offsets[i] && priority_sizes[i] == sizes[i]);
+    }
+    CHECK(172, UnmapShared(fonts, at, kFontMemorySize) == kSuccess && CloseHandle(fonts) == kSuccess &&
+                   CloseHandle(pl) == kSuccess);
     return 0;
 }
