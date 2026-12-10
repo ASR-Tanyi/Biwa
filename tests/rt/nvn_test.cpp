@@ -1062,6 +1062,17 @@ TEST_F(NvnTest, RegistersAndBindsTexturesThroughTheirViews) {
     Call("nvnTextureViewSetFormat", {view, 56});
     EXPECT_EQ(Stops("nvnTexturePoolRegisterTexture", {textures, 260, array, view}),
               "[nvn] nvnTexturePoolRegisterTexture: a view of a texture in format 37 as format 56");
+    // A depth-stencil texture seen through its depth, or its stencil (depth-stencil mode 1); a
+    // colour texture has no stencil to see.
+    const std::uint64_t depth = Texture(device, pool, At(0xE00), 0x3400, 53);  // DEPTH24_STENCIL8
+    Call("nvnTextureViewSetDefaults", {view});
+    Call("nvnTexturePoolRegisterTexture", {textures, 261, depth, view});
+    Call("nvnTextureViewSetDepthStencilMode", {view, 1});
+    Call("nvnTexturePoolRegisterTexture", {textures, 262, depth, view});
+    EXPECT_FALSE(registered.at(261).view.stencil);
+    EXPECT_TRUE(registered.at(262).view.stencil);
+    EXPECT_EQ(Stops("nvnTexturePoolRegisterTexture", {textures, 263, texture, view}),
+              "[nvn] nvnTexturePoolRegisterTexture: depth-stencil mode 1 of a texture in format 37");
 
     const std::uint64_t sampler_builder = At(0xC00);
     Call("nvnSamplerBuilderSetDevice", {sampler_builder, device});
@@ -1080,6 +1091,22 @@ TEST_F(NvnTest, RegistersAndBindsTexturesThroughTheirViews) {
     EXPECT_EQ(filtering.mip, biwa::gpu::Filter::kNearest);
     EXPECT_EQ(filtering.wrap,
               (std::array{biwa::gpu::Wrap::kClampToEdge, biwa::gpu::Wrap::kMirroredRepeat, biwa::gpu::Wrap::kRepeat}));
+    // A shadow sampler: COMPARE_R_TO_TEXTURE with LESS (NVN's 2, one past Vulkan's).
+    Call("nvnSamplerBuilderSetCompare", {sampler_builder, 1, 2});
+    const std::uint64_t shadow = At(0xD80);
+    ASSERT_EQ(Call("nvnSamplerInitialize", {shadow, sampler_builder}), 1U);
+    Call("nvnSamplerPoolRegisterSampler", {samplers, 5, shadow});
+    EXPECT_EQ(nvn_->state()
+                  .Get<nvn::DescriptorPool>(nvn::Kind::kSamplerPool, samplers, "test")
+                  .registered.at(5)
+                  .sampler.compare,
+              biwa::gpu::CompareOp::kLess);
+    EXPECT_FALSE(filtering.compare);
+    Call("nvnSamplerBuilderSetCompare", {sampler_builder, 1, 9});
+    ASSERT_EQ(Call("nvnSamplerInitialize", {shadow, sampler_builder}), 1U);
+    EXPECT_EQ(Stops("nvnSamplerPoolRegisterSampler", {samplers, 5, shadow}),
+              "[nvn] nvnSamplerPoolRegisterSampler: compare mode 1 with function 9");
+    Call("nvnSamplerBuilderSetCompare", {sampler_builder, 0, 4});
     Call("nvnSamplerBuilderSetWrapMode", {sampler_builder, 0, 0, 0});  // GL's CLAMP
     const std::uint64_t clamping = At(0xCC0);
     ASSERT_EQ(Call("nvnSamplerInitialize", {clamping, sampler_builder}), 1U);

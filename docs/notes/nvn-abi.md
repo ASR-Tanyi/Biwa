@@ -232,6 +232,15 @@ on, constant buffer 3 + n is the uniform buffer `nvnCommandBufferBindUniformBuff
 index n of the stage (a retail game's compute shader reads constant buffer 4), up to index 13.
 A shader reading constant buffer 2 as data, or one past the uniform buffers, stops.
 
+## Shadow samplers and depth textures
+
+`nvnSamplerBuilderSetCompare(mode, func)`: `NVN_COMPARE_MODE_NONE` = 0,
+`COMPARE_R_TO_TEXTURE` = 1; `NVNcompareFunc` `NEVER` = 1 … `ALWAYS` = 8, in Vulkan's order one past
+`VkCompareOp` (a retail game's shadow sampler compares LESS, 2, filtering linearly). Such a sampler
+serves only shadow samples (TEX.DC and the like). A depth-stencil texture is seen through its depth,
+or through its stencil with `nvnTextureViewSetDepthStencilMode(STENCIL)` (1; the game registers
+some such views of its DEPTH24_STENCIL8 targets; sampling one stops for now).
+
 ## ZCull
 
 ZCull, the GPU's coarse depth culling, is not Biwa's to do: `nvnTextureGetZCullStorageSize` gives

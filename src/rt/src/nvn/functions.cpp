@@ -1132,6 +1132,16 @@ gpu::ViewDesc ViewDescOf(const TextureSettings& texture, Address view, std::stri
         Stop(std::format("{}: a view of levels {}+{}, layers {}+{} of a texture of {} levels and {} layers", function,
                          desc.base_level, desc.levels, desc.base_layer, desc.layers, levels, layers));
     }
+    // A depth-stencil texture's view sees its depth (NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH, 0) or its
+    // stencil (STENCIL, 1).
+    if (has(kViewDepthStencilMode) && settings.depth_stencil_mode != 0) {
+        constexpr std::uint32_t kDepth24Stencil8 = 53;
+        if (settings.depth_stencil_mode != 1 || texture.format != kDepth24Stencil8) {
+            Stop(std::format("{}: depth-stencil mode {} of a texture in format {}", function,
+                             settings.depth_stencil_mode, texture.format));
+        }
+        desc.stencil = true;
+    }
     if (has(kViewSwizzle)) {
         for (std::size_t i = 0; i < 4; ++i) {
             if (settings.swizzle.at(i) > 5) {
@@ -1143,13 +1153,21 @@ gpu::ViewDesc ViewDescOf(const TextureSettings& texture, Address view, std::stri
     return desc;
 }
 
-// A sampler's settings as the GPU samples with them (NVNminFilter, NVNmagFilter, NVNwrapMode). Stops
-// at what Biwa does not sample with yet: depth comparison, reduction, the wrap modes GL's clamp and
-// the mirrored clamps.
+// A sampler's settings as the GPU samples with them (NVNminFilter, NVNmagFilter, NVNwrapMode,
+// NVNcompareMode and NVNcompareFunc). Stops at what Biwa does not sample with yet: reduction, the
+// wrap modes GL's clamp and the mirrored clamps.
 gpu::SamplerDesc SamplerDescOf(const SamplerSettings& settings, std::string_view function) {
-    if (settings.compare_mode != 0 || settings.reduction != 0) {
-        Stop(std::format("{}: samplers comparing depth or reducing (modes {} and {}) are not handled yet", function,
-                         settings.compare_mode, settings.reduction));
+    constexpr std::uint8_t kCompareRToTexture = 1;  // NVN_COMPARE_MODE_COMPARE_R_TO_TEXTURE
+    constexpr std::uint8_t kCompareNever = 1;       // NVN_COMPARE_FUNC_NEVER .. ALWAYS (8): Vulkan's + 1
+    constexpr std::uint8_t kCompareAlways = 8;
+    if (settings.reduction != 0) {
+        Stop(std::format("{}: samplers reducing (mode {}) are not handled yet", function, settings.reduction));
+    }
+    if (settings.compare_mode > kCompareRToTexture ||
+        (settings.compare_mode == kCompareRToTexture &&
+         (settings.compare_func < kCompareNever || settings.compare_func > kCompareAlways))) {
+        Stop(std::format("{}: compare mode {} with function {}", function, settings.compare_mode,
+                         settings.compare_func));
     }
     if (settings.min_filter > 5 || settings.mag_filter > 1) {
         Stop(std::format("{}: filters {} and {}", function, settings.min_filter, settings.mag_filter));
@@ -1183,6 +1201,9 @@ gpu::SamplerDesc SamplerDescOf(const SamplerSettings& settings, std::string_view
     }
     for (std::size_t i = 0; i < 4; ++i) {
         desc.border.at(i) = std::bit_cast<float>(settings.border_color.at(i));
+    }
+    if (settings.compare_mode == kCompareRToTexture) {
+        desc.compare = static_cast<gpu::CompareOp>(settings.compare_func - kCompareNever);
     }
     return desc;
 }
@@ -1573,7 +1594,8 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
                                                    : BoundTextureIndex(texture.offset, function),
                                     .binding = texture.binding,
                                     .type = ViewTypeOf(texture.type),
-                                    .image = image});
+                                    .image = image,
+                                    .depth = texture.depth});
         }
         for (const shader::ConstantBuffer& buffer : stage.constant_buffers) {
             if (buffer.index == 0) {  // the driver's: the stage's storage buffers' addresses and sizes
