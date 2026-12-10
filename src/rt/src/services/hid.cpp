@@ -16,6 +16,7 @@
 #include <mutex>
 #include <span>
 #include <string_view>
+#include <vector>
 
 #include "biwa/rt/kernel.h"
 #include "services.h"
@@ -196,6 +197,37 @@ class AppletResource final : public ServiceObject {
     }
 };
 
+// A VibrationDeviceHandle: an npad's style index (one with vibration: full key, handheld, the
+// Joy-Cons, GameCube, N64, the system's), its ID, and the device (left, right or none); stops for
+// another.
+void CheckVibrationHandle(std::uint32_t handle) {
+    constexpr std::array<std::uint8_t, 9> kStyles = {3, 4, 5, 6, 7, 8, 13, 32, 33};
+    constexpr std::uint8_t kDevices = 3;
+    const auto style = static_cast<std::uint8_t>(handle);
+    const auto id = static_cast<std::uint8_t>(handle >> 8);
+    const auto device = static_cast<std::uint8_t>(handle >> 16);
+    if (std::ranges::find(kStyles, style) == kStyles.end() || device >= kDevices ||
+        (id >= 8 && id != 0x10 && id != 0x20)) {
+        StopRequest(std::format("hid: vibration device handle {:#010x}", handle));
+    }
+}
+
+// The vibration devices an application activates; nothing vibrates.
+class ActiveVibrationDeviceList final : public ServiceObject {
+   public:
+    [[nodiscard]] std::string_view Name() const override { return "hid::IActiveVibrationDeviceList"; }
+
+    void Invoke(IpcContext& ctx) override {
+        switch (ctx.command()) {
+            case 0:  // ActivateVibrationDevice(VibrationDeviceHandle)
+                CheckVibrationHandle(ctx.In<std::uint32_t>(0));
+                return;
+            default:
+                ctx.NotImplemented(Name());
+        }
+    }
+};
+
 class HidServer final : public ServiceObject {
    public:
     [[nodiscard]] std::string_view Name() const override { return "hid"; }
@@ -230,6 +262,49 @@ class HidServer final : public ServiceObject {
                 });
                 return;
             }
+            case 200: {  // GetVibrationDeviceInfo(VibrationDeviceHandle) -> VibrationDeviceInfo: its type
+                // (a linear resonant actuator for the Joy-Cons, full key and handheld; GameCube's
+                // ERM; N64's), and for the first, its side
+                const auto handle = ctx.In<std::uint32_t>(0);
+                CheckVibrationHandle(handle);
+                const auto style = static_cast<std::uint8_t>(handle);
+                const auto device = static_cast<std::uint8_t>(handle >> 16);
+                std::uint32_t type = 0;  // unknown
+                std::uint32_t position = 0;
+                if (style >= 3 && style <= 7) {
+                    if (device == 2) {
+                        StopRequest(std::format("hid GetVibrationDeviceInfo: handle {:#010x} names no side", handle));
+                    }
+                    type = 1;
+                    position = device + 1U;  // left 1, right 2
+                } else if (style == 8) {
+                    type = 2;
+                } else if (style == 13) {
+                    type = 3;
+                }
+                ctx.Out(0, type);
+                ctx.Out(4, position);
+                return;
+            }
+            case 201:  // SendVibrationValue(VibrationDeviceHandle, VibrationValue, u64 ARUID): nothing vibrates
+                CheckVibrationHandle(ctx.In<std::uint32_t>(0));
+                return;
+            case 206: {  // SendVibrationValues(u64 ARUID), the handles and their values (0x10 bytes
+                // each) in pointer buffers: nothing vibrates
+                const std::vector<std::byte> handles = ctx.Read(ctx.Pointer(0));
+                constexpr std::size_t kValueSize = 0x10;
+                if (handles.size() % 4 != 0 || ctx.Pointer(1).size != handles.size() / 4 * kValueSize) {
+                    StopRequest(std::format("hid SendVibrationValues: {:#x} bytes of handles, {:#x} of values",
+                                            handles.size(), ctx.Pointer(1).size));
+                }
+                for (std::size_t i = 0; i < handles.size(); i += 4) {
+                    CheckVibrationHandle(Get<std::uint32_t>(handles, i));
+                }
+                return;
+            }
+            case 203:  // CreateActiveVibrationDeviceList -> IActiveVibrationDeviceList
+                ctx.OutObject(std::make_shared<ActiveVibrationDeviceList>());
+                return;
             case 124: {  // SetNpadJoyAssignmentModeDual(u32 ID, u64 ARUID), the client's process ID
                 const std::size_t npad = NpadAt(ctx.In<std::uint32_t>(0));
                 ctx.kernel().UpdateSharedMemory(*HidMemory(ctx.kernel()), [&](std::span<std::byte> bytes) {
