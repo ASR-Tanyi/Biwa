@@ -190,7 +190,8 @@ culls faces (`NVNface` `NONE` 0, `FRONT` 1, `BACK` 2, `FRONT_AND_BACK` 3) with t
 `nvnCommandBufferBindBlendState` one target's blending: `NVNblendFunc` `ZERO` 1 …
 `SRC_ALPHA_SATURATE` 11 and the constant colour's `CONSTANT_COLOR` 0x61 … `ONE_MINUS_CONSTANT_ALPHA`
 0x64, with `NVNblendEquation` `ADD` 1, `SUB` 2, `REVERSE_SUB` 3, `MIN` 4, `MAX` 5;
-`nvnCommandBufferSetBlendColor` the constant colour. Fixed-function state Biwa does not draw with yet
+`nvnCommandBufferSetBlendColor` the constant colour. Debug groups and markers (`Push`/`PopDebugGroup`
+and `InsertDebugMarker`, static, dynamic or plain) record nothing. Fixed-function state Biwa does not draw with yet
 records nothing while it is off and stops when it is on: the second source's blend functions
 (0x10–0x13) and advanced blend modes, channel masks other than all channels, the stencil test,
 polygon modes other than fill and polygon offsets, alpha to coverage, coverage to colour,

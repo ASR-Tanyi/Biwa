@@ -2024,6 +2024,28 @@ TEST_F(NvnTest, RecordsBlending) {
     EXPECT_EQ(std::get<biwa::gpu::SetBlendColor>(list[2]).color, constant);
 }
 
+// Debug groups and markers record nothing, but only while recording.
+TEST_F(NvnTest, RecordsNothingForDebugGroups) {
+    const std::uint64_t device = Device();
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    const std::uint64_t text = At(0x300);
+    std::memcpy(sem_host(text), "frame", 6);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    Call("nvnCommandBufferPushDebugGroupStatic", {commands, 1, text});
+    Call("nvnCommandBufferPushDebugGroupDynamic", {commands, 1, text});
+    Call("nvnCommandBufferPushDebugGroup", {commands, text});
+    Call("nvnCommandBufferInsertDebugMarkerStatic", {commands, 1, text});
+    Call("nvnCommandBufferInsertDebugMarkerDynamic", {commands, 1, text});
+    Call("nvnCommandBufferInsertDebugMarker", {commands, text});
+    Call("nvnCommandBufferPopDebugGroup", {commands});
+    Call("nvnCommandBufferPopDebugGroupId", {commands, 1});
+    const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
+    EXPECT_TRUE(nvn_->state().lists.at(handle)->commands.empty());
+    EXPECT_EQ(Stops("nvnCommandBufferPopDebugGroup", {commands}),
+              "[nvn] nvnCommandBufferPopDebugGroup: the command buffer is not recording");
+}
+
 // Culling as a polygon state sets it: the faces culled and the front face, NVN's.
 TEST_F(NvnTest, RecordsCulling) {
     const std::uint64_t device = Device();

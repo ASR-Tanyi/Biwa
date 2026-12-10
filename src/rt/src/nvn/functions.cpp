@@ -2421,6 +2421,36 @@ void CommandBufferSetRasterizerDiscard(Nvn& nvn, Address buffer, std::int32_t en
 void CommandBufferSetConservativeRasterEnable(Nvn& nvn, Address buffer, std::int32_t enable) {
     Unsupported(nvn, buffer, enable != 0, "nvnCommandBufferSetConservativeRasterEnable", "conservative rasterization");
 }
+// Debug groups and markers, for the console's GPU tools: recorded as nothing (the command buffer
+// must be recording, as for every command).
+void DebugNote(Nvn& nvn, Address buffer, std::string_view function) {
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, function);
+}
+template <const std::string_view& kName>
+void CommandBufferDebugNote(Nvn& nvn, Address buffer) {
+    DebugNote(nvn, buffer, kName);
+}
+template <const std::string_view& kName>
+void CommandBufferDebugNoteWith(Nvn& nvn, Address buffer, Address /*text*/) {
+    DebugNote(nvn, buffer, kName);
+}
+template <const std::string_view& kName>
+void CommandBufferDebugNoteWithId(Nvn& nvn, Address buffer, std::uint32_t /*domain*/) {
+    DebugNote(nvn, buffer, kName);
+}
+template <const std::string_view& kName>
+void CommandBufferDebugNoteWithIdAnd(Nvn& nvn, Address buffer, std::uint32_t /*domain*/, Address /*text*/) {
+    DebugNote(nvn, buffer, kName);
+}
+constexpr std::string_view kPushDebugGroupStatic = "nvnCommandBufferPushDebugGroupStatic";
+constexpr std::string_view kPushDebugGroupDynamic = "nvnCommandBufferPushDebugGroupDynamic";
+constexpr std::string_view kPushDebugGroup = "nvnCommandBufferPushDebugGroup";
+constexpr std::string_view kPopDebugGroup = "nvnCommandBufferPopDebugGroup";
+constexpr std::string_view kPopDebugGroupId = "nvnCommandBufferPopDebugGroupId";
+constexpr std::string_view kInsertDebugMarkerStatic = "nvnCommandBufferInsertDebugMarkerStatic";
+constexpr std::string_view kInsertDebugMarkerDynamic = "nvnCommandBufferInsertDebugMarkerDynamic";
+constexpr std::string_view kInsertDebugMarker = "nvnCommandBufferInsertDebugMarker";
 void CommandBufferSetBlendColor(Nvn& nvn, Address buffer, Address color) {
     constexpr std::string_view kFunction = "nvnCommandBufferSetBlendColor";
     const auto rgba = Load<std::array<float, 4>>(color);
@@ -3284,6 +3314,14 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnCommandBufferSetStencilValueMask", CommandBufferSetStencilValue<0>),
     BIWA_NVN("nvnCommandBufferSetStencilMask", CommandBufferSetStencilValue<1>),
     BIWA_NVN("nvnCommandBufferSetStencilRef", CommandBufferSetStencilValue<2>),
+    BIWA_NVN("nvnCommandBufferPushDebugGroupStatic", CommandBufferDebugNoteWithIdAnd<kPushDebugGroupStatic>),
+    BIWA_NVN("nvnCommandBufferPushDebugGroupDynamic", CommandBufferDebugNoteWithIdAnd<kPushDebugGroupDynamic>),
+    BIWA_NVN("nvnCommandBufferPushDebugGroup", CommandBufferDebugNoteWith<kPushDebugGroup>),
+    BIWA_NVN("nvnCommandBufferPopDebugGroup", CommandBufferDebugNote<kPopDebugGroup>),
+    BIWA_NVN("nvnCommandBufferPopDebugGroupId", CommandBufferDebugNoteWithId<kPopDebugGroupId>),
+    BIWA_NVN("nvnCommandBufferInsertDebugMarkerStatic", CommandBufferDebugNoteWithIdAnd<kInsertDebugMarkerStatic>),
+    BIWA_NVN("nvnCommandBufferInsertDebugMarkerDynamic", CommandBufferDebugNoteWithIdAnd<kInsertDebugMarkerDynamic>),
+    BIWA_NVN("nvnCommandBufferInsertDebugMarker", CommandBufferDebugNoteWith<kInsertDebugMarker>),
     BIWA_NVN("nvnCommandBufferBindBlendState", CommandBufferBindBlendState),
     BIWA_NVN("nvnCommandBufferBindColorState", CommandBufferBindColorState),
     BIWA_NVN("nvnCommandBufferBindChannelMaskState", CommandBufferBindChannelMaskState),
