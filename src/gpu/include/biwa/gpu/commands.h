@@ -82,6 +82,8 @@ struct TextureDesc {
     Format format = Format::kRgba8Unorm;
     std::uint32_t levels = 1;
     std::uint32_t layers = 1;  // a multiple of 6, square, can be seen as cubes
+    // A 3D texture's slices at level 0 (its layers are 1; it is seen only as 3D); 0 for a 2D one.
+    std::uint32_t depth = 0;
     // Shaders may store to it as an image (BindImage), where its format allows that on the device;
     // a texture that may be is kept in the GENERAL layout for shaders, sampled or stored to.
     bool storage = false;

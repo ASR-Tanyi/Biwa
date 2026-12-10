@@ -83,9 +83,9 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     if (desc.width == 0 || desc.height == 0) {
         return Fail(Errc::kInvalidArgument, std::format("a texture of {} x {}", desc.width, desc.height));
     }
-    if (desc.levels == 0 || desc.layers == 0) {
-        return Fail(Errc::kInvalidArgument,
-                    std::format("a texture of {} levels and {} layers", desc.levels, desc.layers));
+    if (desc.levels == 0 || desc.layers == 0 || (desc.depth != 0 && desc.layers != 1)) {
+        return Fail(Errc::kInvalidArgument, std::format("a texture of {} levels, {} layers and {} slices", desc.levels,
+                                                        desc.layers, desc.depth));
     }
     const bool depth_stencil = desc.format == Format::kDepth24Stencil8;
     const bool compressed = TexelBytes(desc.format) == 0;
@@ -119,14 +119,18 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     backing->storage =
         desc.storage && !depth_stencil && (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
     const bool cubes = desc.layers % 6 == 0 && desc.width == desc.height;
+    const bool volume = desc.depth != 0;  // a 3D texture
     if (depth_stencil) {
+        if (volume) {
+            return Fail(Errc::kInvalidArgument, "a 3D depth-stencil texture");
+        }
         backing->aspects = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
     }
     const VkImageCreateInfo image_info{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                                        .flags = cubes ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0U,
-                                       .imageType = VK_IMAGE_TYPE_2D,
+                                       .imageType = volume ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D,
                                        .format = format,
-                                       .extent = {desc.width, desc.height, 1},
+                                       .extent = {desc.width, desc.height, volume ? desc.depth : 1},
                                        .mipLevels = desc.levels,
                                        .arrayLayers = desc.layers,
                                        .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -151,7 +155,12 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkBindImageMemory", result));
     }
-    // The view a render target is drawn to through: level 0 of layer 0.
+    // The view a render target is drawn to through: level 0 of layer 0 (a 3D texture is not drawn to, and has none).
+    if (volume) {
+        TextureBacking* const made = backing.get();
+        texture.backing = std::move(backing);
+        return made;
+    }
     const VkImageViewCreateInfo view_info{
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .image = backing->image,
@@ -174,6 +183,9 @@ Result<TextureBacking*> ColorImageOf(const std::shared_ptr<Core>& core, Texture&
     }
     if (TexelBytes(texture.desc().format) == 0) {
         return Fail(Errc::kUnsupported, "clears, blits and copies of compressed textures are not handled yet");
+    }
+    if (texture.desc().depth != 0) {
+        return Fail(Errc::kUnsupported, "clears, blits and copies of 3D textures are not handled yet");
     }
     return ImageOf(core, texture);
 }
@@ -646,8 +658,9 @@ class Translator {
             view.levels != 0 ? view.levels : desc.levels - std::min(view.base_level, desc.levels);
         const bool cube = view.type == ViewType::kCube || view.type == ViewType::kCubeArray;
         if (view.base_level + levels > desc.levels || levels == 0 || view.layers == 0 ||
-            view.base_layer + view.layers > desc.layers || view.type == ViewType::k3D ||
-            (view.type == ViewType::k2D && view.layers != 1) || (view.type == ViewType::kCube && view.layers != 6) ||
+            view.base_layer + view.layers > desc.layers ||
+            ((view.type == ViewType::k2D || view.type == ViewType::k3D) && view.layers != 1) ||
+            (view.type == ViewType::kCube && view.layers != 6) ||
             (cube && (view.layers % 6 != 0 || desc.width != desc.height))) {
             return Fail(Errc::kInvalidArgument,
                         std::format("a view of levels {}+{}, layers {}+{} as type {} of a texture of {} levels and {} "
@@ -677,8 +690,8 @@ class Translator {
         }
         if (view.base_level >= desc.levels || levels != 1 || view.layers == 0 ||
             view.base_layer + view.layers > desc.layers ||
-            (view.type != ViewType::k2D && view.type != ViewType::k2DArray) ||
-            (view.type == ViewType::k2D && view.layers != 1)) {
+            (view.type != ViewType::k2D && view.type != ViewType::k2DArray && view.type != ViewType::k3D) ||
+            (view.type != ViewType::k2DArray && view.layers != 1)) {
             return Fail(Errc::kUnsupported,
                         std::format("an image of levels {}+{}, layers {}+{} as type {} of a texture of {} levels and "
                                     "{} layers",
@@ -1091,7 +1104,8 @@ class Translator {
         const TextureDesc& desc = texture.desc();
         const BlockLinear& tiled = storage.layout;
         if (tiled.width != desc.width || tiled.height != desc.height || tiled.levels != desc.levels ||
-            tiled.layers != desc.layers || (TexelBytes(desc.format) != 0 && tiled.bytes != TexelBytes(desc.format))) {
+            tiled.layers != desc.layers || tiled.depth != std::max(desc.depth, 1U) ||
+            (TexelBytes(desc.format) != 0 && tiled.bytes != TexelBytes(desc.format))) {
             return Fail(Errc::kInvalidArgument, "a texture whose storage is laid out for another texture");
         }
         const Layout layout = LayoutOf(tiled);
@@ -1107,7 +1121,7 @@ class Translator {
         }
         std::uint64_t total = 0;
         for (const LevelLayout& level : layout.levels) {
-            total += std::uint64_t{level.columns} * level.rows * tiled.bytes * tiled.layers;
+            total += std::uint64_t{level.columns} * level.rows * level.slices * tiled.bytes * tiled.layers;
         }
         auto staging = std::make_shared<Pool>(total);
         Result<PoolBacking*> buffer = BufferOf(impl_.core, *staging);
@@ -1119,19 +1133,19 @@ class Translator {
         for (std::uint32_t layer = 0; layer < tiled.layers; ++layer) {
             for (std::uint32_t level = 0; level < tiled.levels; ++level) {
                 const LevelLayout& shape = layout.levels[level];
-                const std::uint64_t size = std::uint64_t{shape.columns} * shape.rows * tiled.bytes;
+                const std::uint64_t size = std::uint64_t{shape.columns} * shape.rows * shape.slices * tiled.bytes;
                 if (!Untile(tiled, layout, level, layer, bytes, std::span((*buffer)->mapped + at, size))) {
                     return Fail(Errc::kInternal, "a texture's storage that does not untile");
                 }
-                regions.push_back(
-                    {.bufferOffset = at,
-                     .bufferRowLength = shape.columns * tiled.block,
-                     .bufferImageHeight = shape.rows * tiled.block,
-                     .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                                          .mipLevel = level,
-                                          .baseArrayLayer = layer,
-                                          .layerCount = 1},
-                     .imageExtent = {std::max(desc.width >> level, 1U), std::max(desc.height >> level, 1U), 1}});
+                regions.push_back({.bufferOffset = at,
+                                   .bufferRowLength = shape.columns * tiled.block,
+                                   .bufferImageHeight = shape.rows * tiled.block,
+                                   .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                                        .mipLevel = level,
+                                                        .baseArrayLayer = layer,
+                                                        .layerCount = 1},
+                                   .imageExtent = {std::max(desc.width >> level, 1U),
+                                                   std::max(desc.height >> level, 1U), shape.slices}});
                 at += size;
             }
         }
@@ -1160,9 +1174,14 @@ class Translator {
         return hash;
     }
 
+    // A 3D texture is seen only as 3D (no 2D_ARRAY_COMPATIBLE views of its slices yet), and only it.
     Result<VkImageView> ViewOf(const Texture& texture, TextureBacking& image, const ViewDesc& view) {
         if (const auto found = image.views.find(view); found != image.views.end()) {
             return found->second;
+        }
+        if ((view.type == ViewType::k3D) != (texture.desc().depth != 0)) {
+            return Fail(Errc::kUnsupported, std::format("a texture of {} slices seen as type {}", texture.desc().depth,
+                                                        static_cast<int>(view.type)));
         }
         const auto component = [](Swizzle swizzle) {
             switch (swizzle) {
@@ -1292,8 +1311,8 @@ class Translator {
             if (!image) {
                 return std::unexpected(std::move(image).error());
             }
-            if (target->desc().levels != 1 || target->desc().layers != 1) {
-                return Fail(Errc::kUnsupported, "a render target of several levels or layers");
+            if (target->desc().levels != 1 || target->desc().layers != 1 || target->desc().depth != 0) {
+                return Fail(Errc::kUnsupported, "a render target of several levels, layers or slices");
             }
             Transition(**image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
             Written(**image);

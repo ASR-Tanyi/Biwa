@@ -111,6 +111,10 @@ inline constexpr std::uint64_t Sust(std::uint32_t data, std::uint32_t coords, st
     return (std::uint64_t{0x759} << 53) | (std::uint64_t{1} << 51) | (std::uint64_t{offset / 4} << 36) |
            (std::uint64_t{3} << 33) | (std::uint64_t{0xF} << 20) | kPt | (std::uint64_t{coords} << 8) | data;
 }
+// SUST.P.3D: the same, at the coordinates in `coords`, coords+1, coords+2.
+inline constexpr std::uint64_t Sust3d(std::uint32_t data, std::uint32_t coords, std::uint32_t offset) {
+    return (Sust(data, coords, offset) & ~(std::uint64_t{7} << 33)) | (std::uint64_t{5} << 33);
+}
 inline constexpr std::uint64_t SustBindless(std::uint32_t data, std::uint32_t coords, std::uint32_t handle) {
     return (std::uint64_t{0x759} << 53) | (std::uint64_t{handle} << 39) | (std::uint64_t{3} << 33) |
            (std::uint64_t{0xF} << 20) | kPt | (std::uint64_t{coords} << 8) | data;

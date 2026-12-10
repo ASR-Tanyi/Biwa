@@ -452,7 +452,8 @@ class ShadowTest : public TextureTest {
     }
     // Clears `depth` to 0.5, through the colour target too.
     std::vector<biwa::gpu::Command> Cleared(const std::shared_ptr<Texture>& depth) const {
-        return {SetRenderTargets{.colors = {target_}, .depth_stencil = depth}, biwa::gpu::ClearDepthStencil{.depth = 0.5F}};
+        return {SetRenderTargets{.colors = {target_}, .depth_stencil = depth},
+                biwa::gpu::ClearDepthStencil{.depth = 0.5F}};
     }
     static BindTexture Shadow(std::shared_ptr<Texture> texture, biwa::gpu::ViewDesc view = {}) {
         return {.stage = biwa::gpu::Stage::kFragment,
@@ -491,6 +492,111 @@ TEST_F(ShadowTest, RefusesSamplesThatDoNotMatchTheirSampler) {
     EXPECT_EQ(refused(Nearest(depth)), "a shadow sample with a sampler that does not compare");
     EXPECT_EQ(refused(Shadow(PatternTexture(kSize, kSize, 1))), "a shadow sample of a texture with no depth");
     EXPECT_EQ(refused(Shadow(depth, {.stencil = true})), "sampling a depth-stencil texture's stencil");
+}
+
+// 3D textures: the fixture's quad with a fragment shader sampling a 3D texture at (u, v, w).
+class VolumeTest : public ImageTest {
+   protected:
+    std::shared_ptr<Program> Sampling(float w) {
+        const std::vector<std::byte> vertex =
+            StageBytes(kVertexHeader, 0,
+                       {Ald(0, 0x80, 2), Ald(4, 0x90, 2), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), Mov32i(6, 0),
+                        Mov32i(7, Bits(1.0F)), AstPosition(0), Ast(4, 0x80), kExit});
+        const std::vector<std::byte> fragment = StageBytes(
+            kFragmentHeader, 0xF, {Ipa(0, 0x80), Ipa(1, 0x84), Mov32i(2, Bits(w)), Tex(0, 0, 0x20, 4), kExit});
+        biwa::shader::StageCode vertex_code{.stage = biwa::shader::Stage::kVertex, .bytes = vertex};
+        vertex_code.inputs[0] = biwa::shader::InputType::kFloat;
+        vertex_code.inputs[1] = biwa::shader::InputType::kFloat;
+        const std::array<biwa::shader::StageCode, 2> codes = {
+            vertex_code, biwa::shader::StageCode{.stage = biwa::shader::Stage::kFragment, .bytes = fragment}};
+        biwa::Result<std::vector<biwa::shader::Translated>> translated = biwa::shader::TranslateProgram(codes);
+        EXPECT_TRUE(translated) << translated.error();
+        if (!translated || (*translated)[1].textures.size() != 1) {
+            return nullptr;
+        }
+        const biwa::shader::Translated& stage = (*translated)[1];
+        EXPECT_EQ(stage.textures[0].type, biwa::shader::TextureType::k3D);
+        return std::make_shared<Program>(
+            biwa::gpu::TranslatedStage{.spirv = (*translated)[0].spirv, .inputs = (*translated)[0].inputs},
+            biwa::gpu::TranslatedStage{
+                .spirv = stage.spirv,
+                .textures = {{.index = 0, .binding = stage.textures[0].binding, .type = ViewType::k3D}}});
+    }
+    static constexpr std::uint32_t kSlices = 4;
+};
+
+// Its texels block-linear in the pool, 4 slices in blocks 2 deep: each slice sampled as stored.
+TEST_F(VolumeTest, SamplesSlicesOfA3DTexture) {
+    const BlockLinear layout{.width = kSize, .height = kSize, .block_height = 1, .depth = kSlices, .block_depth = 1};
+    const biwa::gpu::Layout laid = biwa::gpu::LayoutOf(layout);
+    std::vector<std::uint32_t> texels(std::size_t{kSize} * kSize * kSlices);
+    for (std::uint32_t z = 0; z < kSlices; ++z) {
+        for (std::uint32_t y = 0; y < kSize; ++y) {
+            for (std::uint32_t x = 0; x < kSize; ++x) {
+                texels[(((z * kSize) + y) * kSize) + x] = Pattern(x, y, z);
+            }
+        }
+    }
+    ASSERT_TRUE(biwa::gpu::Tile(layout, laid, 0, 0, {.width = kSize, .height = kSize, .depth = kSlices},
+                                std::as_bytes(std::span(texels)), std::span(storage_).subspan(kTextures)));
+    const auto volume =
+        std::make_shared<Texture>(TextureDesc{.width = kSize, .height = kSize, .depth = kSlices},
+                                  biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout});
+    const std::shared_ptr<Program> flat_program = program_;
+    for (const std::uint32_t slice : {0U, 3U}) {
+        program_ = Sampling((static_cast<float>(slice) + 0.5F) / kSlices);
+        ASSERT_TRUE(program_);
+        const biwa::Result<std::uint64_t> number = Draw(Nearest(volume, {.type = ViewType::k3D}));
+        ASSERT_TRUE(number) << number.error();
+        EXPECT_EQ(Pixel(0, 0), Pattern(0, 0, slice));
+        EXPECT_EQ(Pixel(11, 5), Pattern(11, 5, slice));
+    }
+    // Seen as 3D, a 2D texture fails (and it, sampled as 2D).
+    const biwa::Result<std::uint64_t> deep = Draw(Nearest(PatternTexture(kSize, kSize, 1), {.type = ViewType::k3D}));
+    ASSERT_FALSE(deep);
+    EXPECT_EQ(deep.error().message(), "a texture of 0 slices seen as type 2");
+    program_ = flat_program;
+    const biwa::Result<std::uint64_t> flat = Draw(Nearest(volume));
+    ASSERT_FALSE(flat);
+    EXPECT_EQ(flat.error().message(), "a texture of 4 slices seen as type 0");
+}
+
+// A compute program storing to every texel of a 3D image (SUST.3D), as a game makes a 3D lookup
+// table: B from the slice; then each slice sampled.
+TEST_F(VolumeTest, SamplesWhatAComputeProgramStoredToA3DImage) {
+    const std::vector<std::byte> code =
+        StageBytes(0, 0,
+                   {S2r(0, 0x25), S2r(1, 0x26), S2r(2, 0x27), I2f(4, 0), I2f(5, 1), I2f(6, 2),
+                    Fmul32i(4, 4, Bits(1.0F / 32)), Fmul32i(5, 5, Bits(1.0F / 32)), Fmul32i(6, 6, Bits(1.0F / 32)),
+                    Mov32i(7, Bits(1.0F)), Sust3d(4, 0, 0x120), kExit});
+    const biwa::Result<biwa::shader::Translated> translated =
+        biwa::shader::Translate({.stage = biwa::shader::Stage::kCompute, .bytes = code, .code_offset = 0x80});
+    ASSERT_TRUE(translated) << translated.error();
+    ASSERT_EQ(translated->images.size(), 1U);
+    EXPECT_EQ(translated->images[0].type, biwa::shader::TextureType::k3D);
+    const auto compute = std::make_shared<Program>(biwa::gpu::TranslatedStage{
+        .spirv = translated->spirv,
+        .images = {{.index = 0, .binding = translated->images[0].binding, .type = ViewType::k3D, .written = true}}});
+    const auto volume =
+        std::make_shared<Texture>(TextureDesc{.width = kSize, .height = kSize, .depth = kSlices, .storage = true});
+    const std::vector<biwa::gpu::Command> stored = {BindProgram{.program = compute},
+                                                    BindImage{.stage = biwa::gpu::Stage::kCompute,
+                                                              .index = 0,
+                                                              .texture = volume,
+                                                              .view = {.type = ViewType::k3D, .levels = 1}},
+                                                    Dispatch{.x = kSize, .y = kSize, .z = kSlices}};
+    for (const std::uint32_t slice : {1U, 2U}) {
+        program_ = Sampling((static_cast<float>(slice) + 0.5F) / kSlices);
+        ASSERT_TRUE(program_);
+        const biwa::Result<std::uint64_t> number = Draw(Nearest(volume, {.type = ViewType::k3D}), stored);
+        if (!number && number.error().code() == Errc::kUnsupported) {
+            GTEST_SKIP() << number.error();
+        }
+        ASSERT_TRUE(number) << number.error();
+        const std::uint32_t blue = ((slice * 255) + 16) / 32;
+        EXPECT_EQ(Pixel(0, 0), Stored(0, 0, blue));
+        EXPECT_EQ(Pixel(13, 6), Stored(13, 6, blue));
+    }
 }
 
 }  // namespace
