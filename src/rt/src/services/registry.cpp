@@ -15,6 +15,7 @@ constexpr std::array kServices = {
     std::pair<std::string_view, Factory>{"acc:u0", services::MakeAccountService},
     std::pair<std::string_view, Factory>{"aoc:u", services::MakeAddOnContentManager},
     std::pair<std::string_view, Factory>{"apm", services::MakePerformanceManager},
+    std::pair<std::string_view, Factory>{"audren:u", services::MakeAudioRendererManager},
     std::pair<std::string_view, Factory>{"appletOE", services::MakeApplicationProxyService},
     std::pair<std::string_view, Factory>{"biwatest", services::MakeTestService},
     std::pair<std::string_view, Factory>{"ectx:aw", services::MakeErrorContextWriter},

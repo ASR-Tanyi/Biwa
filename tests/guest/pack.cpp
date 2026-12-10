@@ -199,14 +199,15 @@ void Pack(const std::vector<std::pair<std::string, fs::path>>& modules, const fs
         ids += std::format("{}\"{}\": \"{}\"", ids.empty() ? "" : ", ", name, PackModule(elf, work, name));
     }
     WriteText(work / "manifest.json", std::format("{{\"format\": 1, \"title_id\": \"{}\"}}\n", kTitleId));
-    WriteText(work / "npdm.json",
-              std::format("{{\"name\": \"test\", \"program_id\": \"{}\", \"main_thread\": {{\"priority\": 44, "
-                          "\"core\": 0, \"stack_size\": 65536}}, \"thread_priorities\": {{\"highest\": 24, "
-                          "\"lowest\": 59}}, \"cores\": {{\"min\": 0, \"max\": 2}}, \"handle_table_size\": null, "
-                          "\"program_type\": null, \"system_resource_size\": 1048576, \"services\": [\"acc:u0\", "
-                          "\"aoc:u\", \"apm\", \"appletOE\", \"biwa*\", \"ectx:aw\", \"fsp-srv\", \"hid\", "
-                          "\"lm\", \"pctl\", \"pl:u\", \"set\", \"time:u\", \"vi:m\", \"vi:u\"]}}\n",
-                          kTitleId));
+    WriteText(
+        work / "npdm.json",
+        std::format("{{\"name\": \"test\", \"program_id\": \"{}\", \"main_thread\": {{\"priority\": 44, "
+                    "\"core\": 0, \"stack_size\": 65536}}, \"thread_priorities\": {{\"highest\": 24, "
+                    "\"lowest\": 59}}, \"cores\": {{\"min\": 0, \"max\": 2}}, \"handle_table_size\": null, "
+                    "\"program_type\": null, \"system_resource_size\": 1048576, \"services\": [\"acc:u0\", "
+                    "\"aoc:u\", \"apm\", \"appletOE\", \"audren:u\", \"biwa*\", \"ectx:aw\", \"fsp-srv\", \"hid\", "
+                    "\"lm\", \"pctl\", \"pl:u\", \"set\", \"time:u\", \"vi:m\", \"vi:u\"]}}\n",
+                    kTitleId));
 
     const std::vector<std::byte> template_bytes = ReadFile(templates / "port.json.in");
     std::string text(reinterpret_cast<const char*>(template_bytes.data()), template_bytes.size());

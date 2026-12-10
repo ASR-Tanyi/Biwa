@@ -2,14 +2,15 @@
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
 // The runtime's services as the SDK uses them, each through sm: as a game gets it, as far as its
-// NPDM allows (guest_pack's: aoc:u, apm, appletOE, biwa*, ectx:aw, fsp-srv, lm, pctl, pl:u, time:u): apm
+// NPDM allows (guest_pack's: aoc:u, apm, appletOE, audren:u, biwa*, ectx:aw, fsp-srv, lm, pctl, pl:u,
+// time:u): apm
 // (the performance mode follows the docked state; configurations are kept for the system), appletOE
 // as far as the SDK's oe initialization goes (the application proxy and its interfaces, the first
 // message, the modes as apm's), what the SDK's initialization gets of aoc:u, ectx:aw and pctl,
 // time:u's shared memory with the clocks, through svcMapSharedMemory and svcUnmapSharedMemory, a
 // transfer memory a service keeps, set's language and region, and acc:u0's one user and its
-// profile, and pl:u's shared fonts. Returns 0 when all is as the console does it, else the number
-// of the check that failed.
+// profile, pl:u's shared fonts, and audren:u's silent renderer. Returns 0 when all is as the console does it, else the
+// number of the check that failed.
 
 #include "ipc.h"
 
@@ -109,6 +110,194 @@ static uint32_t Interface(uint32_t proxy, uint32_t command) {
     const Req plain = {.type = kCmifRequest};
     const Reply reply = CallCmif(proxy, &plain, command, 0, 0, 0);
     return reply.svc == kSuccess && reply.result == kSuccess && reply.nmoves == 1 ? reply.moves[0] : 0;
+}
+
+// audren:u, silent: its work buffer's size, a renderer opened on a transfer memory of it, and
+// updates of revision 15 as the SDK lays them out: a memory pool attached then detached (one with
+// no memory left as it is), a new effect in use, and a voice playing 480 then 240 samples of
+// wave buffers. Once the renderer has rendered three frames (240 samples each, its event
+// signalled after each), the voice has played all 720 samples and consumed both buffers.
+enum {
+    kRevision15 = 0x3F564552,  // "REV?": '0' + 15
+    kVoices = 2,
+    kEffects = 1,
+    kPools = kEffects + (kVoices * 4),
+    kVoiceSize = 0x188,
+    kMixSize = 0x930,
+    kUpdateIn = 0x40 + 0x10 + (kPools * 0x20) + (kVoices * 0x70) + (kVoices * kVoiceSize) + (kEffects * 0xC0) + 0x20 +
+        kMixSize + 0x140 + 0x10,
+    kUpdateOut = 0x40 + (kPools * 0x10) + (kVoices * 0x10) + (kEffects * 0x90) + 0x20 + 0x10 + 0xB0 + 0x10,
+};
+static uint8_t work[0x1000] __attribute__((aligned(0x1000)));
+static uint8_t samples[0x1000] __attribute__((aligned(0x1000)));
+static uint8_t update_in[kUpdateIn] __attribute__((aligned(8)));
+static uint8_t update_out[kUpdateOut] __attribute__((aligned(8)));
+static uint8_t performance[0x100];
+
+static void Put64(uint8_t* at, uint64_t value) { __builtin_memcpy(at, &value, 8); }
+
+static uint32_t WaitFor(uint32_t handle, int64_t timeout) {
+    register uint64_t x0 __asm__("x0");
+    register uint64_t x1 __asm__("x1") = (uint64_t)&handle;
+    register uint64_t x2 __asm__("x2") = 1;
+    register uint64_t x3 __asm__("x3") = (uint64_t)timeout;
+    __asm__ volatile("svc #0x18" : "=r"(x0), "+r"(x1) : "r"(x2), "r"(x3), "m"(handle) : "memory");
+    return (uint32_t)x0;
+}
+
+static uint32_t ResetSignal(uint32_t handle) {
+    register uint64_t x0 __asm__("x0") = handle;
+    __asm__ volatile("svc #0x17" : "+r"(x0) : : "memory");
+    return (uint32_t)x0;
+}
+
+// The update's sections, where each starts.
+enum {
+    kAtPools = 0x40 + 0x10,
+    kAtResources = kAtPools + (kPools * 0x20),
+    kAtVoices = kAtResources + (kVoices * 0x70),
+    kAtEffects = kAtVoices + (kVoices * kVoiceSize),
+    kAtMixes = kAtEffects + (kEffects * 0xC0),
+    kAtSinks = kAtMixes + 0x20 + kMixSize,
+    kOutPools = 0x40,
+    kOutVoices = kOutPools + (kPools * 0x10),
+    kOutEffects = kOutVoices + (kVoices * 0x10),
+    kOutRenderInfo = kOutEffects + (kEffects * 0x90) + 0x20 + 0x10 + 0xB0,
+};
+
+static void UpdateHeader(void) {
+    const uint32_t sizes[16] = {kRevision15,
+                                0x10,
+                                kPools * 0x20,
+                                kVoices * kVoiceSize,
+                                kVoices * 0x70,
+                                kEffects * 0xC0,
+                                0x20 + kMixSize,
+                                0x140,
+                                0x10,
+                                0,
+                                0,
+                                0,
+                                0,
+                                0,
+                                0,
+                                kUpdateIn};
+    __builtin_memcpy(update_in, sizes, sizeof sizes);
+    Put32(update_in + 0x40, kRevision15);  // behaviour: the revision, then flags
+    Put32(update_in + kAtMixes + 4, 1);    // one mix changed, the final one, which follows
+    update_in[kAtSinks] = 1;               // a device sink
+}
+
+static Reply Update(uint32_t renderer) {
+    Req request = {.type = kCmifRequest, .na = 1, .nb = 2};
+    request.a[0] = (Buf){(uint64_t)update_in, sizeof update_in};
+    request.b[0] = (Buf){(uint64_t)update_out, sizeof update_out};
+    request.b[1] = (Buf){(uint64_t)performance, sizeof performance};
+    __builtin_memset(update_out, 0xEE, sizeof update_out);
+    return CallCmif(renderer, &request, 4, 0, 0, 0);
+}
+
+static uint32_t Renderer(uint32_t sm) {
+    const Req plain = {.type = kCmifRequest};
+    const uint32_t audren = GetService(sm, "audren:u");
+    CHECK(200, audren != 0);
+    uint32_t parameter[13] = {48000, 240, 2, 0, kVoices, 1, kEffects, 0, 0, 0, 0, 0, kRevision15};
+    Reply reply = CallCmif(audren, &plain, 1, parameter, sizeof parameter, 8);
+    uint64_t size = 0;
+    __builtin_memcpy(&size, reply.out, 8);
+    CHECK(201, reply.result == kSuccess && size != 0 && size % 0x1000 == 0 && size <= sizeof work);
+    uint32_t transfer = 0;
+    CHECK(202, CreateTransferMemory(&transfer, (uint64_t)work, size, 0) == kSuccess);
+    uint8_t open_in[0x48] = {0};
+    __builtin_memcpy(open_in, parameter, sizeof parameter);
+    Put64(open_in + 0x38, size);
+    Put64(open_in + 0x40, kProcessId);
+    Req open = {.type = kCmifRequest, .send_pid = 1, .ncopies = 2};
+    open.copies[0] = transfer;
+    open.copies[1] = 0xFFFF8001;  // the process
+    reply = CallCmif(audren, &open, 0, open_in, sizeof open_in, 0);
+    CHECK(203, reply.result == kSuccess && reply.nmoves == 1);
+    const uint32_t renderer = reply.moves[0];
+    CHECK(204, CloseHandle(transfer) == kSuccess);
+    reply = CallCmif(renderer, &plain, 0, 0, 0, 4);
+    CHECK(205, reply.result == kSuccess && Get32(reply.out) == 48000);
+    reply = CallCmif(renderer, &plain, 1, 0, 0, 4);
+    CHECK(206, reply.result == kSuccess && Get32(reply.out) == 240);
+    reply = CallCmif(renderer, &plain, 3, 0, 0, 4);
+    CHECK(207, reply.result == kSuccess && Get32(reply.out) == 1);  // stopped
+    reply = CallCmif(renderer, &plain, 7, 0, 0, 0);
+    CHECK(208, reply.result == kSuccess && reply.ncopies == 1);
+    const uint32_t rendered = reply.copies[0];
+
+    // Pool 0 attached; pool 1 asks with no memory. The effect is new. Voice 0 starts, new, its
+    // first two wave buffers given: samples 0-480 and 0-240.
+    UpdateHeader();
+    Put64(update_in + kAtPools, (uint64_t)samples);
+    Put64(update_in + kAtPools + 8, sizeof samples);
+    Put32(update_in + kAtPools + 0x10, 4);         // RequestAttach
+    Put32(update_in + kAtPools + 0x20 + 0x10, 4);  // RequestAttach, of nothing
+    update_in[kAtEffects] = 1;                     // a buffer mixer
+    update_in[kAtEffects + 1] = 1;                 // new
+    update_in[kAtEffects + 2] = 1;                 // enabled
+    uint8_t* const voice = update_in + kAtVoices;
+    voice[8] = 1;                       // new
+    voice[9] = 1;                       // in use
+    voice[0xA] = 0;                     // started
+    voice[0xB] = 2;                     // PCM16
+    Put32(voice + 0xC, 48000);          // its sample rate
+    Put32(voice + 0x18, 1);             // one channel
+    Put32(voice + 0x1C, 0x3F800000);    // pitch 1
+    Put32(voice + 0x54, 2);             // two wave buffers
+    for (uint32_t i = 0; i < 4; ++i) {  // each sent already but the first two
+        uint8_t* const buffer = voice + 0x78 + (i * 0x38);
+        Put64(buffer, (uint64_t)samples);
+        Put64(buffer + 8, sizeof samples);
+        Put32(buffer + 0x14, i == 0 ? 480 : 240);
+        buffer[0x1A] = i >= 2;
+    }
+    Put32(voice + 0x158, 0);  // its channel's resource
+    reply = Update(renderer);
+    CHECK(210, reply.result == kSuccess && Get32(update_out) == kRevision15 && Get32(update_out + 0x3C) == kUpdateOut);
+    CHECK(211, Get32(update_out + kOutPools) == 5 && Get32(update_out + kOutPools + 0x10) == 0);  // Attached; as it was
+    uint64_t played = 0;
+    __builtin_memcpy(&played, update_out + kOutVoices, 8);
+    CHECK(212, played == 0 && Get32(update_out + kOutVoices + 8) == 0);  // new: nothing yet
+    CHECK(213, update_out[kOutEffects] == 3);                            // used
+    uint64_t frames = 0;
+    __builtin_memcpy(&frames, update_out + kOutRenderInfo, 8);
+    CHECK(214, frames == 0);
+
+    // Started: three frames render it all; the next update shows it, the wave buffers sent now.
+    CHECK(215, CallCmif(renderer, &plain, 5, 0, 0, 0).result == kSuccess);
+    reply = CallCmif(renderer, &plain, 3, 0, 0, 4);
+    CHECK(216, reply.result == kSuccess && Get32(reply.out) == 0);  // started
+    voice[8] = 0;
+    for (uint32_t i = 0; i < 4; ++i) {
+        voice[0x78 + (i * 0x38) + 0x1A] = 1;
+    }
+    update_in[kAtEffects + 1] = 0;
+    Put32(update_in + kAtPools + 0x10, 5);  // Attached
+    Put32(update_in + kAtPools + 0x20 + 0x10, 0);
+    for (uint32_t waits = 0; frames < 3; ++waits) {
+        CHECK(217, waits < 100 && WaitFor(rendered, 1000000000LL) == kSuccess && ResetSignal(rendered) == kSuccess);
+        reply = Update(renderer);
+        CHECK(218, reply.result == kSuccess);
+        __builtin_memcpy(&frames, update_out + kOutRenderInfo, 8);
+    }
+    __builtin_memcpy(&played, update_out + kOutVoices, 8);
+    CHECK(219, played == 720 && Get32(update_out + kOutVoices + 8) == 2);
+    CHECK(220, Get32(update_out + kOutPools) == 0 && update_out[kOutEffects] == 3);
+
+    // Detached as attached; then stopped.
+    Put32(update_in + kAtPools + 0x10, 2);  // RequestDetach
+    reply = Update(renderer);
+    CHECK(221, reply.result == kSuccess && Get32(update_out + kOutPools) == 3);  // Detached
+    CHECK(222, CallCmif(renderer, &plain, 6, 0, 0, 0).result == kSuccess);
+    reply = CallCmif(renderer, &plain, 3, 0, 0, 4);
+    CHECK(223, reply.result == kSuccess && Get32(reply.out) == 1);
+    CHECK(224,
+          CloseHandle(rendered) == kSuccess && CloseHandle(renderer) == kSuccess && CloseHandle(audren) == kSuccess);
+    return 0;
 }
 
 int main(void) {
@@ -460,5 +649,5 @@ int main(void) {
     }
     CHECK(172, UnmapShared(fonts, at, kFontMemorySize) == kSuccess && CloseHandle(fonts) == kSuccess &&
                    CloseHandle(pl) == kSuccess);
-    return 0;
+    return Renderer(sm.value);
 }
