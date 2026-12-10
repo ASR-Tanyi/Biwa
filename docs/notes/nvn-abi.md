@@ -183,9 +183,11 @@ are for shaders that pick one, not translated yet), a viewport in whole texels;
 `DEPTH24_STENCIL8` depth target (its view selecting the whole texture), which
 `nvnCommandBufferClearDepthStencil` clears (its stencil whole or not at all);
 `nvnCommandBufferBindDepthStencilState` sets the depth test, write and function (`NVNdepthFunc`
-`NEVER` = 1 … `ALWAYS` = 8, GL's order, from the SDK's enums). Fixed-function state Biwa does not
+`NEVER` = 1 … `ALWAYS` = 8, GL's order, from the SDK's enums); `nvnCommandBufferBindPolygonState`
+culls faces (`NVNface` `NONE` 0, `FRONT` 1, `BACK` 2, `FRONT_AND_BACK` 3) with the front face
+`NVNfrontFace` (`CW` 0, `CCW` 1) as GL winds it in the lower-left origin's window coordinates. Fixed-function state Biwa does not
 draw with yet records nothing while it is off and stops when it is on: blending (`NVNcolorState`),
-channel masks other than all channels, the stencil test, culling, polygon modes other than
+channel masks other than all channels, the stencil test, polygon modes other than
 fill and polygon offsets, alpha to coverage, coverage to colour, programmable sample locations,
 multisampled targets, the depth bounds test, depth clamping, rasterizer discard and conservative
 rasterization. The blend state, blend colour, stencil masks and reference and the polygon offset

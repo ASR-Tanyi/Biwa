@@ -1985,6 +1985,30 @@ TEST_F(NvnTest, RecordsDepthStencilTargetsAndTheDepthTest) {
     EXPECT_EQ(test.compare, biwa::gpu::CompareOp::kLessOrEqual);
 }
 
+// Culling as a polygon state sets it: the faces culled and the front face, NVN's.
+TEST_F(NvnTest, RecordsCulling) {
+    const std::uint64_t device = Device();
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    const std::uint64_t state = At(0x300);
+    Call("nvnPolygonStateSetDefaults", {state});
+    Call("nvnCommandBufferBindPolygonState", {commands, state});
+    Call("nvnPolygonStateSetCullFace", {state, 2});   // BACK
+    Call("nvnPolygonStateSetFrontFace", {state, 0});  // CW
+    Call("nvnCommandBufferBindPolygonState", {commands, state});
+    const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
+
+    const std::vector<biwa::gpu::Command>& list = nvn_->state().lists.at(handle)->commands;
+    ASSERT_EQ(list.size(), 2U);
+    const auto& defaults = std::get<biwa::gpu::SetCullState>(list[0]);
+    EXPECT_EQ(defaults.cull, biwa::gpu::CullFace::kNone);
+    EXPECT_TRUE(defaults.front_counter_clockwise);
+    const auto& back = std::get<biwa::gpu::SetCullState>(list[1]);
+    EXPECT_EQ(back.cull, biwa::gpu::CullFace::kBack);
+    EXPECT_FALSE(back.front_counter_clockwise);
+}
+
 // A command handle the game finalises is gone: calling it stops, as does finalising one no command
 // buffer gave; finalising one whose command buffer is finalised does nothing.
 TEST_F(NvnTest, FinalizesCommandHandles) {
@@ -2079,7 +2103,7 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     nvn::State& state = nvn_->state();
     const auto& game_pool = state.Get<nvn::MemoryPool>(nvn::Kind::kMemoryPool, pool, "test").gpu;
     const std::vector<biwa::gpu::Command>& list = state.lists.at(handle)->commands;
-    ASSERT_EQ(list.size(), 10U);
+    ASSERT_EQ(list.size(), 11U);
     const auto& set = std::get<biwa::gpu::SetVertexAttributes>(list[0]).attributes;
     ASSERT_EQ(set.size(), 2U);
     EXPECT_EQ(set[0], (biwa::gpu::VertexAttribute{
@@ -2117,6 +2141,7 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     EXPECT_FALSE(depth.test);
     EXPECT_TRUE(depth.write);
     EXPECT_EQ(depth.compare, biwa::gpu::CompareOp::kLess);
+    EXPECT_EQ(std::get<biwa::gpu::SetCullState>(list[10]).cull, biwa::gpu::CullFace::kNone);  // the polygon state's
 
     Call("nvnCommandBufferBeginRecording", {commands});
     Call("nvnVertexAttribStateSetFormat", {attributes, 0x19, 0});  // RGB8
@@ -2144,9 +2169,9 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     Call("nvnDepthStencilStateSetStencilTestEnable", {states + 0x30, 1});
     EXPECT_EQ(Stops("nvnCommandBufferBindDepthStencilState", {commands, states + 0x30}),
               "[nvn] nvnCommandBufferBindDepthStencilState: stencil tests are not drawn yet");
-    Call("nvnPolygonStateSetCullFace", {states + 0x40, 2});
+    Call("nvnPolygonStateSetPolygonMode", {states + 0x40, 1});  // LINE
     EXPECT_EQ(Stops("nvnCommandBufferBindPolygonState", {commands, states + 0x40}),
-              "[nvn] nvnCommandBufferBindPolygonState: culling is not drawn yet");
+              "[nvn] nvnCommandBufferBindPolygonState: polygons other than filled ones are not drawn yet");
     Call("nvnMultisampleStateSetAlphaToCoverageEnable", {states + 0x50, 1});
     EXPECT_EQ(Stops("nvnCommandBufferBindMultisampleState", {commands, states + 0x50}),
               "[nvn] nvnCommandBufferBindMultisampleState: alpha to coverage is not drawn yet");

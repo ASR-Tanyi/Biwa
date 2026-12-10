@@ -185,6 +185,7 @@ struct Device::Impl {
         std::vector<std::shared_ptr<Texture>> targets;
         std::shared_ptr<Texture> depth_target;
         SetDepthState depth;
+        SetCullState cull;
         std::shared_ptr<Program> program;
         std::shared_ptr<Program> compute_program;
         std::optional<SetViewport> viewport;

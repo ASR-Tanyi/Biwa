@@ -423,6 +423,14 @@ struct SetDepthState {
     bool write = true;
     CompareOp compare = CompareOp::kLess;
 };
+// Which faces are culled, and which face is the front one, as NVN gives them: counter-clockwise in
+// window coordinates of the lower-left origin, GL's (the viewport is used as the game gives it, so
+// such a triangle lands on the same rows, where Vulkan's framebuffer coordinates count it clockwise).
+enum class CullFace : std::uint8_t { kNone, kFront, kBack, kFrontAndBack };
+struct SetCullState {
+    CullFace cull = CullFace::kNone;
+    bool front_counter_clockwise = true;
+};
 // The depths the viewport maps the near and far planes to, each in [0, 1].
 struct SetDepthRange {
     float min_depth = 0.0F;  // the near plane's
@@ -502,8 +510,8 @@ struct Call {
 using Command =
     std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer, ClearTexture,
                  BlitTexture, Barrier, BindProgram, BindUniformBuffer, BindStorageBuffer, BindTexture, BindImage,
-                 SetViewport, SetDepthRange, SetDepthState, SetScissor, SetVertexAttributes, SetVertexStreams,
-                 BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
+                 SetViewport, SetDepthRange, SetDepthState, SetCullState, SetScissor, SetVertexAttributes,
+                 SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

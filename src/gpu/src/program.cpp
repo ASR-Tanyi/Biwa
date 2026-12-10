@@ -408,12 +408,14 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) 
     const VkPipelineColorBlendStateCreateInfo blend{.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
                                                     .attachmentCount = targets,
                                                     .pAttachments = blend_attachments.data()};
-    // The depth state is dynamic (Vulkan 1.3's core extended dynamic state): set at each draw.
+    // The depth state, culling and the front face are dynamic (Vulkan 1.3's core extended dynamic
+    // state): set at each draw.
     const VkPipelineDepthStencilStateCreateInfo depth_stencil{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    constexpr std::array<VkDynamicState, 6> kDynamic = {
+    constexpr std::array<VkDynamicState, 8> kDynamic = {
         VK_DYNAMIC_STATE_VIEWPORT,           VK_DYNAMIC_STATE_SCISSOR,          VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
-        VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE};
+        VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE,
+        VK_DYNAMIC_STATE_CULL_MODE,          VK_DYNAMIC_STATE_FRONT_FACE};
     const VkPipelineDynamicStateCreateInfo dynamic{.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
                                                    .dynamicStateCount = static_cast<std::uint32_t>(kDynamic.size()),
                                                    .pDynamicStates = kDynamic.data()};

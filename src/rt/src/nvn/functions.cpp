@@ -2961,12 +2961,21 @@ void CommandBufferBindDepthStencilState(Nvn& nvn, Address buffer, Address state)
         .commands.emplace_back(gpu::SetDepthState{
             .test = bytes[0] != 0, .write = bytes[1] != 0, .compare = static_cast<gpu::CompareOp>(bytes[2] - 1)});
 }
+// The faces culled (NVNface: NONE 0, FRONT 1, BACK 2, FRONT_AND_BACK 3) and the front face
+// (NVNfrontFace: CW 0, CCW 1), as the GPU takes them; polygons other than filled ones and polygon
+// offsets are not drawn yet.
 void CommandBufferBindPolygonState(Nvn& nvn, Address buffer, Address state) {
+    constexpr std::string_view kFunction = "nvnCommandBufferBindPolygonState";
     const auto bytes = Load<std::array<std::uint8_t, 4>>(state);
-    Unsupported(nvn, buffer, bytes[0] != 0, "nvnCommandBufferBindPolygonState", "culling");
-    Unsupported(nvn, buffer, bytes[2] != kPolygonModeFill, "nvnCommandBufferBindPolygonState",
-                "polygons other than filled ones");
-    Unsupported(nvn, buffer, bytes[3] != 0, "nvnCommandBufferBindPolygonState", "polygon offsets");
+    Unsupported(nvn, buffer, bytes[2] != kPolygonModeFill, kFunction, "polygons other than filled ones");
+    Unsupported(nvn, buffer, bytes[3] != 0, kFunction, "polygon offsets");
+    if (bytes[0] > 3 || bytes[1] > 1) {
+        Stop(std::format("{}: faces culled {}, front face {}", kFunction, bytes[0], bytes[1]));
+    }
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, kFunction)
+        .commands.emplace_back(gpu::SetCullState{.cull = static_cast<gpu::CullFace>(bytes[0]),
+                                                 .front_counter_clockwise = bytes[1] == kFrontFaceCcw});
 }
 void CommandBufferBindMultisampleState(Nvn& nvn, Address buffer, Address state) {
     // Multisampling (on by default) does nothing with single-sample targets.

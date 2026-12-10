@@ -125,6 +125,30 @@ TEST_F(DrawTest, DrawsTheTriangleInItsUniformColour) {
     }
 }
 
+// Culling, as NVN gives it: the corner triangle, counter-clockwise in GL's window coordinates (its
+// corners (-1, -1), (1, -1), (-1, 1) in order), is drawn with no culling or its back culled while
+// counter-clockwise is the front, and culled as a front face, as a back face once clockwise is the
+// front, and with both faces culled.
+TEST_F(DrawTest, CullsFacesAsNvnWindsThem) {
+    using biwa::gpu::CullFace;
+    using biwa::gpu::SetCullState;
+    const auto drawn = [&](SetCullState cull) {
+        std::vector<biwa::gpu::Command> commands = Triangle(SetScissor{.width = kSize, .height = kSize});
+        commands.insert(commands.begin() + 1, cull);
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        EXPECT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->WaitFor(number.value_or(0), kForever).value_or(Device::Wait::kTimedOut),
+                  Device::Wait::kDone);
+        return Texel(0, 0) == kRedTexel;
+    };
+    EXPECT_TRUE(drawn({}));
+    EXPECT_TRUE(drawn({.cull = CullFace::kBack}));
+    EXPECT_FALSE(drawn({.cull = CullFace::kFront}));
+    EXPECT_FALSE(drawn({.cull = CullFace::kBack, .front_counter_clockwise = false}));
+    EXPECT_TRUE(drawn({.cull = CullFace::kFront, .front_counter_clockwise = false}));
+    EXPECT_FALSE(drawn({.cull = CullFace::kFrontAndBack}));
+}
+
 // One program into a UNORM and an sRGB target: the same linear 0.5 grey, cleared and drawn, is 0x80
 // in the first and 0xBC (0.5 encoded) in the second; alpha is never encoded.
 TEST_F(DrawTest, DrawsIntoSrgbTargetsEncoded) {

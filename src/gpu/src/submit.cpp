@@ -386,6 +386,11 @@ class Translator {
         return {};
     }
 
+    Status Do(const SetCullState& set, int /*depth*/) {
+        impl_.state.cull = set;
+        return {};
+    }
+
     Status Do(const ClearColor& clear, int /*depth*/) {
         if (impl_.state.targets.empty()) {
             return NoTargets();
@@ -1079,6 +1084,12 @@ class Translator {
         vk_.vkCmdSetDepthWriteEnable(commands_, state.depth.test && state.depth.write ? VK_TRUE : VK_FALSE);
         vk_.vkCmdSetDepthCompareOp(commands_, static_cast<VkCompareOp>(state.depth.compare));
         vk_.vkCmdSetStencilTestEnable(commands_, VK_FALSE);
+        constexpr std::array<VkCullModeFlags, 4> kCull = {VK_CULL_MODE_NONE, VK_CULL_MODE_FRONT_BIT,
+                                                          VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_AND_BACK};
+        vk_.vkCmdSetCullMode(commands_, kCull.at(static_cast<std::size_t>(state.cull.cull)));
+        // NVN's counter-clockwise, on the same rows, is clockwise in Vulkan's framebuffer coordinates.
+        vk_.vkCmdSetFrontFace(
+            commands_, state.cull.front_counter_clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
         if (!writes.empty()) {
             vk_.vkCmdPushDescriptorSetKHR(commands_, VK_PIPELINE_BIND_POINT_GRAPHICS, (*program)->layout, 0,
                                           static_cast<std::uint32_t>(writes.size()), writes.data());
