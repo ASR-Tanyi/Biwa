@@ -312,3 +312,10 @@ Pending confirmation, each checked against the first game that relies on it:
   used: Biwa's shaders spill into their own.
 - `NVNcopyRegion`: x, y, z offsets, then width, height, depth, as `int`s; a copy to a buffer packs
   rows (width × 4 bytes for RGBA8) when the game set no row stride.
+- `nvnTextureWriteTexels(texture, view, region, data)` and `nvnTextureWriteTexelsStrided(…, rowStride,
+  imageStride)`: the CPU writes the region's texels (packed rows and images when a stride is 0) into
+  the texture's storage, which Biwa tiles as it lays the texture out; the view (or none) picks the
+  level and first layer, and the region's z is a 3D texture's slice or a layer. A retail game fills
+  a 3D texture this way, then calls `nvnTextureFlushTexels(texture, view, region)`, which has nothing
+  to do in Biwa (a draw uploads a texture whose storage changed). A texture the GPU has already written keeps the GPU's texels: storage
+  written after that is not seen yet.

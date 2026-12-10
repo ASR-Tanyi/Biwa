@@ -20,6 +20,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -28,6 +29,7 @@
 
 #include "biwa/a64/a64_sem.h"
 #include "biwa/a64/lifted.h"
+#include "biwa/gpu/block_linear.h"
 #include "biwa/gpu/commands.h"
 #include "biwa/rt/address_space.h"
 #include "biwa/rt/dispatch.h"
@@ -1266,6 +1268,80 @@ TEST_F(NvnTest, RegistersAndBinds3DTextures) {
     Call("nvnTextureViewSetTarget", {view, 1});  // 2D
     EXPECT_EQ(Stops("nvnTexturePoolRegisterTexture", {textures, 261, texture, view}),
               "[nvn] nvnTexturePoolRegisterTexture: a texture of target 2 seen as target 1");
+}
+
+// The CPU writes texels into a texture's storage, tiled as the GPU reads them: a region of a 2D
+// texture, rows packed or strided, and the slices of a 3D one.
+TEST_F(NvnTest, WritesTexelsIntoTexturesStorage) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t texture = Texture(device, pool, At(0xA00), 0);
+    const auto* const storage = static_cast<const std::byte*>(sem_host(kPoolStorage));
+    const auto texels = [&](std::uint64_t object, std::uint32_t slices) {
+        const auto& gpu = *GpuTexture(object)->storage();
+        const biwa::gpu::Layout layout = biwa::gpu::LayoutOf(gpu.layout);
+        std::vector<std::uint32_t> out(std::size_t{gpu.layout.width} * gpu.layout.height * slices);
+        EXPECT_TRUE(biwa::gpu::Untile(gpu.layout, layout, 0, 0, std::span(storage + gpu.offset, layout.size),
+                                      std::as_writable_bytes(std::span(out))));
+        return out;
+    };
+    const std::uint64_t region = At(0xB80);
+    const auto set_region = [&](std::int32_t x, std::int32_t y, std::int32_t z, std::int32_t w, std::int32_t h,
+                                std::int32_t d) {
+        const std::array values{x, y, z, w, h, d};
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            sem_write(region + (4 * i), 4, static_cast<std::uint32_t>(values.at(i)));
+        }
+    };
+    const std::uint64_t data = At(0xC00);
+    for (std::uint64_t i = 0; i < 0x80; ++i) {
+        sem_write(data + (4 * i), 4, 0x100 + i);
+    }
+
+    // 8 x 3 texels at (4, 2), packed: rows of 32 bytes.
+    set_region(4, 2, 0, 8, 3, 1);
+    Call("nvnTextureWriteTexels", {texture, 0, region, data});
+    Call("nvnTextureFlushTexels", {texture, 0, region});  // nothing to do: the storage is seen as written
+    std::vector<std::uint32_t> written = texels(texture, 1);
+    for (std::uint32_t y = 0; y < 8; ++y) {
+        for (std::uint32_t x = 0; x < 16; ++x) {
+            const bool inside = x >= 4 && x < 12 && y >= 2 && y < 5;
+            EXPECT_EQ(written[(y * 16) + x], inside ? 0x100 + ((y - 2) * 8) + (x - 4) : 0U) << x << ", " << y;
+        }
+    }
+    // Two rows 64 bytes apart, of 4 texels each.
+    set_region(0, 6, 0, 4, 2, 1);
+    Call("nvnTextureWriteTexelsStrided", {texture, 0, region, data, 0x40, 0});
+    written = texels(texture, 1);
+    EXPECT_EQ(written[(6 * 16) + 3], 0x103U);
+    EXPECT_EQ(written[(7 * 16) + 0], 0x110U);
+    EXPECT_EQ(Stops("nvnTextureWriteTexelsStrided", {texture, 0, region, data, 8, 0}),
+              "[nvn] nvnTextureWriteTexelsStrided: rows of 0x10 bytes 0x8 apart, in images 0x10 apart");
+    set_region(12, 0, 0, 8, 1, 1);
+    EXPECT_EQ(Stops("nvnTextureWriteTexels", {texture, 0, region, data}),
+              "[nvn] nvnTextureWriteTexels: a region of 8 x 1 x 1 at (12, 0, 0) of level 0, layer 0 of a texture of "
+              "16 x 8 x 1");
+
+    // A 3D texture's slices, image after image: 4 x 4 x 4 texels from the pool's end.
+    const std::uint64_t builder = At(0x880);
+    Call("nvnTextureBuilderSetDevice", {builder, device});
+    Call("nvnTextureBuilderSetDefaults", {builder});
+    Call("nvnTextureBuilderSetTarget", {builder, 2});  // 3D
+    Call("nvnTextureBuilderSetFormat", {builder, 37});
+    Call("nvnTextureBuilderSetSize3D", {builder, 4, 4, 4});
+    Call("nvnTextureBuilderSetStorage", {builder, pool, 0x1000});
+    const std::uint64_t volume = At(0xB00);
+    ASSERT_EQ(Call("nvnTextureInitialize", {volume, builder}), 1U);
+    set_region(0, 0, 0, 4, 4, 4);
+    Call("nvnTextureWriteTexels", {volume, 0, region, data});
+    written = texels(volume, 4);
+    for (std::uint32_t i = 0; i < 64; ++i) {
+        EXPECT_EQ(written[i], 0x100 + i) << i;
+    }
+    set_region(0, 0, 3, 4, 4, 2);
+    EXPECT_EQ(Stops("nvnTextureWriteTexels", {volume, 0, region, data}),
+              "[nvn] nvnTextureWriteTexels: a region of 4 x 4 x 2 at (0, 0, 3) of level 0, layer 0 of a texture of "
+              "4 x 4 x 4");
 }
 
 // ZCull, which Biwa does not do: a texture's ZCull data is a page, and saving and restoring it

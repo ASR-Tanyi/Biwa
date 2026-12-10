@@ -2408,6 +2408,98 @@ gpu::Rect RegionRect(const TextureSettings& texture, Address region, std::string
             .width = static_cast<std::uint32_t>(copy.width),
             .height = static_cast<std::uint32_t>(copy.height)};
 }
+// nvnTextureWriteTexels(Strided): the CPU writes a region of texels into a texture's storage,
+// tiled as the GPU reads it (a draw that samples it then uploads it, as its storage changed). The
+// data's rows are `row_stride` bytes apart and its images (a 3D texture's slices, or layers)
+// `image_stride` apart, each packed when 0. The view picks the level and the first layer; the
+// region's z is a 3D texture's first slice, or a layer from the view's.
+void WriteTexels(Nvn& nvn, Address texture, Address view, Address region, Address data, std::int64_t row_stride,
+                 std::int64_t image_stride, std::string_view function) {
+    const Lock lock(StateOf(nvn).mutex);
+    const Texture& target = StateOf(nvn).Get<Texture>(Kind::kTexture, texture, function);
+    const ViewSettings chosen = view != 0 ? LoadView(view) : ViewSettings{};
+    const std::uint32_t level = (chosen.set & kViewLevels) != 0 ? chosen.base_level : 0U;
+    const std::uint32_t base_layer = (chosen.set & kViewLayers) != 0 ? chosen.base_layer : 0U;
+    const auto copy = Load<CopyRegion>(region);
+    if (!target.gpu->storage()) {
+        Stop(std::format("{}: a texture with no storage", function));
+    }
+    const gpu::TextureStorage& storage = *target.gpu->storage();
+    const gpu::BlockLinear& tiled = storage.layout;
+    const std::uint32_t block = tiled.block;
+    const bool volume = tiled.depth > 1 || target.settings.target == kTarget3D;
+    const auto past = [&] {
+        Stop(std::format(
+            "{}: a region of {} x {} x {} at ({}, {}, {}) of level {}, layer {} of a texture of {} x {} x {}", function,
+            copy.width, copy.height, copy.depth, copy.x, copy.y, copy.z, level, base_layer, target.settings.width,
+            target.settings.height, target.settings.depth));
+    };
+    if (copy.x < 0 || copy.y < 0 || copy.z < 0 || copy.width <= 0 || copy.height <= 0 || copy.depth <= 0) {
+        past();
+    }
+    const auto x = static_cast<std::uint32_t>(copy.x);
+    const auto y = static_cast<std::uint32_t>(copy.y);
+    const auto z = static_cast<std::uint32_t>(copy.z);
+    const auto images = static_cast<std::uint32_t>(copy.depth);
+    if (x % block != 0 || y % block != 0 || level >= tiled.levels ||
+        (!volume && std::uint64_t{base_layer} + z + images > tiled.layers)) {
+        past();
+    }
+    if (row_stride < 0 || image_stride < 0) {
+        Stop(std::format("{}: row stride {}, image stride {}", function, row_stride, image_stride));
+    }
+    const std::uint64_t columns = (static_cast<std::uint64_t>(copy.width) + block - 1) / block;
+    const std::uint64_t rows = (static_cast<std::uint64_t>(copy.height) + block - 1) / block;
+    const std::uint64_t row_bytes = columns * tiled.bytes;
+    const std::uint64_t row_step = row_stride != 0 ? static_cast<std::uint64_t>(row_stride) : row_bytes;
+    const std::uint64_t image_step = image_stride != 0 ? static_cast<std::uint64_t>(image_stride) : row_step * rows;
+    if (row_step < row_bytes || image_step < row_step * (rows - 1) + row_bytes) {
+        Stop(std::format("{}: rows of {:#x} bytes {:#x} apart, in images {:#x} apart", function, row_bytes, row_step,
+                         image_step));
+    }
+    // The data packed, image after image, as Tile reads it.
+    std::vector<std::byte> linear(row_bytes * rows * images);
+    for (std::uint32_t image = 0; image < images; ++image) {
+        for (std::uint64_t row = 0; row < rows; ++row) {
+            std::memcpy(linear.data() + ((image * rows) + row) * row_bytes,
+                        sem_host(data + (image * image_step) + (row * row_step)), row_bytes);
+        }
+    }
+    const gpu::Layout layout = gpu::LayoutOf(tiled);
+    const std::span<std::byte> bytes = storage.pool->storage().subspan(storage.offset);
+    gpu::Region box{.x = x / block,
+                    .y = y / block,
+                    .width = static_cast<std::uint32_t>(columns),
+                    .height = static_cast<std::uint32_t>(rows)};
+    if (volume) {
+        box.z = z;
+        box.depth = images;
+        if (!gpu::Tile(tiled, layout, level, 0, box, linear, bytes)) {
+            past();
+        }
+        return;
+    }
+    const std::uint64_t image_bytes = row_bytes * rows;
+    for (std::uint32_t image = 0; image < images; ++image) {
+        if (!gpu::Tile(tiled, layout, level, base_layer + z + image, box,
+                       std::span(linear).subspan(image * image_bytes, image_bytes), bytes)) {
+            past();
+        }
+    }
+}
+// nvnTextureFlushTexels: makes the CPU's writes of a region visible to the GPU; Biwa's storage is
+// seen as soon as it is written (a draw uploads a texture whose storage changed), so nothing to do.
+void TextureFlushTexels(Nvn& nvn, Address texture, Address /*view*/, Address /*region*/) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnTextureFlushTexels");
+}
+void TextureWriteTexels(Nvn& nvn, Address texture, Address view, Address region, Address data) {
+    WriteTexels(nvn, texture, view, region, data, 0, 0, "nvnTextureWriteTexels");
+}
+void TextureWriteTexelsStrided(Nvn& nvn, Address texture, Address view, Address region, Address data,
+                               std::int64_t row_stride, std::int64_t image_stride) {
+    WriteTexels(nvn, texture, view, region, data, row_stride, image_stride, "nvnTextureWriteTexelsStrided");
+}
 // Clears a region of a texture; only all of it, all channels, for now.
 void CommandBufferClearTexture(Nvn& nvn, Address buffer, Address texture, Address view, Address region, Address color,
                                std::int32_t mask) {
@@ -2949,6 +3041,9 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnTextureFinalize", TextureFinalize),
     BIWA_NVN("nvnTextureGetWidth", TextureGetWidth),
     BIWA_NVN("nvnTextureGetZCullStorageSize", TextureGetZCullStorageSize),
+    BIWA_NVN("nvnTextureFlushTexels", TextureFlushTexels),
+    BIWA_NVN("nvnTextureWriteTexels", TextureWriteTexels),
+    BIWA_NVN("nvnTextureWriteTexelsStrided", TextureWriteTexelsStrided),
     BIWA_NVN("nvnTextureGetHeight", TextureGetHeight),
     BIWA_NVN("nvnTextureGetFormat", TextureGetFormat),
     BIWA_NVN("nvnTextureGetDepth", TextureGetDepth),
