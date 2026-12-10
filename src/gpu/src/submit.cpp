@@ -192,7 +192,7 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
 // The texture's image, for a transfer that handles colour images only so far.
 Result<TextureBacking*> ColorImageOf(const std::shared_ptr<Core>& core, Texture& texture) {
     if (texture.desc().format == Format::kDepth24Stencil8) {
-        return Fail(Errc::kUnsupported, "clears, blits and copies of depth-stencil textures are not handled yet");
+        return Fail(Errc::kUnsupported, "clears and copies to buffers of depth-stencil textures are not handled yet");
     }
     if (TexelBytes(texture.desc().format) == 0) {
         return Fail(Errc::kUnsupported, "clears, blits and copies of compressed textures are not handled yet");
@@ -525,6 +525,10 @@ class Translator {
         if (blit.source == blit.destination) {
             return Fail(Errc::kUnsupported, "a blit within one texture");
         }
+        if (blit.source->desc().format == Format::kDepth24Stencil8 ||
+            blit.destination->desc().format == Format::kDepth24Stencil8) {
+            return CopyDepthStencil(blit);
+        }
         Result<TextureBacking*> source = ColorImageOf(impl_.core, *blit.source);
         if (!source) {
             return std::unexpected(std::move(source).error());
@@ -550,6 +554,39 @@ class Translator {
         vk_.vkCmdBlitImage(commands_, (*source)->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (*destination)->image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
                            blit.linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        return {};
+    }
+
+    // A blit between depth-stencil textures: a copy of depth and stencil, unscaled (as a game copies
+    // its depth target into another to sample it).
+    Status CopyDepthStencil(const BlitTexture& blit) {
+        if (blit.source->desc().format != blit.destination->desc().format) {
+            return Fail(Errc::kUnsupported, "a blit between a depth-stencil texture and a colour one");
+        }
+        if (blit.from.width != blit.to.width || blit.from.height != blit.to.height) {
+            return Fail(Errc::kUnsupported, "a scaled blit of depth-stencil textures");
+        }
+        Result<TextureBacking*> source = ImageOf(impl_.core, *blit.source);
+        if (!source) {
+            return std::unexpected(std::move(source).error());
+        }
+        Result<TextureBacking*> destination = ImageOf(impl_.core, *blit.destination);
+        if (!destination) {
+            return std::unexpected(std::move(destination).error());
+        }
+        EndRendering();
+        Transition(**source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        Transition(**destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        Written(**destination);
+        const VkImageSubresourceLayers layers{.aspectMask = (*source)->aspects, .layerCount = 1};
+        const VkImageCopy region{
+            .srcSubresource = layers,
+            .srcOffset = {static_cast<std::int32_t>(blit.from.x), static_cast<std::int32_t>(blit.from.y), 0},
+            .dstSubresource = layers,
+            .dstOffset = {static_cast<std::int32_t>(blit.to.x), static_cast<std::int32_t>(blit.to.y), 0},
+            .extent = {blit.from.width, blit.from.height, 1}};
+        vk_.vkCmdCopyImage(commands_, (*source)->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (*destination)->image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         return {};
     }
 

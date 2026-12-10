@@ -34,6 +34,7 @@ using biwa::gpu::BindProgram;
 using biwa::gpu::BindTexture;
 using biwa::gpu::BindUniformBuffer;
 using biwa::gpu::BindVertexBuffer;
+using biwa::gpu::BlitTexture;
 using biwa::gpu::BlockLinear;
 using biwa::gpu::ClearColor;
 using biwa::gpu::CommandList;
@@ -624,6 +625,41 @@ TEST_F(ShadowTest, ComparesAReferenceWithADepthTexture) {
         EXPECT_EQ(Pixel(0, 0), 0xFF00'0000U | red) << reference;
         EXPECT_EQ(Pixel(9, 14), 0xFF00'0000U | red) << reference;
     }
+}
+
+// A depth texture copied (blitted, unscaled) from another is sampled as the other was cleared.
+TEST_F(ShadowTest, ComparesWithADepthTextureCopiedFromAnother) {
+    const auto cleared = std::make_shared<Texture>(
+        TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
+    const auto copied = std::make_shared<Texture>(
+        TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
+    std::vector<biwa::gpu::Command> before = Cleared(cleared);
+    before.emplace_back(BlitTexture{.source = cleared,
+                                    .from = {.width = kSize, .height = kSize},
+                                    .destination = copied,
+                                    .to = {.width = kSize, .height = kSize}});
+    for (const auto& [reference, red] : {std::pair{0.25F, 0xFFU}, std::pair{0.75F, 0x00U}}) {
+        program_ = Comparing(reference);
+        ASSERT_TRUE(program_);
+        const biwa::Result<std::uint64_t> number = Draw(Shadow(copied), before);
+        ASSERT_TRUE(number) << number.error();
+        EXPECT_EQ(Pixel(0, 0), 0xFF00'0000U | red) << reference;
+        EXPECT_EQ(Pixel(9, 14), 0xFF00'0000U | red) << reference;
+    }
+    const auto refused = [&](const BlitTexture& blit) {
+        const biwa::Result<std::uint64_t> number = Draw(Shadow(copied), {blit});
+        return number ? std::string("submitted") : number.error().message();
+    };
+    EXPECT_EQ(refused({.source = cleared,
+                       .from = {.width = kSize, .height = kSize},
+                       .destination = copied,
+                       .to = {.width = kSize / 2, .height = kSize / 2}}),
+              "a scaled blit of depth-stencil textures");
+    EXPECT_EQ(refused({.source = cleared,
+                       .from = {.width = kSize, .height = kSize},
+                       .destination = target_,
+                       .to = {.width = kSize, .height = kSize}}),
+              "a blit between a depth-stencil texture and a colour one");
 }
 
 TEST_F(ShadowTest, RefusesSamplesThatDoNotMatchTheirSampler) {
