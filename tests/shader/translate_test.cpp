@@ -103,6 +103,20 @@ TEST(TranslateTest, NamesTheBoundTexturesAProgramSamples) {
     ExpectValid(both->spirv, "textured_constant_fragment");
 }
 
+// A shadow sample: TEX.DC compares a reference with a depth texture's depth; the texture is
+// reported as compared.
+TEST(TranslateTest, NamesTheDepthTexturesAProgramCompares) {
+    const std::vector<std::byte> shadow = StageBytes(
+        kFragmentHeader, 0xF, {Ipa(0, 0x80), Ipa(1, 0x84), Mov32i(2, Bits(0.5F)), TexDc(0, 0, 0x30, 2), kExit});
+    const biwa::Result<biwa::shader::Translated> translated =
+        biwa::shader::Translate({.stage = Stage::kFragment, .bytes = shadow});
+    ASSERT_TRUE(translated) << translated.error();
+    ASSERT_EQ(translated->textures.size(), 1U);
+    EXPECT_EQ(translated->textures[0].offset, 0x30U);
+    EXPECT_TRUE(translated->textures[0].depth);
+    ExpectValid(translated->spirv, "shadow_fragment");
+}
+
 // A compute program (no header; code at its offset) copying a word of the storage buffer whose
 // address and size NVN's driver keeps at 0x310 of constant buffer 0: it reads that constant buffer,
 // and writes the storage buffer.

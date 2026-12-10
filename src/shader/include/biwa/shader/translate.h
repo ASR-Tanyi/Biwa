@@ -85,6 +85,9 @@ struct Texture {
     // The recompiler asked for the bound texture's type, and was told 2D (not a rectangle, nor
     // a buffer): a draw must bind a 2D texture there.
     bool assumed_2d = false;
+    // It compares a reference with the texture's depth (a shadow sample): a draw must bind a depth
+    // texture there, with a sampler that compares.
+    bool depth = false;
     bool operator==(const Texture&) const = default;
 };
 

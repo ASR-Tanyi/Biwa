@@ -52,6 +52,12 @@ inline constexpr std::uint64_t Tex(std::uint32_t dest, std::uint32_t coords, std
            (std::uint64_t{0xF} << 31) | (std::uint64_t{type} << 28) | (kRz << 20) | kPt | (std::uint64_t{coords} << 8) |
            dest;
 }
+// TEX.DC Rd, (Rc, Rc+1), Rref: a shadow sample of the bound 2D texture whose handle is at `offset`,
+// comparing the float in `reference` with its depth.
+inline constexpr std::uint64_t TexDc(std::uint32_t dest, std::uint32_t coords, std::uint32_t offset,
+                                     std::uint32_t reference) {
+    return (Tex(dest, coords, offset) & ~(kRz << 20)) | (std::uint64_t{1} << 50) | (std::uint64_t{reference} << 20);
+}
 // LDG.E Rd, [Ra + offset] and STG.E [Ra + offset], Rs: 32 bits of global memory at the 64-bit address
 // in Ra, Ra+1.
 inline constexpr std::uint64_t Ldg(std::uint32_t dest, std::uint32_t address, std::uint32_t offset) {

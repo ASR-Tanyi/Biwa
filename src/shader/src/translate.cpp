@@ -191,7 +191,7 @@ bool IsComputeUniformBuffer(std::uint32_t index, std::uint32_t offset) {
 }
 
 // The resources Biwa binds: constant buffers, NVN's storage buffers, bound textures (each one
-// texture, sampled with its handle's own sampler, without depth comparison) and bound images
+// texture, sampled with its handle's own sampler, comparing depth or not) and bound images
 // (stored to in their own format); no texture or image buffers yet.
 void RequireSupportedResources(const Shader::Info& info, Stage stage) {
     for (const Shader::StorageBufferDescriptor& buffer : info.storage_buffers_descriptors) {
@@ -246,9 +246,6 @@ void RequireSupportedResources(const Shader::Info& info, Stage stage) {
         if (texture.count != 1) {
             throw Shader::NotImplementedException("an array of {} textures (at {:#x})", texture.count,
                                                   texture.cbuf_offset);
-        }
-        if (texture.is_depth) {
-            throw Shader::NotImplementedException("depth comparison (texture at {:#x})", texture.cbuf_offset);
         }
         if (texture.is_multisample) {
             throw Shader::NotImplementedException("a multisampled texture (at {:#x})", texture.cbuf_offset);
@@ -425,7 +422,8 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
                 textures.push_back({.offset = texture.cbuf_offset,
                                     .binding = binding++,
                                     .type = TypeOf(texture.type, texture.cbuf_offset),
-                                    .assumed_2d = environment->assumed_2d.contains(texture.cbuf_offset)});
+                                    .assumed_2d = environment->assumed_2d.contains(texture.cbuf_offset),
+                                    .depth = texture.is_depth});
             }
             // Then the images (no image buffers come between).
             std::vector<Image> images;

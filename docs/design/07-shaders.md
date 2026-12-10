@@ -63,6 +63,9 @@ their addresses, which NVN's driver keeps from 0x210 of constant buffer 0 (16 by
 storage buffers); the recompiler reports them as storage buffers marked uniform, and a store to one
 fails.
 
+Shadow samples (TEX.DC and the like, P6.5) are reported with their texture marked `depth`: a draw
+must bind a depth texture there with a sampler that compares.
+
 Images (P6.4): a bound image is named, like a bound texture, by its handle's offset in constant
 buffer 2 (NVN keeps images' from 0x120), whether the instruction names the offset or a register
 loaded from there, and reported with its binding (after the textures'), its type and whether it is
