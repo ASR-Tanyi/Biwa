@@ -19,6 +19,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -782,10 +783,18 @@ TEST_F(NvnTest, SizesTexturesInWholeBlocksOfGobs) {
     Call("nvnTextureBuilderSetFormat", {builder, 56});
     Call("nvnTextureBuilderSetSize2D", {builder, 16, 8});
     EXPECT_EQ(storage(), 0x200U);
+
+    // A 3D texture's slices stack GOBs into blocks deep: 32 x 32 x 3 is 2 GOBs across, its 32 rows
+    // in blocks of 4 GOBs, its 3 slices in blocks of 4 (0x4000, where 3 layers would be 0x3000).
     Call("nvnTextureBuilderSetTarget", {builder, 2});  // 3D
-    Call("nvnTextureBuilderSetDepth", {builder, 2});
+    Call("nvnTextureBuilderSetSize3D", {builder, 32, 32, 3});
+    EXPECT_EQ(storage(), 2U * (0x200 << 4));
+    Call("nvnTextureBuilderSetSize3D", {builder, 32, 32, 32});
+    EXPECT_EQ(storage(), 32U * 32 * 32 * 4);  // blocks of 32 slices
+    sem_write(layout, 1, 2);
+    Call("nvnTextureBuilderSetPackagedTextureLayout", {builder, layout});
     EXPECT_EQ(Stops("nvnTextureBuilderGetStorageSize", {builder}),
-              "[nvn] nvnTextureBuilderGetStorageSize: 3D textures' storage is not known yet");
+              "[nvn] nvnTextureBuilderGetStorageSize: packaged 3D textures' layout is not known yet");
 }
 
 // Compressed formats' rows are rows of blocks: 64 x 64 texels are 16 x 16 blocks, which a
@@ -1214,6 +1223,49 @@ TEST_F(NvnTest, RegistersAndBindsImages) {
     EXPECT_EQ(unbound.index, 6U);
     EXPECT_EQ(unbound.texture, nullptr);
     EXPECT_EQ(std::get<biwa::gpu::BindImage>(recorded[2]).index, 7U);
+}
+
+// A 3D texture is one layer of slices, registered and bound as 3D only, a texture or an image.
+TEST_F(NvnTest, RegistersAndBinds3DTextures) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t builder = At(0x880);
+    Call("nvnTextureBuilderSetDevice", {builder, device});
+    Call("nvnTextureBuilderSetDefaults", {builder});
+    Call("nvnTextureBuilderSetFlags", {builder, 0x4});  // IMAGE
+    Call("nvnTextureBuilderSetTarget", {builder, 2});   // 3D
+    Call("nvnTextureBuilderSetFormat", {builder, 37});
+    Call("nvnTextureBuilderSetSize3D", {builder, 16, 16, 4});
+    Call("nvnTextureBuilderSetStorage", {builder, pool, 0});
+    EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), 0x1000U);  // one block 2 GOBs high, 4 deep
+    const std::uint64_t texture = At(0xB00);
+    ASSERT_EQ(Call("nvnTextureInitialize", {texture, builder}), 1U);
+    const biwa::gpu::TextureDesc& desc = GpuTexture(texture)->desc();
+    EXPECT_EQ(desc.layers, 1U);
+    EXPECT_EQ(desc.depth, 4U);
+    const std::optional<biwa::gpu::TextureStorage>& storage = GpuTexture(texture)->storage();
+    ASSERT_TRUE(storage.has_value());
+    if (!storage) {
+        return;
+    }
+    const biwa::gpu::BlockLinear& layout = storage->layout;
+    EXPECT_EQ(layout.depth, 4U);
+    EXPECT_EQ(layout.block_height, 1U);
+    EXPECT_EQ(layout.block_depth, 2U);
+
+    const std::uint64_t textures = At(0x100);
+    ASSERT_EQ(Call("nvnTexturePoolInitialize", {textures, pool, 0, 300}), 1U);
+    Call("nvnTexturePoolRegisterTexture", {textures, 260, texture, 0});
+    Call("nvnTexturePoolRegisterImage", {textures, 260, texture, 0});
+    const auto& descriptors = nvn_->state().Get<nvn::DescriptorPool>(nvn::Kind::kTexturePool, textures, "test");
+    EXPECT_EQ(descriptors.registered.at(260).view,
+              (biwa::gpu::ViewDesc{.type = biwa::gpu::ViewType::k3D, .levels = 1}));
+    EXPECT_EQ(descriptors.images.at(260).view, (biwa::gpu::ViewDesc{.type = biwa::gpu::ViewType::k3D, .levels = 1}));
+    const std::uint64_t view = At(0x400);
+    Call("nvnTextureViewSetDefaults", {view});
+    Call("nvnTextureViewSetTarget", {view, 1});  // 2D
+    EXPECT_EQ(Stops("nvnTexturePoolRegisterTexture", {textures, 261, texture, view}),
+              "[nvn] nvnTexturePoolRegisterTexture: a texture of target 2 seen as target 1");
 }
 
 // ZCull, which Biwa does not do: a texture's ZCull data is a page, and saving and restoring it

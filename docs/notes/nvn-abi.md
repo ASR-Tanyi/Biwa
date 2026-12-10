@@ -300,8 +300,12 @@ Pending confirmation, each checked against the first game that relies on it:
   `RGBA32F` = 0x2E (from the SDK's enums). `NVNshaderData`: the code's GPU address (`u64`), then the control's
   address.
 - Block-linear sizes of mipmapped, array and 1D textures (computed by the same rules, not yet
-  checked against a package that has them); 3D textures' storage, whose blocks also have a depth,
-  stops. The packaged layout's other bytes are not read.
+  checked against a package that has them). A 3D texture (`NVN_TEXTURE_TARGET_3D` = 2) is one layer
+  of its depth's slices, whose blocks also stack GOBs deep: Biwa fits level 0's block depth to the
+  slices from 32 (log2 5), as it fits the block height from 16, and each smaller level its own. A
+  game sizes such a texture by Biwa's storage size, so the choice need only agree with itself; a
+  packaged 3D texture stops until a package that has one shows its block depth. A 3D texture is
+  seen only as 3D, as a texture or an image. The packaged layout's other bytes are not read.
 - `NVNcounterType` `TIMESTAMP` = 0, `SAMPLES_PASSED` = 1: a report is 16 bytes, the counter's value
   then a timestamp; Biwa writes 0 for both until it counts them. `NVN_COPY_FLAGS_LINEAR_FILTER_BIT`
   = 1 (copies between textures scale and convert as blits). Shader scratch memory is checked, not

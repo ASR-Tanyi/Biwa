@@ -50,8 +50,10 @@ constexpr std::uint32_t kTargetCubemap = 8;
 constexpr std::uint32_t kTargetCubemapArray = 9;
 constexpr std::uint32_t kLinearFlags = 0x10 | 0x40;  // NVN_TEXTURE_FLAGS_LINEAR, LINEAR_RENDER_TARGET
 constexpr std::uint32_t kImageFlag = 0x4;            // NVN_TEXTURE_FLAGS_IMAGE: it may be bound as an image
-// Block-linear layout: GOBs of 64 bytes by 8 rows, stacked into blocks up to 16 GOBs (log2 4) high.
+// Block-linear layout: GOBs of 64 bytes by 8 rows, stacked into blocks up to 16 GOBs (log2 4) high
+// and, for a 3D texture, up to 32 slices (log2 5) deep.
 constexpr std::uint8_t kMaxBlockHeight = 4;
+constexpr std::uint8_t kMaxBlockDepth = 5;
 constexpr std::uint64_t kPoolAlignment = 0x1000;
 constexpr std::uint64_t kTextureAlignment = 0x200;
 constexpr int kTextureIdBits = 20;
@@ -641,6 +643,11 @@ const FormatInfo& FormatOf(std::uint32_t format, std::string_view function) {
 }
 gpu::Format TextureFormat(std::uint32_t format, std::string_view function) { return FormatOf(format, function).gpu; }
 
+// A texture's layers: its depth, but one for a 3D texture, whose depth is its slices.
+std::uint32_t LayersOf(const TextureSettings& settings) {
+    return settings.target == kTarget3D ? 1U : std::max(settings.depth, 1U);
+}
+
 std::uint64_t AlignUp(std::uint64_t value, std::uint64_t alignment) {
     return (value + alignment - 1) / alignment * alignment;
 }
@@ -648,8 +655,9 @@ std::uint64_t AlignUp(std::uint64_t value, std::uint64_t alignment) {
 // docs/notes/nvn-abi.md): level 0's block height is the package's, or the one fitted from 16 GOBs.
 gpu::BlockLinear BlockLinearOf(const TextureSettings& settings, std::string_view function) {
     const FormatInfo& format = FormatOf(settings.format, function);
-    if (settings.target == kTarget3D && settings.depth > 1) {
-        Stop(std::format("{}: 3D textures' storage is not known yet", function));
+    const bool volume = settings.target == kTarget3D;
+    if (volume && settings.packaged_block_height != 0) {
+        Stop(std::format("{}: packaged 3D textures' layout is not known yet", function));
     }
     if ((settings.flags & kLinearFlags) != 0) {
         Stop(std::format("{}: linear (pitch) textures' storage is not known yet", function));
@@ -658,12 +666,14 @@ gpu::BlockLinear BlockLinearOf(const TextureSettings& settings, std::string_view
     return {.width = settings.width,
             .height = settings.height,
             .levels = std::max(settings.levels, 1U),
-            .layers = std::max(settings.depth, 1U),
+            .layers = LayersOf(settings),
             .block = format.block,
             .bytes = format.bytes,
             .block_height = settings.packaged_block_height != 0
                                 ? static_cast<std::uint8_t>(settings.packaged_block_height - 1)
-                                : gpu::FitBlockHeight(kMaxBlockHeight, rows)};
+                                : gpu::FitBlockHeight(kMaxBlockHeight, rows),
+            .depth = volume ? std::max(settings.depth, 1U) : 1U,
+            .block_depth = volume ? gpu::FitBlockDepth(kMaxBlockDepth, std::max(settings.depth, 1U)) : std::uint8_t{0}};
 }
 std::uint64_t TextureStorageSize(const TextureSettings& settings, std::string_view function) {
     return AlignUp(gpu::LayoutOf(BlockLinearOf(settings, function)).size, kTextureAlignment);
@@ -690,6 +700,7 @@ std::int32_t TextureInitialize(Nvn& nvn, Address texture, Address builder) {
                                                   .format = TextureFormat(settings.format, "nvnTextureInitialize"),
                                                   .levels = layout.levels,
                                                   .layers = layout.layers,
+                                                  .depth = settings.target == kTarget3D ? layout.depth : 0U,
                                                   .storage = (settings.flags & kImageFlag) != 0},
                                  gpu::TextureStorage{.pool = pool.gpu, .offset = settings.offset, .layout = layout})});
     return 1;
@@ -1030,7 +1041,7 @@ void RequireWholeTexture(const TextureSettings& texture, Address view, std::stri
     const auto has = [&](ViewSet bit) { return (settings.set & bit) != 0; };
     const bool whole =
         (!has(kViewLevels) || (settings.base_level == 0 && settings.levels == std::max(texture.levels, 1U))) &&
-        (!has(kViewLayers) || (settings.base_layer == 0 && settings.layers == std::max(texture.depth, 1U))) &&
+        (!has(kViewLayers) || (settings.base_layer == 0 && settings.layers == LayersOf(texture))) &&
         (!has(kViewFormat) || settings.format == texture.format) &&
         (!has(kViewTarget) || settings.target == texture.target);
     if (!whole) {
@@ -1093,8 +1104,11 @@ gpu::ViewDesc ViewDescOf(const TextureSettings& texture, Address view, std::stri
     const ViewSettings settings = view != 0 ? LoadView(view) : ViewSettings{};
     const auto has = [&](ViewSet bit) { return (settings.set & bit) != 0; };
     const std::uint32_t levels = std::max(texture.levels, 1U);
-    const std::uint32_t layers = std::max(texture.depth, 1U);
+    const std::uint32_t layers = LayersOf(texture);
     const std::uint32_t target = has(kViewTarget) ? settings.target : texture.target;
+    if ((target == kTarget3D) != (texture.target == kTarget3D)) {
+        Stop(std::format("{}: a texture of target {} seen as target {}", function, texture.target, target));
+    }
     if (has(kViewFormat) && settings.format != texture.format) {
         Stop(std::format("{}: a view of a texture in format {} as format {}", function, texture.format,
                          settings.format));
@@ -1109,6 +1123,9 @@ gpu::ViewDesc ViewDescOf(const TextureSettings& texture, Address view, std::stri
             break;
         case kTarget2DArray:
             desc.type = gpu::ViewType::k2DArray;
+            break;
+        case kTarget3D:
+            desc.type = gpu::ViewType::k3D;
             break;
         case kTargetCubemap:
             desc.type = gpu::ViewType::kCube;
