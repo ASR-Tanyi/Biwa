@@ -740,24 +740,28 @@ class Translator {
             slot.reset();
             return {};
         }
+        // An image is its view's base level, as the console's surface instructions (which take no
+        // level) see it, and a cube or cube array view is its faces' layers, a 2D array.
         const TextureDesc& desc = bind.texture->desc();
-        const ViewDesc& view = bind.view;
-        const std::uint32_t levels =
-            view.levels != 0 ? view.levels : desc.levels - std::min(view.base_level, desc.levels);
+        BindImage image = bind;
+        ViewDesc& view = image.view;
+        view.levels = 1;
+        if (view.type == ViewType::kCube || view.type == ViewType::kCubeArray) {
+            view.type = ViewType::k2DArray;
+        }
         if (!desc.storage) {
             return Fail(Errc::kInvalidArgument, "an image of a texture not made to be one");
         }
-        if (view.base_level >= desc.levels || levels != 1 || view.layers == 0 ||
-            view.base_layer + view.layers > desc.layers ||
+        if (view.base_level >= desc.levels || view.layers == 0 || view.base_layer + view.layers > desc.layers ||
             (view.type != ViewType::k2D && view.type != ViewType::k2DArray && view.type != ViewType::k3D) ||
             (view.type != ViewType::k2DArray && view.layers != 1)) {
             return Fail(Errc::kUnsupported,
-                        std::format("an image of levels {}+{}, layers {}+{} as type {} of a texture of {} levels and "
+                        std::format("an image of level {}, layers {}+{} as type {} of a texture of {} levels and "
                                     "{} layers",
-                                    view.base_level, levels, view.base_layer, view.layers, static_cast<int>(view.type),
+                                    view.base_level, view.base_layer, view.layers, static_cast<int>(view.type),
                                     desc.levels, desc.layers));
         }
-        slot = bind;
+        slot = std::move(image);
         return {};
     }
 

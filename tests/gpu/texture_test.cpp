@@ -479,8 +479,9 @@ class ImageTest : public TextureTest {
 TEST_F(ImageTest, SamplesWhatAComputeProgramStoredToALevel) {
     const auto texture =
         std::make_shared<Texture>(TextureDesc{.width = kSize, .height = kSize, .levels = 2, .storage = true});
-    std::vector<biwa::gpu::Command> before = Store(texture, {.levels = 1}, 0, kSize);
-    const std::vector<biwa::gpu::Command> level1 = Store(texture, {.base_level = 1, .levels = 1}, 0x100, kSize / 2);
+    // Views of every level from their base, as a game binds them: images of their base levels.
+    std::vector<biwa::gpu::Command> before = Store(texture, {}, 0, kSize);
+    const std::vector<biwa::gpu::Command> level1 = Store(texture, {.base_level = 1}, 0x100, kSize / 2);
     before.insert(before.end(), level1.begin(), level1.end());
     const biwa::Result<std::uint64_t> number = Draw(Nearest(texture, {.base_level = 1}), std::move(before));
     if (!number && number.error().code() == Errc::kUnsupported) {
@@ -534,10 +535,15 @@ TEST_F(ImageTest, RefusesImagesItCannotStoreTo) {
     EXPECT_EQ(refused(sampled, {}), "an image of a texture not made to be one");
     const auto texture =
         std::make_shared<Texture>(TextureDesc{.width = kSize, .height = kSize, .levels = 2, .storage = true});
-    EXPECT_EQ(refused(texture, {}),
-              "an image of levels 0+2, layers 0+1 as type 0 of a texture of 2 levels and 1 layers");
-    EXPECT_EQ(refused(texture, {.type = ViewType::kCube, .levels = 1}),
-              "an image of levels 0+1, layers 0+1 as type 3 of a texture of 2 levels and 1 layers");
+    EXPECT_EQ(refused(texture, {.base_level = 2}),
+              "an image of level 2, layers 0+1 as type 0 of a texture of 2 levels and 1 layers");
+    EXPECT_EQ(refused(texture, {.type = ViewType::k3D, .layers = 2}),
+              "an image of level 0, layers 0+2 as type 2 of a texture of 2 levels and 1 layers");
+    // A cube's view is an image of its faces' layers, a 2D array (which the program does not store to).
+    const auto cube = std::make_shared<Texture>(
+        TextureDesc{.width = kSize, .height = kSize, .levels = 2, .layers = 6, .storage = true});
+    EXPECT_EQ(refused(cube, {.type = ViewType::kCube, .layers = 6}),
+              "image 0 of stage 2 stored to as type 0, bound as type 1");
     const auto srgb = std::make_shared<Texture>(
         TextureDesc{.width = kSize, .height = kSize, .format = Format::kRgba8Srgb, .storage = true});
     const std::string message = refused(srgb, {});

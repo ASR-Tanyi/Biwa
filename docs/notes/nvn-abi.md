@@ -243,7 +243,9 @@ Images: a texture made with `NVN_TEXTURE_FLAGS_IMAGE` (0x4) may be one;
 retail game registers a texture only with `RegisterTexture` and binds its ID as an image).
 `nvnDeviceGetImageHandle` gives the ID itself as the handle (Biwa's choice), and
 `nvnCommandBufferBindImage(s)` binds the texture the command buffer's texture pool holds for that
-ID at the stage's index (handle 0 unbinds); a texture made without the flag is not bound. A shader that reads a texture whose handle is
+ID at the stage's index (handle 0 unbinds); a texture made without the flag is not bound. An
+image is its view's base level (a retail game prefilters a cube map's levels through views of
+each face from a level to the last, bound as images), a cube's faces a 2D array. A shader that reads a texture whose handle is
 an image's (as the game's queries an image's size) reads the image bound at that index.
 
 Constant buffer 1 is the shader's compiler's constants (docs/notes/nvn-shader-control.md); from 3
