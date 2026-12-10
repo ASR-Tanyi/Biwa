@@ -183,7 +183,11 @@ are for shaders that pick one, not translated yet), a viewport in whole texels;
 `DEPTH24_STENCIL8` depth target (its view selecting the whole texture), which
 `nvnCommandBufferClearDepthStencil` clears (its stencil whole or not at all);
 `nvnCommandBufferBindDepthStencilState` sets the depth test, write and function (`NVNdepthFunc`
-`NEVER` = 1 … `ALWAYS` = 8, GL's order, from the SDK's enums); `nvnCommandBufferBindPolygonState`
+`NEVER` = 1 … `ALWAYS` = 8, GL's order, from the SDK's enums) and the stencil test with each face's
+function (`NVNstencilFunc`, the same order) and fail, depth-fail and depth-pass ops (`NVNstencilOp`
+`KEEP` 1, `ZERO` 2, `REPLACE` 3, `INCR` 4, `DECR` 5, `INVERT` 6, `INCR_WRAP` 7, `DECR_WRAP` 8, Vulkan's
+order from 1); `nvnCommandBufferSetStencilValueMask`, `SetStencilMask` and `SetStencilRef` set a
+face's compare mask, write mask and reference (`NVNface` 1–3); `nvnCommandBufferBindPolygonState`
 culls faces (`NVNface` `NONE` 0, `FRONT` 1, `BACK` 2, `FRONT_AND_BACK` 3) with the front face
 `NVNfrontFace` (`CW` 0, `CCW` 1) as GL winds it in the lower-left origin's window coordinates.
 `nvnCommandBufferBindColorState` sets the colour targets blended into, and
@@ -193,11 +197,11 @@ culls faces (`NVNface` `NONE` 0, `FRONT` 1, `BACK` 2, `FRONT_AND_BACK` 3) with t
 `nvnCommandBufferSetBlendColor` the constant colour. Debug groups and markers (`Push`/`PopDebugGroup`
 and `InsertDebugMarker`, static, dynamic or plain) record nothing. Fixed-function state Biwa does not draw with yet
 records nothing while it is off and stops when it is on: the second source's blend functions
-(0x10–0x13) and advanced blend modes, channel masks other than all channels, the stencil test,
+(0x10–0x13) and advanced blend modes, channel masks other than all channels,
 polygon modes other than fill and polygon offsets, alpha to coverage, coverage to colour,
 programmable sample locations, multisampled targets, the depth bounds test, depth clamping,
-rasterizer discard and conservative rasterization. The stencil masks and reference and the polygon
-offset clamp matter only while those are on, and are not read yet.
+rasterizer discard and conservative rasterization. The polygon offset clamp matters only while
+polygon offsets are on, and is not read yet.
 
 ## Constant buffers (P6.2)
 

@@ -2400,8 +2400,7 @@ void CommandBufferSetDepthRange(Nvn& nvn, Address buffer, float near_depth, floa
 
 // Fixed-function state Biwa does not draw with yet: a call that leaves it off is recorded as
 // nothing; one that turns it on stops, saying what. The values that only matter while it is on
-// (the blend colour, the stencil masks and reference, the polygon offset clamp) are taken as they
-// come.
+// (the polygon offset clamp) are taken as they come.
 void Unsupported(Nvn& nvn, Address buffer, bool on, std::string_view function, std::string_view what) {
     const Lock lock(StateOf(nvn).mutex);
     Recording(StateOf(nvn), buffer, function);
@@ -2459,12 +2458,6 @@ void CommandBufferSetBlendColor(Nvn& nvn, Address buffer, Address color) {
 }
 void CommandBufferSetPolygonOffsetClamp(Nvn& nvn, Address buffer, float /*factor*/, float /*units*/, float /*clamp*/) {
     Unsupported(nvn, buffer, false, "nvnCommandBufferSetPolygonOffsetClamp", "");
-}
-template <int kWhich>
-void CommandBufferSetStencilValue(Nvn& nvn, Address buffer, std::int32_t /*face*/, std::int32_t /*value*/) {
-    constexpr std::string_view kNames[] = {"nvnCommandBufferSetStencilValueMask", "nvnCommandBufferSetStencilMask",
-                                           "nvnCommandBufferSetStencilRef"};
-    Unsupported(nvn, buffer, false, kNames[kWhich], "");
 }
 // NVNcopyRegion: x, y, z, width, height, depth.
 struct CopyRegion {
@@ -3046,19 +3039,48 @@ void CommandBufferBindChannelMaskState(Nvn& nvn, Address buffer, Address state) 
     Unsupported(nvn, buffer, Load<std::uint32_t>(state) != ~std::uint32_t{0}, "nvnCommandBufferBindChannelMaskState",
                 "channel masks");
 }
-// The depth test, write and function (NVNdepthFunc: NEVER = 1 … ALWAYS = 8, in Vulkan's order
-// from 1); the stencil test is not drawn yet.
+// The depth test, write and function, and the stencil test with each face's function and ops
+// (NVNdepthFunc and NVNstencilFunc: NEVER = 1 … ALWAYS = 8; NVNstencilOp: KEEP = 1 … DECR_WRAP = 8;
+// each in Vulkan's order from 1).
 void CommandBufferBindDepthStencilState(Nvn& nvn, Address buffer, Address state) {
     constexpr std::string_view kFunction = "nvnCommandBufferBindDepthStencilState";
     const auto bytes = Load<std::array<std::uint8_t, 4>>(state);
-    Unsupported(nvn, buffer, bytes[3] != 0, kFunction, "stencil tests");
     if (bytes[2] < 1 || bytes[2] > 8) {
         Stop(std::format("{}: depth function {}", kFunction, bytes[2]));
     }
+    const auto setting = [&](unsigned index) {
+        const std::uint8_t value = StencilGet(state, index);
+        if (value < 1 || value > 8) {
+            Stop(std::format("{}: stencil setting {} is {}", kFunction, index, value));
+        }
+        return static_cast<std::uint8_t>(value - 1);
+    };
+    const auto face = [&](unsigned compare, unsigned ops) {
+        return gpu::StencilFace{.compare = static_cast<gpu::CompareOp>(setting(compare)),
+                                .fail = static_cast<gpu::StencilOp>(setting(ops)),
+                                .depth_fail = static_cast<gpu::StencilOp>(setting(ops + 1)),
+                                .pass = static_cast<gpu::StencilOp>(setting(ops + 2))};
+    };
+    const gpu::SetStencilState stencil{.test = bytes[3] != 0, .front = face(0, 2), .back = face(1, 5)};
     const Lock lock(StateOf(nvn).mutex);
-    Recording(StateOf(nvn), buffer, kFunction)
-        .commands.emplace_back(gpu::SetDepthState{
-            .test = bytes[0] != 0, .write = bytes[1] != 0, .compare = static_cast<gpu::CompareOp>(bytes[2] - 1)});
+    std::vector<gpu::Command>& commands = Recording(StateOf(nvn), buffer, kFunction).commands;
+    commands.emplace_back(gpu::SetDepthState{
+        .test = bytes[0] != 0, .write = bytes[1] != 0, .compare = static_cast<gpu::CompareOp>(bytes[2] - 1)});
+    commands.emplace_back(stencil);
+}
+// A face's (NVNface: FRONT 1, BACK 2, FRONT_AND_BACK 3) stencil compare mask (kWhich 0), write
+// mask (1) or reference (2).
+template <int kWhich>
+void CommandBufferSetStencilValue(Nvn& nvn, Address buffer, std::int32_t face, std::int32_t value) {
+    constexpr std::string_view kNames[] = {"nvnCommandBufferSetStencilValueMask", "nvnCommandBufferSetStencilMask",
+                                           "nvnCommandBufferSetStencilRef"};
+    const std::int32_t faces = StencilFaces(face, kNames[kWhich]);
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, kNames[kWhich])
+        .commands.emplace_back(gpu::SetStencilValue{.which = static_cast<gpu::SetStencilValue::Which>(kWhich),
+                                                    .front = (faces & kFaceFront) != 0,
+                                                    .back = (faces & kFaceBack) != 0,
+                                                    .value = static_cast<std::uint32_t>(value)});
 }
 // The faces culled (NVNface: NONE 0, FRONT 1, BACK 2, FRONT_AND_BACK 3) and the front face
 // (NVNfrontFace: CW 0, CCW 1), as the GPU takes them; polygons other than filled ones and polygon

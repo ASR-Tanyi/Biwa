@@ -189,6 +189,45 @@ TEST_F(DrawTest, BlendsAsTheBlendStateSays) {
     EXPECT_EQ(drawn({over, SetBlendEnables{.targets = 0}}), 0x8000'00FFU);
 }
 
+// The stencil test against a depth-stencil target's stencil, cleared to 1: EQUAL to 1 draws, to 2
+// does not; ALWAYS, replacing with 3, draws and leaves 3, which EQUAL to 3 then finds, as does EQUAL
+// to 1 through a compare mask of 1; the test off draws whatever the values.
+TEST_F(DrawTest, TestsTheStencil) {
+    using biwa::gpu::CompareOp;
+    using biwa::gpu::SetStencilState;
+    using biwa::gpu::SetStencilValue;
+    using biwa::gpu::StencilOp;
+    const auto depth = std::make_shared<Texture>(
+        biwa::gpu::TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
+    const auto value = [](SetStencilValue::Which which, std::uint32_t number) {
+        return SetStencilValue{.which = which, .value = number};
+    };
+    const auto drawn = [&](std::vector<biwa::gpu::Command> stencil, bool clear) {
+        std::vector<biwa::gpu::Command> commands = Triangle(SetScissor{.width = kSize, .height = kSize});
+        commands[0] = SetRenderTargets{.colors = {texture_}, .depth_stencil = depth};
+        commands.insert(commands.begin() + 2, stencil.begin(), stencil.end());
+        if (clear) {
+            commands.insert(commands.begin() + 1, biwa::gpu::ClearDepthStencil{.write_depth = false, .stencil = 1});
+        }
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        EXPECT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->WaitFor(number.value_or(0), kForever).value_or(Device::Wait::kTimedOut),
+                  Device::Wait::kDone);
+        return Texel(0, 0) == kRedTexel;
+    };
+    using Which = SetStencilValue::Which;
+    const auto test = [](CompareOp compare, StencilOp pass = StencilOp::kKeep) {
+        const biwa::gpu::StencilFace face{.compare = compare, .pass = pass};
+        return SetStencilState{.test = true, .front = face, .back = face};
+    };
+    EXPECT_TRUE(drawn({test(CompareOp::kEqual), value(Which::kReference, 1)}, true));
+    EXPECT_FALSE(drawn({test(CompareOp::kEqual), value(Which::kReference, 2)}, true));
+    EXPECT_TRUE(drawn({test(CompareOp::kAlways, StencilOp::kReplace), value(Which::kReference, 3)}, true));
+    EXPECT_TRUE(drawn({test(CompareOp::kEqual), value(Which::kReference, 3)}, false));
+    EXPECT_TRUE(drawn({test(CompareOp::kEqual), value(Which::kReference, 1), value(Which::kCompareMask, 1)}, false));
+    EXPECT_TRUE(drawn({SetStencilState{}, value(Which::kReference, 2), value(Which::kCompareMask, 0xFF)}, true));
+}
+
 // One program into a UNORM and an sRGB target: the same linear 0.5 grey, cleared and drawn, is 0x80
 // in the first and 0xBC (0.5 encoded) in the second; alpha is never encoded.
 TEST_F(DrawTest, DrawsIntoSrgbTargetsEncoded) {

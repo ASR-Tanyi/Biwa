@@ -1947,9 +1947,10 @@ TEST_F(NvnTest, TranslatesComputeProgramsAndBindsTheirStorageBuffers) {
     EXPECT_EQ(dispatch.z, 4U);
 }
 
-// A depth-stencil target (DEPTH24_STENCIL8), its clears, and the depth test as a depth-stencil
-// state sets it (LEQUAL: Vulkan's LESS_OR_EQUAL).
-TEST_F(NvnTest, RecordsDepthStencilTargetsAndTheDepthTest) {
+// A depth-stencil target (DEPTH24_STENCIL8), its clears, the depth and stencil tests as a
+// depth-stencil state sets them (LEQUAL 4: Vulkan's LESS_OR_EQUAL; the back face's EQUAL 3; the
+// front face's ops REPLACE 3, DECR 5 and INCR_WRAP 7), and the stencil values per face.
+TEST_F(NvnTest, RecordsDepthStencilTargetsAndTheDepthAndStencilTests) {
     const std::uint64_t device = Device();
     const std::uint64_t pool = MemoryPool(device);
     const std::uint64_t color = Texture(device, pool, At(0xA00), 0);
@@ -1964,13 +1965,20 @@ TEST_F(NvnTest, RecordsDepthStencilTargetsAndTheDepthTest) {
     Call("nvnDepthStencilStateSetDefaults", {state});
     Call("nvnDepthStencilStateSetDepthTestEnable", {state, 1});
     Call("nvnDepthStencilStateSetDepthFunc", {state, 4});
+    Call("nvnDepthStencilStateSetStencilTestEnable", {state, 1});
+    Call("nvnDepthStencilStateSetStencilFunc", {state, 2, 3});
+    Call("nvnDepthStencilStateSetStencilOp", {state, 1, 3, 5, 7});
     Call("nvnCommandBufferBindDepthStencilState", {commands, state});
+    Call("nvnCommandBufferSetStencilRef", {commands, 3, 0x80});
+    Call("nvnCommandBufferSetStencilValueMask", {commands, 1, 0xF});
+    Call("nvnCommandBufferSetStencilMask", {commands, 2, 0xF0});
+    EXPECT_EQ(Stops("nvnCommandBufferSetStencilRef", {commands, 4, 0}), "[nvn] nvnCommandBufferSetStencilRef: face 4");
     EXPECT_EQ(Stops("nvnCommandBufferSetRenderTargets", {commands, 1, At(0x200), 0, 0, At(0x400)}),
               "[nvn] nvnCommandBufferSetRenderTargets: a depth target's view with no depth target");
     const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
 
     const std::vector<biwa::gpu::Command>& list = nvn_->state().lists.at(handle)->commands;
-    ASSERT_EQ(list.size(), 3U);
+    ASSERT_EQ(list.size(), 7U);
     const auto& targets = std::get<biwa::gpu::SetRenderTargets>(list[0]);
     EXPECT_EQ(targets.colors, std::vector{GpuTexture(color)});
     EXPECT_EQ(targets.depth_stencil, GpuTexture(depth));
@@ -1983,6 +1991,27 @@ TEST_F(NvnTest, RecordsDepthStencilTargetsAndTheDepthTest) {
     const auto& test = std::get<biwa::gpu::SetDepthState>(list[2]);
     EXPECT_TRUE(test.test);
     EXPECT_EQ(test.compare, biwa::gpu::CompareOp::kLessOrEqual);
+    using biwa::gpu::CompareOp;
+    using biwa::gpu::SetStencilValue;
+    using biwa::gpu::StencilFace;
+    using biwa::gpu::StencilOp;
+    const auto& stencil = std::get<biwa::gpu::SetStencilState>(list[3]);
+    EXPECT_TRUE(stencil.test);
+    EXPECT_EQ(stencil.front, (StencilFace{.compare = CompareOp::kAlways,
+                                          .fail = StencilOp::kReplace,
+                                          .depth_fail = StencilOp::kDecrementAndClamp,
+                                          .pass = StencilOp::kIncrementAndWrap}));
+    EXPECT_EQ(stencil.back, StencilFace{.compare = CompareOp::kEqual});
+    const auto value = [&](std::size_t index) { return std::get<SetStencilValue>(list[index]); };
+    EXPECT_EQ(value(4).which, SetStencilValue::Which::kReference);
+    EXPECT_TRUE(value(4).front && value(4).back);
+    EXPECT_EQ(value(4).value, 0x80U);
+    EXPECT_EQ(value(5).which, SetStencilValue::Which::kCompareMask);
+    EXPECT_TRUE(value(5).front && !value(5).back);
+    EXPECT_EQ(value(5).value, 0xFU);
+    EXPECT_EQ(value(6).which, SetStencilValue::Which::kWriteMask);
+    EXPECT_TRUE(!value(6).front && value(6).back);
+    EXPECT_EQ(value(6).value, 0xF0U);
 }
 
 // Blending as the colour and blend states set it: the targets blended into, each target's functions
@@ -2164,7 +2193,7 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     nvn::State& state = nvn_->state();
     const auto& game_pool = state.Get<nvn::MemoryPool>(nvn::Kind::kMemoryPool, pool, "test").gpu;
     const std::vector<biwa::gpu::Command>& list = state.lists.at(handle)->commands;
-    ASSERT_EQ(list.size(), 14U);
+    ASSERT_EQ(list.size(), 18U);
     const auto& set = std::get<biwa::gpu::SetVertexAttributes>(list[0]).attributes;
     ASSERT_EQ(set.size(), 2U);
     EXPECT_EQ(set[0], (biwa::gpu::VertexAttribute{
@@ -2206,10 +2235,14 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     EXPECT_FALSE(depth.test);
     EXPECT_TRUE(depth.write);
     EXPECT_EQ(depth.compare, biwa::gpu::CompareOp::kLess);
-    EXPECT_EQ(std::get<biwa::gpu::SetCullState>(list[12]).cull, biwa::gpu::CullFace::kNone);  // the polygon state's
+    EXPECT_EQ(std::get<biwa::gpu::SetStencilState>(list[12]), biwa::gpu::SetStencilState{});  // off; ALWAYS, KEEP
+    EXPECT_EQ(std::get<biwa::gpu::SetCullState>(list[13]).cull, biwa::gpu::CullFace::kNone);  // the polygon state's
     std::array<float, 4> blend_color{};
     std::memcpy(blend_color.data(), sem_host(rectangles), sizeof blend_color);
-    EXPECT_EQ(std::get<biwa::gpu::SetBlendColor>(list[13]).color, blend_color);
+    EXPECT_EQ(std::get<biwa::gpu::SetBlendColor>(list[14]).color, blend_color);
+    for (std::size_t i = 15; i < 18; ++i) {
+        EXPECT_EQ(std::get<biwa::gpu::SetStencilValue>(list[i]).value, 0xFFU);
+    }
 
     Call("nvnCommandBufferBeginRecording", {commands});
     Call("nvnVertexAttribStateSetFormat", {attributes, 0x19, 0});  // RGB8
@@ -2238,9 +2271,9 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     Call("nvnChannelMaskStateSetChannelMask", {states + 0x20, 0, 1, 1, 1, 0});
     EXPECT_EQ(Stops("nvnCommandBufferBindChannelMaskState", {commands, states + 0x20}),
               "[nvn] nvnCommandBufferBindChannelMaskState: channel masks are not drawn yet");
-    Call("nvnDepthStencilStateSetStencilTestEnable", {states + 0x30, 1});
+    sem_write(states + 0x34, 4, 0x1111'1108);  // the back stencil function 0: a state NVN never makes
     EXPECT_EQ(Stops("nvnCommandBufferBindDepthStencilState", {commands, states + 0x30}),
-              "[nvn] nvnCommandBufferBindDepthStencilState: stencil tests are not drawn yet");
+              "[nvn] nvnCommandBufferBindDepthStencilState: stencil setting 1 is 0");
     Call("nvnPolygonStateSetPolygonMode", {states + 0x40, 1});  // LINE
     EXPECT_EQ(Stops("nvnCommandBufferBindPolygonState", {commands, states + 0x40}),
               "[nvn] nvnCommandBufferBindPolygonState: polygons other than filled ones are not drawn yet");

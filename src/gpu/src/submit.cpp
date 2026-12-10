@@ -399,6 +399,26 @@ class Translator {
         return {};
     }
 
+    Status Do(const SetStencilState& set, int /*depth*/) {
+        impl_.state.stencil = set;
+        return {};
+    }
+
+    Status Do(const SetStencilValue& set, int /*depth*/) {
+        Device::Impl::State& state = impl_.state;
+        std::array<std::uint32_t, 2>& values =
+            set.which == SetStencilValue::Which::kCompareMask ? state.stencil_compare_mask
+            : set.which == SetStencilValue::Which::kWriteMask ? state.stencil_write_mask
+                                                              : state.stencil_reference;
+        if (set.front) {
+            values[0] = set.value;
+        }
+        if (set.back) {
+            values[1] = set.value;
+        }
+        return {};
+    }
+
     Status Do(const SetCullState& set, int /*depth*/) {
         impl_.state.cull = set;
         return {};
@@ -1128,7 +1148,17 @@ class Translator {
         vk_.vkCmdSetDepthTestEnable(commands_, state.depth.test ? VK_TRUE : VK_FALSE);
         vk_.vkCmdSetDepthWriteEnable(commands_, state.depth.test && state.depth.write ? VK_TRUE : VK_FALSE);
         vk_.vkCmdSetDepthCompareOp(commands_, static_cast<VkCompareOp>(state.depth.compare));
-        vk_.vkCmdSetStencilTestEnable(commands_, VK_FALSE);
+        vk_.vkCmdSetStencilTestEnable(commands_, state.stencil.test ? VK_TRUE : VK_FALSE);
+        for (const auto& [face, which, index] :
+             {std::tuple{VK_STENCIL_FACE_FRONT_BIT, &state.stencil.front, std::size_t{0}},
+              std::tuple{VK_STENCIL_FACE_BACK_BIT, &state.stencil.back, std::size_t{1}}}) {
+            vk_.vkCmdSetStencilOp(commands_, face, static_cast<VkStencilOp>(which->fail),
+                                  static_cast<VkStencilOp>(which->pass), static_cast<VkStencilOp>(which->depth_fail),
+                                  static_cast<VkCompareOp>(which->compare));
+            vk_.vkCmdSetStencilCompareMask(commands_, face, state.stencil_compare_mask.at(index));
+            vk_.vkCmdSetStencilWriteMask(commands_, face, state.stencil_write_mask.at(index));
+            vk_.vkCmdSetStencilReference(commands_, face, state.stencil_reference.at(index));
+        }
         constexpr std::array<VkCullModeFlags, 4> kCull = {VK_CULL_MODE_NONE, VK_CULL_MODE_FRONT_BIT,
                                                           VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_AND_BACK};
         vk_.vkCmdSetCullMode(commands_, kCull.at(static_cast<std::size_t>(state.cull.cull)));

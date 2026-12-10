@@ -492,6 +492,41 @@ struct SetDepthState {
     bool write = true;
     CompareOp compare = CompareOp::kLess;
 };
+// The stencil test later draws make against the depth-stencil target's stencil, for front and back
+// faces each: the compare and the operations on failing it, passing it but failing the depth test,
+// and passing both (Vulkan's, in its order).
+enum class StencilOp : std::uint8_t {
+    kKeep,
+    kZero,
+    kReplace,
+    kIncrementAndClamp,
+    kDecrementAndClamp,
+    kInvert,
+    kIncrementAndWrap,
+    kDecrementAndWrap,
+};
+struct StencilFace {
+    CompareOp compare = CompareOp::kAlways;
+    StencilOp fail = StencilOp::kKeep;
+    StencilOp depth_fail = StencilOp::kKeep;
+    StencilOp pass = StencilOp::kKeep;
+    auto operator<=>(const StencilFace&) const = default;
+};
+struct SetStencilState {
+    bool test = false;
+    StencilFace front{};
+    StencilFace back{};
+    auto operator<=>(const SetStencilState&) const = default;
+};
+// One of the stencil test's values for front faces, back faces or both: the mask the compare reads
+// through, the mask its writes go through, or the reference value (0xFF, 0xFF and 0 at first).
+struct SetStencilValue {
+    enum class Which : std::uint8_t { kCompareMask, kWriteMask, kReference };
+    Which which = Which::kCompareMask;
+    bool front = true;
+    bool back = true;
+    std::uint32_t value = 0;
+};
 // Which faces are culled, and which face is the front one, as NVN gives them: counter-clockwise in
 // window coordinates of the lower-left origin, GL's (the viewport is used as the game gives it, so
 // such a triangle lands on the same rows, where Vulkan's framebuffer coordinates count it clockwise).
@@ -576,11 +611,12 @@ struct Call {
     std::shared_ptr<const CommandList> list{};
 };
 
-using Command = std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer,
-                             ClearTexture, BlitTexture, Barrier, BindProgram, BindUniformBuffer, BindStorageBuffer,
-                             BindTexture, BindImage, SetViewport, SetDepthRange, SetDepthState, SetCullState,
-                             SetBlendEnables, SetBlendFunction, SetBlendColor, SetScissor, SetVertexAttributes,
-                             SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
+using Command =
+    std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer, ClearTexture,
+                 BlitTexture, Barrier, BindProgram, BindUniformBuffer, BindStorageBuffer, BindTexture, BindImage,
+                 SetViewport, SetDepthRange, SetDepthState, SetStencilState, SetStencilValue, SetCullState,
+                 SetBlendEnables, SetBlendFunction, SetBlendColor, SetScissor, SetVertexAttributes, SetVertexStreams,
+                 BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

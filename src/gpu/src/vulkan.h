@@ -187,6 +187,10 @@ struct Device::Impl {
         std::shared_ptr<Texture> depth_target;
         SetDepthState depth;
         SetCullState cull;
+        SetStencilState stencil;
+        std::array<std::uint32_t, 2> stencil_compare_mask = {0xFF, 0xFF};  // front, back
+        std::array<std::uint32_t, 2> stencil_write_mask = {0xFF, 0xFF};
+        std::array<std::uint32_t, 2> stencil_reference = {0, 0};
         std::uint32_t blend_enables = 0;
         std::array<BlendFunction, kColorTargets> blends{};
         std::array<float, 4> blend_color{};
