@@ -414,4 +414,83 @@ TEST_F(ImageTest, RefusesImagesItCannotStoreTo) {
     }
 }
 
+// Shadow samples: a depth texture cleared to 0.5, sampled by a fragment shader comparing a
+// reference with it (TEX.DC) through a sampler comparing LESS: 1 where the reference is less, else 0.
+class ShadowTest : public TextureTest {
+   protected:
+    // The fixture's quad with a fragment shader that compares `reference` with the texture at index 0
+    // and writes the result to red (opaque).
+    std::shared_ptr<Program> Comparing(float reference) {
+        const std::vector<std::byte> vertex =
+            StageBytes(kVertexHeader, 0,
+                       {Ald(0, 0x80, 2), Ald(4, 0x90, 2), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), Mov32i(6, 0),
+                        Mov32i(7, Bits(1.0F)), AstPosition(0), Ast(4, 0x80), kExit});
+        const std::vector<std::byte> fragment =
+            StageBytes(kFragmentHeader, 0xF,
+                       {Ipa(0, 0x80), Ipa(1, 0x84), Mov32i(2, Bits(reference)), TexDc(0, 0, 0x20, 2), Mov32i(1, 0),
+                        Mov32i(2, 0), Mov32i(3, Bits(1.0F)), kExit});
+        biwa::shader::StageCode vertex_code{.stage = biwa::shader::Stage::kVertex, .bytes = vertex};
+        vertex_code.inputs[0] = biwa::shader::InputType::kFloat;
+        vertex_code.inputs[1] = biwa::shader::InputType::kFloat;
+        const std::array<biwa::shader::StageCode, 2> codes = {
+            vertex_code, biwa::shader::StageCode{.stage = biwa::shader::Stage::kFragment, .bytes = fragment}};
+        biwa::Result<std::vector<biwa::shader::Translated>> translated = biwa::shader::TranslateProgram(codes);
+        EXPECT_TRUE(translated) << translated.error();
+        if (!translated) {
+            return nullptr;
+        }
+        const biwa::shader::Translated& stage = (*translated)[1];
+        EXPECT_EQ(stage.textures.size(), 1U);
+        EXPECT_TRUE(!stage.textures.empty() && stage.textures[0].depth);
+        return std::make_shared<Program>(
+            biwa::gpu::TranslatedStage{.spirv = (*translated)[0].spirv, .inputs = (*translated)[0].inputs},
+            biwa::gpu::TranslatedStage{.spirv = stage.spirv,
+                                       .textures = {{.index = 0,
+                                                     .binding = stage.textures.empty() ? 0 : stage.textures[0].binding,
+                                                     .type = ViewType::k2D,
+                                                     .depth = true}}});
+    }
+    // Clears `depth` to 0.5, through the colour target too.
+    std::vector<biwa::gpu::Command> Cleared(const std::shared_ptr<Texture>& depth) const {
+        return {SetRenderTargets{.colors = {target_}, .depth_stencil = depth}, biwa::gpu::ClearDepthStencil{.depth = 0.5F}};
+    }
+    static BindTexture Shadow(std::shared_ptr<Texture> texture, biwa::gpu::ViewDesc view = {}) {
+        return {.stage = biwa::gpu::Stage::kFragment,
+                .texture = std::move(texture),
+                .view = view,
+                .sampler = {.min = biwa::gpu::Filter::kLinear,
+                            .mag = biwa::gpu::Filter::kLinear,
+                            .compare = biwa::gpu::CompareOp::kLess}};
+    }
+};
+
+TEST_F(ShadowTest, ComparesAReferenceWithADepthTexture) {
+    const auto depth = std::make_shared<Texture>(
+        TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
+    for (const auto& [reference, red] : {std::pair{0.25F, 0xFFU}, std::pair{0.75F, 0x00U}}) {
+        program_ = Comparing(reference);
+        ASSERT_TRUE(program_);
+        const biwa::Result<std::uint64_t> number = Draw(Shadow(depth), Cleared(depth));
+        ASSERT_TRUE(number) << number.error();
+        EXPECT_EQ(Pixel(0, 0), 0xFF00'0000U | red) << reference;
+        EXPECT_EQ(Pixel(9, 14), 0xFF00'0000U | red) << reference;
+    }
+}
+
+TEST_F(ShadowTest, RefusesSamplesThatDoNotMatchTheirSampler) {
+    const auto depth = std::make_shared<Texture>(
+        TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
+    const auto refused = [&](const BindTexture& bind) {
+        const biwa::Result<std::uint64_t> number = Draw(bind, Cleared(depth));
+        return number ? std::string("submitted") : number.error().message();
+    };
+    // The fixture's plain sample, through a sampler that compares.
+    EXPECT_EQ(refused(Shadow(depth)), "a sampler that compares for a sample that does not");
+    program_ = Comparing(0.25F);
+    ASSERT_TRUE(program_);
+    EXPECT_EQ(refused(Nearest(depth)), "a shadow sample with a sampler that does not compare");
+    EXPECT_EQ(refused(Shadow(PatternTexture(kSize, kSize, 1))), "a shadow sample of a texture with no depth");
+    EXPECT_EQ(refused(Shadow(depth, {.stencil = true})), "sampling a depth-stencil texture's stencil");
+}
+
 }  // namespace

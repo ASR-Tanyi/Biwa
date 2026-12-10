@@ -51,6 +51,10 @@ Use UseOf(VkImageLayout layout) {
                     VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT};
         case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
             return {kShaderStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+        case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:  // a depth texture sampled
+            return {kShaderStages | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT};
         case VK_IMAGE_LAYOUT_GENERAL:  // a texture shaders may store to: sampled, or loaded and stored
             return {kShaderStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
                                        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
@@ -872,8 +876,20 @@ class Translator {
             if (graphics && (std::ranges::any_of(state.targets, is) || is(state.depth_target))) {
                 return Fail(Errc::kUnsupported, "a draw sampling a texture it draws into");
             }
-            if (bound->texture->desc().format == Format::kDepth24Stencil8) {
-                return Fail(Errc::kUnsupported, "a draw sampling a depth-stencil texture");
+            // A depth texture is sampled through its depth; a shadow sample compares with it, with a
+            // sampler that compares, and only that.
+            const bool depth = bound->texture->desc().format == Format::kDepth24Stencil8;
+            if (bound->view.stencil) {
+                return Fail(Errc::kUnsupported, depth ? "sampling a depth-stencil texture's stencil"
+                                                      : "sampling the stencil of a texture with none");
+            }
+            if (sampled.texture.depth && !depth) {
+                return Fail(Errc::kInvalidArgument, "a shadow sample of a texture with no depth");
+            }
+            if (sampled.texture.depth != bound->sampler.compare.has_value()) {
+                return Fail(Errc::kInvalidArgument, sampled.texture.depth
+                                                        ? "a shadow sample with a sampler that does not compare"
+                                                        : "a sampler that compares for a sample that does not");
             }
             Result<TextureBacking*> image = ImageOf(impl_.core, *bound->texture);
             if (!image) {
@@ -957,8 +973,12 @@ class Translator {
     }
 
     // The layout shaders use a texture in: GENERAL for one they may store to, so that it can be
-    // sampled and stored to alike (even by one draw, a level each).
+    // sampled and stored to alike (even by one draw, a level each); a depth texture's read-only for
+    // depth.
     static VkImageLayout ShaderLayout(const TextureBacking& image) {
+        if ((image.aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0) {
+            return VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        }
         return image.storage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
 
@@ -1062,8 +1082,9 @@ class Translator {
 
     // A texture whose texels are still its storage's: uploaded, untiled level by level and layer by
     // layer through a staging buffer, unless its storage's bytes are what was uploaded last.
+    // A depth-stencil texture's texels are the GPU's from the start: Biwa does not convert a game's.
     Status Upload(Texture& texture, TextureBacking& image) {
-        if (image.gpu_written || !texture.storage()) {
+        if (image.gpu_written || !texture.storage() || (image.aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0) {
             return {};
         }
         const TextureStorage& storage = *texture.storage();
@@ -1175,14 +1196,19 @@ class Translator {
             }
             return VK_IMAGE_VIEW_TYPE_2D;
         }();
+        // A depth-stencil texture's view sees one aspect, its depth or its stencil.
+        const bool depth_stencil = (image.aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
+        const VkImageAspectFlags aspect = !depth_stencil ? VK_IMAGE_ASPECT_COLOR_BIT
+                                          : view.stencil ? VK_IMAGE_ASPECT_STENCIL_BIT
+                                                         : VK_IMAGE_ASPECT_DEPTH_BIT;
         const VkImageViewCreateInfo info{
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
             .image = image.image,
             .viewType = type,
-            .format = VulkanFormat(texture.desc().format),
+            .format = depth_stencil ? impl_.core->depth_stencil_format : VulkanFormat(texture.desc().format),
             .components = {component(view.swizzle[0]), component(view.swizzle[1]), component(view.swizzle[2]),
                            component(view.swizzle[3])},
-            .subresourceRange = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .subresourceRange = {.aspectMask = aspect,
                                  .baseMipLevel = view.base_level,
                                  .levelCount = view.levels != 0 ? view.levels : VK_REMAINING_MIP_LEVELS,
                                  .baseArrayLayer = view.base_layer,
@@ -1234,6 +1260,8 @@ class Translator {
             .mipLodBias = desc.lod_bias,
             .anisotropyEnable = anisotropy > 1.0F ? VK_TRUE : VK_FALSE,
             .maxAnisotropy = anisotropy,
+            .compareEnable = desc.compare ? VK_TRUE : VK_FALSE,
+            .compareOp = desc.compare ? static_cast<VkCompareOp>(*desc.compare) : VK_COMPARE_OP_NEVER,
             // Without a mip filter, only the base level: Vulkan's way is a LOD clamped to 0.25.
             .minLod = desc.mip ? desc.min_lod : 0.0F,
             .maxLod = desc.mip ? desc.max_lod : 0.25F,

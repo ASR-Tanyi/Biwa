@@ -136,6 +136,7 @@ struct ViewDesc {
     std::uint32_t base_layer = 0;
     std::uint32_t layers = 1;
     std::array<Swizzle, 4> swizzle{Swizzle::kR, Swizzle::kG, Swizzle::kB, Swizzle::kA};
+    bool stencil = false;  // a depth-stencil texture's stencil, not its depth
     auto operator<=>(const ViewDesc&) const = default;
 };
 enum class Filter : std::uint8_t {
@@ -149,6 +150,16 @@ enum class Wrap : std::uint8_t {
     kClampToBorder,
     kMirrorClampToEdge,
 };
+enum class CompareOp : std::uint8_t {
+    kNever,
+    kLess,
+    kEqual,
+    kLessOrEqual,
+    kGreater,
+    kNotEqual,
+    kGreaterOrEqual,
+    kAlways,
+};
 struct SamplerDesc {
     Filter min = Filter::kLinear;
     Filter mag = Filter::kLinear;
@@ -159,6 +170,9 @@ struct SamplerDesc {
     float lod_bias = 0.0F;
     float anisotropy = 1.0F;  // the most; 1: off (and where the device does not filter so)
     std::array<float, 4> border{};
+    // A shadow sampler's: it compares a reference with the depth texture's (reference op texel),
+    // for shaders that sample so (StageTexture::depth).
+    std::optional<CompareOp> compare{};
     auto operator<=>(const SamplerDesc&) const = default;
 };
 
@@ -222,6 +236,8 @@ struct StageTexture {
     std::uint32_t binding = 0;
     ViewType type = ViewType::k2D;
     bool image = false;
+    // It compares a reference with a depth texture's depth, with a sampler that compares so.
+    bool depth = false;
 };
 // A storage buffer a translated stage reads (and writes, if `written`) at `binding`: the one bound at
 // `index` of its stage (BindStorageBuffer); or (`uniform`) the uniform buffer bound at `index`
@@ -394,16 +410,6 @@ struct SetViewport {
     std::int32_t y = 0;
     std::int32_t width = 0;
     std::int32_t height = 0;
-};
-enum class CompareOp : std::uint8_t {
-    kNever,
-    kLess,
-    kEqual,
-    kLessOrEqual,
-    kGreater,
-    kNotEqual,
-    kGreaterOrEqual,
-    kAlways,
 };
 // The depth test later draws make against the depth-stencil target, and whether they write depth
 // (only with the test on, as in NVN and OpenGL).
