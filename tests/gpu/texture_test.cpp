@@ -216,6 +216,43 @@ TEST_F(TextureTest, SamplesABlockLinearTexture) {
     }
 }
 
+// A linear (pitch) texture: its rows 96 bytes apart, sampled as they are, and uploaded again when
+// its storage changes; a pitch shorter than a row is refused.
+TEST_F(TextureTest, SamplesALinearTexture) {
+    constexpr std::uint32_t kPitch = 96;
+    const auto put = [&](std::uint32_t x, std::uint32_t y, std::uint32_t texel) {
+        std::memcpy(&storage_.at(kTextures + (std::uint64_t{y} * kPitch) + (std::uint64_t{x} * 4)), &texel, 4);
+    };
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            put(x, y, Pattern(x, y, 0));
+        }
+    }
+    const BlockLinear layout{.width = kSize, .height = kSize};
+    const auto linear = std::make_shared<Texture>(
+        TextureDesc{.width = kSize, .height = kSize},
+        biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout, .pitch = kPitch});
+    biwa::Result<std::uint64_t> number = Draw(Nearest(linear));
+    ASSERT_TRUE(number) << number.error();
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            EXPECT_EQ(Pixel(x, y), Pattern(x, y, 0)) << x << ", " << y;
+        }
+    }
+    put(3, 5, 0xFF12'3456);
+    number = Draw(Nearest(linear));
+    ASSERT_TRUE(number) << number.error();
+    EXPECT_EQ(Pixel(3, 5), 0xFF12'3456U);
+    EXPECT_EQ(Pixel(4, 5), Pattern(4, 5, 0));
+
+    const auto narrow = std::make_shared<Texture>(
+        TextureDesc{.width = kSize, .height = kSize},
+        biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout, .pitch = 32});
+    number = Draw(Nearest(narrow));
+    ASSERT_FALSE(number);
+    EXPECT_EQ(number.error().code(), Errc::kUnsupported);
+}
+
 // Mirror-clamp-to-edge wrap: u from -1 to 1 across the target samples the texture mirrored left
 // of 0, texel 15 - 2x for pixel x, then as it is (where the device samples with it).
 TEST_F(TextureTest, SamplesMirroredAndClampedToTheEdge) {

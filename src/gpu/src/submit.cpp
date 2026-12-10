@@ -1108,6 +1108,9 @@ class Translator {
             (TexelBytes(desc.format) != 0 && tiled.bytes != TexelBytes(desc.format))) {
             return Fail(Errc::kInvalidArgument, "a texture whose storage is laid out for another texture");
         }
+        if (storage.pitch != 0) {
+            return UploadLinear(storage, image);
+        }
         const Layout layout = LayoutOf(tiled);
         const std::span<const std::byte> pool = storage.pool ? storage.pool->storage() : std::span<const std::byte>{};
         if (storage.offset > pool.size() || layout.size > pool.size() - storage.offset) {
@@ -1153,6 +1156,52 @@ class Translator {
         Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         vk_.vkCmdCopyBufferToImage(commands_, (*buffer)->buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                    static_cast<std::uint32_t>(regions.size()), regions.data());
+        pending_.staging.push_back(std::move(staging));
+        Remember(image);
+        image.uploaded = hash;
+        return {};
+    }
+
+    // A linear texture (one level, one layer): its rows of blocks `pitch` bytes apart, copied as they
+    // are, the copy reading rows of the pitch's texels.
+    Status UploadLinear(const TextureStorage& storage, TextureBacking& image) {
+        const BlockLinear& tiled = storage.layout;
+        const std::uint32_t columns = (tiled.width + tiled.block - 1) / tiled.block;
+        const std::uint32_t rows = (tiled.height + tiled.block - 1) / tiled.block;
+        if (tiled.levels != 1 || tiled.layers != 1 || tiled.depth != 1 || storage.pitch % tiled.bytes != 0 ||
+            storage.pitch < std::uint64_t{columns} * tiled.bytes) {
+            return Fail(
+                Errc::kUnsupported,
+                std::format("a linear texture of {} levels, {} layers and {} slices, {} x {} blocks of {} "
+                            "bytes, {:#x} bytes from row to row",
+                            tiled.levels, tiled.layers, tiled.depth, columns, rows, tiled.bytes, storage.pitch));
+        }
+        const std::uint64_t size = (std::uint64_t{storage.pitch} * (rows - 1)) + (std::uint64_t{columns} * tiled.bytes);
+        const std::span<const std::byte> pool = storage.pool ? storage.pool->storage() : std::span<const std::byte>{};
+        if (storage.offset > pool.size() || size > pool.size() - storage.offset) {
+            return Fail(Errc::kInvalidArgument, std::format("a texture of {:#x} bytes at {:#x} of a pool of {:#x}",
+                                                            size, storage.offset, pool.size()));
+        }
+        const std::span<const std::byte> bytes = pool.subspan(storage.offset, size);
+        const std::uint64_t hash = Hash(bytes);
+        if (image.uploaded == hash) {
+            return {};
+        }
+        auto staging = std::make_shared<Pool>(size);
+        Result<PoolBacking*> buffer = BufferOf(impl_.core, *staging);
+        if (!buffer) {
+            return std::unexpected(std::move(buffer).error());
+        }
+        std::memcpy((*buffer)->mapped, bytes.data(), size);
+        const VkBufferImageCopy region{.bufferOffset = 0,
+                                       .bufferRowLength = storage.pitch / tiled.bytes * tiled.block,
+                                       .bufferImageHeight = rows * tiled.block,
+                                       .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
+                                       .imageExtent = {tiled.width, tiled.height, 1}};
+        EndRendering();
+        Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        vk_.vkCmdCopyBufferToImage(commands_, (*buffer)->buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                                   &region);
         pending_.staging.push_back(std::move(staging));
         Remember(image);
         image.uploaded = hash;

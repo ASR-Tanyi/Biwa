@@ -95,6 +95,9 @@ struct TextureStorage {
     std::shared_ptr<Pool> pool{};
     std::uint64_t offset = 0;
     BlockLinear layout{};  // its width, height, levels and layers the texture's
+    // A linear (pitch) texture's bytes from one row of blocks to the next: its texels are rows of
+    // the layout's width that far apart (one level, one layer), not block-linear. 0: block-linear.
+    std::uint32_t pitch = 0;
 };
 
 // A texture: a render target, or a texture shaders sample. Its texels are the GPU's once the GPU
