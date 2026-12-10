@@ -123,12 +123,12 @@ struct Descriptor {
     std::shared_ptr<gpu::Texture> texture{};
     gpu::ViewDesc view{};
     gpu::SamplerDesc sampler{};
+    bool image = false;  // a texture made with NVN_TEXTURE_FLAGS_IMAGE, which may be bound as an image
 };
 struct DescriptorPool {         // a texture or sampler pool
     std::uint64_t address = 0;  // the descriptors' guest memory
     std::uint32_t count = 0;
-    std::map<std::uint32_t, Descriptor> registered{};  // by ID
-    std::map<std::uint32_t, Descriptor> images{};      // a texture pool's images, by ID
+    std::map<std::uint32_t, Descriptor> registered{};  // by ID: a texture pool's textures and images alike
 };
 struct Window {
     std::vector<std::uint64_t> textures{};                   // the NVNtextures, as the game gave them

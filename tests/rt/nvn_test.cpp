@@ -1154,9 +1154,10 @@ TEST_F(NvnTest, RegistersAndBindsTexturesThroughTheirViews) {
     EXPECT_EQ(std::get<biwa::gpu::BindTexture>(recorded[2]).view.base_layer, 4U);
 }
 
-// Images: a texture made with NVN_TEXTURE_FLAGS_IMAGE may be one; registering it as an image keeps
-// it apart from the pool's textures, as its view sees it (here one level of one layer); its handle
-// is its ID, and binding it records the image from the command buffer's texture pool.
+// Images: a texture made with NVN_TEXTURE_FLAGS_IMAGE may be one, registered as an image or as a
+// texture alike, as its view sees it (here one level of one layer); its handle is its ID, and
+// binding it records the texture from the command buffer's texture pool. A texture made without
+// the flag is not bound as an image.
 TEST_F(NvnTest, RegistersAndBindsImages) {
     const std::uint64_t device = Device();
     const std::uint64_t pool = MemoryPool(device);
@@ -1182,12 +1183,13 @@ TEST_F(NvnTest, RegistersAndBindsImages) {
     Call("nvnTextureViewSetTarget", {view, 1});
     Call("nvnTextureViewSetLevels", {view, 1, 1});
     Call("nvnTextureViewSetLayers", {view, 3, 1});
-    Call("nvnTexturePoolRegisterTexture", {textures, 260, texture, 0});
+    Call("nvnTexturePoolRegisterTexture", {textures, 259, texture, 0});
     Call("nvnTexturePoolRegisterImage", {textures, 260, texture, view});
+    Call("nvnTexturePoolRegisterTexture", {textures, 262, plain, 0});
     const auto& descriptors = nvn_->state().Get<nvn::DescriptorPool>(nvn::Kind::kTexturePool, textures, "test");
-    EXPECT_EQ(descriptors.registered.at(260).view.type, biwa::gpu::ViewType::k2DArray);  // kept apart
-    EXPECT_EQ(descriptors.images.at(260).texture, GpuTexture(texture));
-    EXPECT_EQ(descriptors.images.at(260).view,
+    EXPECT_EQ(descriptors.registered.at(259).view.type, biwa::gpu::ViewType::k2DArray);
+    EXPECT_EQ(descriptors.registered.at(260).texture, GpuTexture(texture));
+    EXPECT_EQ(descriptors.registered.at(260).view,
               (biwa::gpu::ViewDesc{.type = biwa::gpu::ViewType::k2D, .base_level = 1, .levels = 1, .base_layer = 3}));
     EXPECT_EQ(Stops("nvnTexturePoolRegisterImage", {textures, 261, plain, 0}),
               "[nvn] nvnTexturePoolRegisterImage: a texture made without NVN_TEXTURE_FLAGS_IMAGE");
@@ -1207,15 +1209,18 @@ TEST_F(NvnTest, RegistersAndBindsImages) {
     sem_write(handles, 8, 0);  // unbinds
     sem_write(handles + 8, 8, handle);
     Call("nvnCommandBufferBindImages", {commands, 1, 6, 2, handles});
-    EXPECT_EQ(Stops("nvnCommandBufferBindImage", {commands, 5, 0, 259}),
-              "[nvn] nvnCommandBufferBindImage: image ID 0x103 is not registered");
+    Call("nvnCommandBufferBindImage", {commands, 5, 1, Call("nvnDeviceGetImageHandle", {device, 259})});
+    EXPECT_EQ(Stops("nvnCommandBufferBindImage", {commands, 5, 0, 258}),
+              "[nvn] nvnCommandBufferBindImage: image ID 0x102 is not registered");
+    EXPECT_EQ(Stops("nvnCommandBufferBindImage", {commands, 5, 0, 262}),
+              "[nvn] nvnCommandBufferBindImage: ID 0x106 is a texture made without NVN_TEXTURE_FLAGS_IMAGE");
     EXPECT_EQ(Stops("nvnCommandBufferBindImage", {commands, 5, 8, handle}),
               "[nvn] nvnCommandBufferBindImage: image 8 of stage 5");
     EXPECT_EQ(Stops("nvnCommandBufferBindImages", {commands, 5, 7, 2, handles}),
               "[nvn] nvnCommandBufferBindImages: 2 images from 7");
     const std::uint64_t list = Call("nvnCommandBufferEndRecording", {commands});
     const std::vector<biwa::gpu::Command>& recorded = nvn_->state().lists.at(list)->commands;
-    ASSERT_EQ(recorded.size(), 3U);
+    ASSERT_EQ(recorded.size(), 4U);
     const auto& bound = std::get<biwa::gpu::BindImage>(recorded[0]);
     EXPECT_EQ(bound.stage, biwa::gpu::Stage::kCompute);
     EXPECT_EQ(bound.index, 0U);
@@ -1226,6 +1231,9 @@ TEST_F(NvnTest, RegistersAndBindsImages) {
     EXPECT_EQ(unbound.index, 6U);
     EXPECT_EQ(unbound.texture, nullptr);
     EXPECT_EQ(std::get<biwa::gpu::BindImage>(recorded[2]).index, 7U);
+    const auto& as_texture = std::get<biwa::gpu::BindImage>(recorded[3]);  // registered as a texture
+    EXPECT_EQ(as_texture.texture, GpuTexture(texture));
+    EXPECT_EQ(as_texture.view.type, biwa::gpu::ViewType::k2DArray);
 }
 
 // A 3D texture is one layer of slices, registered and bound as 3D only, a texture or an image.
@@ -1258,12 +1266,13 @@ TEST_F(NvnTest, RegistersAndBinds3DTextures) {
 
     const std::uint64_t textures = At(0x100);
     ASSERT_EQ(Call("nvnTexturePoolInitialize", {textures, pool, 0, 300}), 1U);
-    Call("nvnTexturePoolRegisterTexture", {textures, 260, texture, 0});
+    Call("nvnTexturePoolRegisterTexture", {textures, 259, texture, 0});
     Call("nvnTexturePoolRegisterImage", {textures, 260, texture, 0});
     const auto& descriptors = nvn_->state().Get<nvn::DescriptorPool>(nvn::Kind::kTexturePool, textures, "test");
+    EXPECT_EQ(descriptors.registered.at(259).view,
+              (biwa::gpu::ViewDesc{.type = biwa::gpu::ViewType::k3D, .levels = 1}));
     EXPECT_EQ(descriptors.registered.at(260).view,
               (biwa::gpu::ViewDesc{.type = biwa::gpu::ViewType::k3D, .levels = 1}));
-    EXPECT_EQ(descriptors.images.at(260).view, (biwa::gpu::ViewDesc{.type = biwa::gpu::ViewType::k3D, .levels = 1}));
     const std::uint64_t view = At(0x400);
     Call("nvnTextureViewSetDefaults", {view});
     Call("nvnTextureViewSetTarget", {view, 1});  // 2D

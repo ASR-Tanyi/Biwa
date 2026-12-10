@@ -1274,31 +1274,32 @@ gpu::SamplerDesc SamplerDescOf(const SamplerSettings& settings, std::string_view
     return desc;
 }
 
-// Images are registered by ID apart from textures (Biwa keeps them apart, so neither replaces the
-// other), each a texture as a view sees it.
+// Textures and images are registered by ID alike, each a texture as a view sees it: an ID names
+// one descriptor, which a game registers as a texture and binds as an image too (a retail game
+// does), as long as its texture was made with NVN_TEXTURE_FLAGS_IMAGE.
+void RegisterTexture(Nvn& nvn, Address pool, std::int32_t id, Address texture, Address view,
+                     std::string_view function) {
+    const Lock lock(StateOf(nvn).mutex);
+    const Texture& registered = StateOf(nvn).Get<Texture>(Kind::kTexture, texture, function);
+    Register(StateOf(nvn), Kind::kTexturePool, pool, id, Kind::kTexture,
+             Descriptor{.object = texture,
+                        .texture = registered.gpu,
+                        .view = ViewDescOf(registered.settings, view, function),
+                        .image = (registered.settings.flags & kImageFlag) != 0},
+             function);
+}
 void TexturePoolRegisterImage(Nvn& nvn, Address pool, std::int32_t id, Address texture, Address view) {
     constexpr std::string_view kFunction = "nvnTexturePoolRegisterImage";
-    const Lock lock(StateOf(nvn).mutex);
-    const Texture& registered = StateOf(nvn).Get<Texture>(Kind::kTexture, texture, kFunction);
-    if ((registered.settings.flags & kImageFlag) == 0) {
-        Stop(std::format("{}: a texture made without NVN_TEXTURE_FLAGS_IMAGE", kFunction));
+    {
+        const Lock lock(StateOf(nvn).mutex);
+        if ((StateOf(nvn).Get<Texture>(Kind::kTexture, texture, kFunction).settings.flags & kImageFlag) == 0) {
+            Stop(std::format("{}: a texture made without NVN_TEXTURE_FLAGS_IMAGE", kFunction));
+        }
     }
-    DescriptorPool& descriptors = StateOf(nvn).Get<DescriptorPool>(Kind::kTexturePool, pool, kFunction);
-    if (id < 0 || static_cast<std::uint32_t>(id) >= descriptors.count) {
-        Stop(std::format("{}: ID {} of a pool of {} descriptors", kFunction, id, descriptors.count));
-    }
-    descriptors.images[static_cast<std::uint32_t>(id)] = Descriptor{
-        .object = texture, .texture = registered.gpu, .view = ViewDescOf(registered.settings, view, kFunction)};
+    RegisterTexture(nvn, pool, id, texture, view, kFunction);
 }
 void TexturePoolRegisterTexture(Nvn& nvn, Address pool, std::int32_t id, Address texture, Address view) {
-    constexpr std::string_view kFunction = "nvnTexturePoolRegisterTexture";
-    const Lock lock(StateOf(nvn).mutex);
-    const Texture& registered = StateOf(nvn).Get<Texture>(Kind::kTexture, texture, kFunction);
-    Register(
-        StateOf(nvn), Kind::kTexturePool, pool, id, Kind::kTexture,
-        Descriptor{
-            .object = texture, .texture = registered.gpu, .view = ViewDescOf(registered.settings, view, kFunction)},
-        kFunction);
+    RegisterTexture(nvn, pool, id, texture, view, "nvnTexturePoolRegisterTexture");
 }
 void SamplerPoolRegisterSampler(Nvn& nvn, Address pool, std::int32_t id, Address sampler) {
     constexpr std::string_view kFunction = "nvnSamplerPoolRegisterSampler";
@@ -2130,7 +2131,7 @@ void CommandBufferBindTextures(Nvn& nvn, Address buffer, std::int32_t stage, std
     }
 }
 
-// Images, bound per stage and index by handle (docs/notes/nvn-abi.md): the image the command
+// Images, bound per stage and index by handle (docs/notes/nvn-abi.md): the texture the command
 // buffer's texture pool holds for its ID as the call is recorded; handle 0 unbinds.
 void BindImage(State& state, Address buffer, std::int32_t stage, std::int32_t index, std::uint64_t handle,
                std::string_view function) {
@@ -2147,10 +2148,13 @@ void BindImage(State& state, Address buffer, std::int32_t stage, std::int32_t in
         }
         const DescriptorPool& descriptors =
             state.Get<DescriptorPool>(Kind::kTexturePool, commands.texture_pool, function);
-        const auto found = handle <= UINT32_MAX ? descriptors.images.find(static_cast<std::uint32_t>(handle))
-                                                : descriptors.images.end();
-        if (found == descriptors.images.end()) {
+        const auto found = handle <= UINT32_MAX ? descriptors.registered.find(static_cast<std::uint32_t>(handle))
+                                                : descriptors.registered.end();
+        if (found == descriptors.registered.end()) {
             Stop(std::format("{}: image ID {:#x} is not registered", function, handle));
+        }
+        if (!found->second.image) {
+            Stop(std::format("{}: ID {:#x} is a texture made without NVN_TEXTURE_FLAGS_IMAGE", function, handle));
         }
         bind.texture = found->second.texture;
         bind.view = found->second.view;
