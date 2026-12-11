@@ -583,14 +583,22 @@ class Translator {
         return {};
     }
 
-    // A blit between depth-stencil textures: a copy of depth and stencil, unscaled (as a game copies
-    // its depth target into another to sample it).
+    // A blit between depth-stencil textures: a copy of depth and stencil (as a game copies its depth
+    // target into another to sample it), or, scaled (as a game makes a smaller depth target from its
+    // own), a blit of the nearest texels where the device blits its depth-stencil format.
     Status CopyDepthStencil(const BlitTexture& blit) {
         if (blit.source->desc().format != blit.destination->desc().format) {
             return Fail(Errc::kUnsupported, "a blit between a depth-stencil texture and a colour one");
         }
-        if (blit.from.width != blit.to.width || blit.from.height != blit.to.height) {
-            return Fail(Errc::kUnsupported, "a scaled blit of depth-stencil textures");
+        const bool scaled = blit.from.width != blit.to.width || blit.from.height != blit.to.height;
+        if (scaled) {
+            VkFormatProperties properties{};
+            vkGetPhysicalDeviceFormatProperties(impl_.core->physical, impl_.core->depth_stencil_format, &properties);
+            constexpr VkFormatFeatureFlags kBlits = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+            if ((properties.optimalTilingFeatures & kBlits) != kBlits) {
+                return Fail(Errc::kUnsupported,
+                            "a scaled blit of depth-stencil textures, which the device does not blit");
+            }
         }
         Result<TextureBacking*> source = ImageOf(impl_.core, *blit.source);
         if (!source) {
@@ -605,6 +613,20 @@ class Translator {
         Transition(**destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         Written(**destination);
         const VkImageSubresourceLayers layers{.aspectMask = (*source)->aspects, .layerCount = 1};
+        if (scaled) {  // nearest, as depth and stencil are not filtered
+            const VkImageBlit region{
+                .srcSubresource = layers,
+                .srcOffsets = {{static_cast<std::int32_t>(blit.from.x), static_cast<std::int32_t>(blit.from.y), 0},
+                               {static_cast<std::int32_t>(blit.from.x + blit.from.width),
+                                static_cast<std::int32_t>(blit.from.y + blit.from.height), 1}},
+                .dstSubresource = layers,
+                .dstOffsets = {{static_cast<std::int32_t>(blit.to.x), static_cast<std::int32_t>(blit.to.y), 0},
+                               {static_cast<std::int32_t>(blit.to.x + blit.to.width),
+                                static_cast<std::int32_t>(blit.to.y + blit.to.height), 1}}};
+            vk_.vkCmdBlitImage(commands_, (*source)->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (*destination)->image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
+            return {};
+        }
         const VkImageCopy region{
             .srcSubresource = layers,
             .srcOffset = {static_cast<std::int32_t>(blit.from.x), static_cast<std::int32_t>(blit.from.y), 0},

@@ -701,7 +701,7 @@ TEST_F(ShadowTest, ComparesAReferenceWithADepthTexture) {
     }
 }
 
-// A depth texture copied (blitted, unscaled) from another is sampled as the other was cleared.
+// A depth texture copied (blitted, unscaled or scaled) from another is sampled as the other was cleared.
 TEST_F(ShadowTest, ComparesWithADepthTextureCopiedFromAnother) {
     const auto cleared = std::make_shared<Texture>(
         TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
@@ -724,11 +724,24 @@ TEST_F(ShadowTest, ComparesWithADepthTextureCopiedFromAnother) {
         const biwa::Result<std::uint64_t> number = Draw(Shadow(copied), {blit});
         return number ? std::string("submitted") : number.error().message();
     };
-    EXPECT_EQ(refused({.source = cleared,
-                       .from = {.width = kSize, .height = kSize},
-                       .destination = copied,
-                       .to = {.width = kSize / 2, .height = kSize / 2}}),
-              "a scaled blit of depth-stencil textures");
+    // Scaled into a texture of half the size: the nearest texels, where the device blits its
+    // depth-stencil format.
+    const auto half = std::make_shared<Texture>(
+        TextureDesc{.width = kSize / 2, .height = kSize / 2, .format = biwa::gpu::Format::kDepth24Stencil8});
+    std::vector<biwa::gpu::Command> scaled = Cleared(cleared);
+    scaled.emplace_back(BlitTexture{.source = cleared,
+                                    .from = {.width = kSize, .height = kSize},
+                                    .destination = half,
+                                    .to = {.width = kSize / 2, .height = kSize / 2}});
+    program_ = Comparing(0.25F);
+    ASSERT_TRUE(program_);
+    const biwa::Result<std::uint64_t> number = Draw(Shadow(half), scaled);
+    if (number) {
+        EXPECT_EQ(Pixel(0, 0), 0xFF00'00FFU);
+        EXPECT_EQ(Pixel(9, 14), 0xFF00'00FFU);
+    } else {
+        EXPECT_EQ(number.error().message(), "a scaled blit of depth-stencil textures, which the device does not blit");
+    }
     EXPECT_EQ(refused({.source = cleared,
                        .from = {.width = kSize, .height = kSize},
                        .destination = target_,
