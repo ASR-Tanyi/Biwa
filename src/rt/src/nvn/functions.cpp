@@ -1933,6 +1933,27 @@ void CommandBufferSetPool(Nvn& nvn, Address buffer, Address pool) {
     Recording(state, buffer, kName);
     state.Get<DescriptorPool>(kKind, pool, kName);
     state.Get<CommandBuffer>(Kind::kCommandBuffer, buffer, kName).*kBound = pool;
+    (kKind == Kind::kTexturePool ? state.last_texture_pool : state.last_sampler_pool) = pool;
+}
+// The pool a command buffer's handles name descriptors of: the one it set, else, as the pools are
+// the queue's state when the commands run, the one set last by any command buffer, if it is the
+// only pool of its kind (a game records commands that bind textures into command buffers it calls
+// from others, which set the pools).
+const DescriptorPool& PoolOf(State& state, Kind kind, Address set, std::string_view function) {
+    if (set != 0) {
+        return state.Get<DescriptorPool>(kind, set, function);
+    }
+    const bool textures = kind == Kind::kTexturePool;
+    const std::string_view what = textures ? "texture" : "sampler";
+    const std::uint64_t last = textures ? state.last_texture_pool : state.last_sampler_pool;
+    if (last == 0) {
+        Stop(std::format("{}: a handle with no {} pool set", function, what));
+    }
+    if (const std::size_t live = (textures ? state.texture_pools : state.sampler_pools).live(); live != 1) {
+        Stop(std::format("{}: a handle with no {} pool set in its command buffer, of {} {} pools", function, what, live,
+                         what));
+    }
+    return state.Get<DescriptorPool>(kind, last, function);
 }
 // A counter's report: 16 bytes, its value and a timestamp, written when the GPU reaches it. Biwa
 // reports 0 for both until it counts them (docs/notes/nvn-abi.md).
@@ -2096,10 +2117,7 @@ void BindTexture(State& state, Address buffer, std::int32_t stage, std::int32_t 
     const auto id = static_cast<std::uint32_t>(handle & ((1U << kTextureIdBits) - 1));
     const auto sampler_id = static_cast<std::uint32_t>(handle >> kTextureIdBits);
     const auto descriptor = [&](Kind kind, Address pool, std::uint32_t at, std::string_view what) -> const Descriptor& {
-        if (pool == 0) {
-            Stop(std::format("{}: a texture handle with no {} pool set", function, what));
-        }
-        const DescriptorPool& descriptors = state.Get<DescriptorPool>(kind, pool, function);
+        const DescriptorPool& descriptors = PoolOf(state, kind, pool, function);
         const auto found = descriptors.registered.find(at);
         if (found == descriptors.registered.end()) {
             Stop(std::format("{}: {} ID {} is not registered", function, what, at));
@@ -2143,11 +2161,7 @@ void BindImage(State& state, Address buffer, std::int32_t stage, std::int32_t in
     }
     gpu::BindImage bind{.stage = which, .index = static_cast<std::uint32_t>(index)};
     if (handle != 0) {
-        if (commands.texture_pool == 0) {
-            Stop(std::format("{}: an image handle with no texture pool set", function));
-        }
-        const DescriptorPool& descriptors =
-            state.Get<DescriptorPool>(Kind::kTexturePool, commands.texture_pool, function);
+        const DescriptorPool& descriptors = PoolOf(state, Kind::kTexturePool, commands.texture_pool, function);
         const auto found = handle <= UINT32_MAX ? descriptors.registered.find(static_cast<std::uint32_t>(handle))
                                                 : descriptors.registered.end();
         if (found == descriptors.registered.end()) {

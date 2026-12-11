@@ -100,7 +100,10 @@ overwrites its stack.
   `REPEAT` 1, `CLAMP_TO_BORDER` 5, `MIRRORED_REPEAT` 6, `CLAMP_TO_EDGE` 7 (GL's `CLAMP` 0 and the
   mirrored clamps 2–4 stop, as do depth comparison and reduction); from the SDK's enums.
 - `nvnCommandBufferBindTexture(s)` binds a handle at a stage's index: the descriptors the command
-  buffer's texture and sampler pools hold for its IDs as the call is recorded.
+  buffer's texture and sampler pools hold for its IDs as the call is recorded. The pools are the
+  queue's state when the commands run, and a retail game binds textures in command buffers that set
+  no pools, which it calls from others that do: a command buffer that set no pool reads the one set
+  last by any command buffer, while it is the only pool of its kind (else it stops).
 - A compiled shader names a bound texture by its handle's offset in the driver's constant buffer
   of bound textures. Every offset a retail game's shaders use is 0x20 + 8n, n up to 27: Biwa takes
   the handle bound at index n to be at 0x20 + 8n (from the shaders alone; to be confirmed against

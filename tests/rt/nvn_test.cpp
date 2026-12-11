@@ -1130,7 +1130,7 @@ TEST_F(NvnTest, RegistersAndBindsTexturesThroughTheirViews) {
     Call("nvnCommandBufferBeginRecording", {commands});
     const std::uint64_t handle = Call("nvnDeviceGetTextureHandle", {device, 258, 3});
     EXPECT_EQ(Stops("nvnCommandBufferBindTexture", {commands, 1, 2, handle}),
-              "[nvn] nvnCommandBufferBindTexture: a texture handle with no texture pool set");
+              "[nvn] nvnCommandBufferBindTexture: a handle with no texture pool set");
     Call("nvnCommandBufferSetTexturePool", {commands, textures});
     Call("nvnCommandBufferSetSamplerPool", {commands, samplers});
     Call("nvnCommandBufferBindTexture", {commands, 1, 2, handle});
@@ -1152,6 +1152,23 @@ TEST_F(NvnTest, RegistersAndBindsTexturesThroughTheirViews) {
     EXPECT_EQ(std::get<biwa::gpu::BindTexture>(recorded[1]).index, 30U);
     EXPECT_EQ(std::get<biwa::gpu::BindTexture>(recorded[1]).stage, biwa::gpu::Stage::kVertex);
     EXPECT_EQ(std::get<biwa::gpu::BindTexture>(recorded[2]).view.base_layer, 4U);
+
+    // A command buffer that sets no pools reads the pools set last, while each is the only pool of
+    // its kind (as one called from another that set them, or run after it, would).
+    const std::uint64_t called = At(0x280);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {called, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {called});
+    Call("nvnCommandBufferBindTexture", {called, 1, 2, handle});
+    const std::vector<biwa::gpu::Command>& bound =
+        nvn_->state().lists.at(Call("nvnCommandBufferEndRecording", {called}))->commands;
+    ASSERT_EQ(bound.size(), 1U);
+    EXPECT_EQ(std::get<biwa::gpu::BindTexture>(bound[0]).texture, GpuTexture(array));
+    EXPECT_EQ(std::get<biwa::gpu::BindTexture>(bound[0]).view.type, ViewType::kCube);
+    ASSERT_EQ(Call("nvnTexturePoolInitialize", {At(0x180), pool, 0x3C00, 8}), 1U);
+    Call("nvnCommandBufferBeginRecording", {called});
+    EXPECT_EQ(Stops("nvnCommandBufferBindTexture", {called, 1, 2, handle}),
+              "[nvn] nvnCommandBufferBindTexture: a handle with no texture pool set in its command buffer, of 2 "
+              "texture pools");
 }
 
 // Images: a texture made with NVN_TEXTURE_FLAGS_IMAGE may be one, registered as an image or as a
@@ -1202,7 +1219,7 @@ TEST_F(NvnTest, RegistersAndBindsImages) {
     const std::uint64_t handle = Call("nvnDeviceGetImageHandle", {device, 260});
     EXPECT_EQ(handle, 260U);
     EXPECT_EQ(Stops("nvnCommandBufferBindImage", {commands, 5, 0, handle}),
-              "[nvn] nvnCommandBufferBindImage: an image handle with no texture pool set");
+              "[nvn] nvnCommandBufferBindImage: a handle with no texture pool set");
     Call("nvnCommandBufferSetTexturePool", {commands, textures});
     Call("nvnCommandBufferBindImage", {commands, 5, 0, handle});
     const std::uint64_t handles = At(0x300);

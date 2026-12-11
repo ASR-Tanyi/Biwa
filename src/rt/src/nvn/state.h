@@ -218,6 +218,10 @@ class State {
     Table<CommandBuffer> command_buffers;
     Table<Sync> syncs;
     Table<Program> programs;
+    // The texture and sampler pools set last, by any command buffer: what a command buffer that sets
+    // none reads its descriptors from, when it is the only pool of its kind (docs/notes/nvn-abi.md).
+    std::uint64_t last_texture_pool = 0;
+    std::uint64_t last_sampler_pool = 0;
     std::map<std::uint64_t, std::shared_ptr<const gpu::CommandList>> lists;  // NVNcommandHandle -> its commands
     std::uint64_t next_handle = 1;
     std::map<std::uint64_t, std::shared_ptr<gpu::Pool>> pools_by_address;  // a pool's GPU address -> it
