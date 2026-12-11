@@ -266,6 +266,79 @@ TEST_F(TranslatedDrawTest, ReadsVertexAttributesInTheirFormats) {
     }
 }
 
+// An integer vertex attribute (RGBA8UI) reaches the vertex shader as integers: the program, translated
+// reading every attribute as floats, is translated again for it. Its vertex stage converts the
+// attribute's x (255) to a float and scales it by 1/255 into the colour's red, which the fragment
+// stage writes; without a way to translate again, such a draw is refused.
+TEST_F(TranslatedDrawTest, ReadsIntegerVertexAttributesAsIntegers) {
+    const std::vector<std::byte> vertex =
+        StageBytes(kVertexHeader, 0,
+                   {Ald(0, 0x80, 2), Ald(4, 0x90, 1), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), I2f(4, 4),
+                    Fmul32i(4, 4, Bits(1.0F / 255.0F)), Mov32i(5, 0), Mov32i(6, 0), Mov32i(7, Bits(1.0F)),
+                    AstPosition(0), Ast(4, 0x80), kExit});
+    const std::vector<std::byte> fragment =
+        StageBytes(kFragmentHeader, 0xF, {Ipa(0, 0x80), Ipa(1, 0x84), Ipa(2, 0x88), Ipa(3, 0x8C), kExit});
+    const auto translate = [&](biwa::shader::InputType second) -> biwa::Result<std::vector<biwa::shader::Translated>> {
+        biwa::shader::StageCode vertex_code{.stage = biwa::shader::Stage::kVertex, .bytes = vertex};
+        vertex_code.inputs[0] = biwa::shader::InputType::kFloat;
+        vertex_code.inputs[1] = second;
+        const std::array<biwa::shader::StageCode, 2> codes = {
+            vertex_code, biwa::shader::StageCode{.stage = biwa::shader::Stage::kFragment, .bytes = fragment}};
+        return biwa::shader::TranslateProgram(codes);
+    };
+    biwa::Result<std::vector<biwa::shader::Translated>> floats = translate(biwa::shader::InputType::kFloat);
+    ASSERT_TRUE(floats) << floats.error();
+    int retranslated = 0;
+    const Program::Retranslate retranslate =
+        [&](const biwa::gpu::InputKinds& kinds) -> biwa::Result<std::vector<std::uint32_t>> {
+        ++retranslated;
+        EXPECT_EQ(kinds.at(0), biwa::gpu::InputKind::kFloat);
+        EXPECT_EQ(kinds.at(1), biwa::gpu::InputKind::kUnsignedInt);
+        biwa::Result<std::vector<biwa::shader::Translated>> integers = translate(biwa::shader::InputType::kUnsignedInt);
+        if (!integers) {
+            return std::unexpected(std::move(integers).error());
+        }
+        return std::move(integers->front().spirv);
+    };
+    const auto program = [&](const Program::Retranslate& again) {
+        return std::make_shared<Program>(
+            biwa::gpu::TranslatedStage{.spirv = (*floats)[0].spirv, .inputs = (*floats)[0].inputs},
+            biwa::gpu::TranslatedStage{.spirv = (*floats)[1].spirv}, again);
+    };
+    // (x, y) then RGBA8UI (255, 0, 0, 0): the left half.
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        const std::array<float, 2> corner = {i % 2 == 0 ? -1.0F : 0.0F, i < 2 ? -1.0F : 1.0F};
+        Put(kVertices + (std::uint64_t{12} * i), corner);
+        Put(kVertices + (std::uint64_t{12} * i) + 8, std::array<std::uint8_t, 4>{255, 0, 0, 0});
+    }
+    const auto drawn = [&](const std::shared_ptr<Program>& bound) {
+        std::vector<biwa::gpu::Command> commands = Prepared();
+        commands.at(2) = BindProgram{.program = bound};
+        commands.at(6) =
+            SetVertexAttributes{.attributes = {{.location = 0, .format = VertexFormat::kFloat2},
+                                               {.location = 1, .offset = 8, .format = VertexFormat::kRgba8Uint}}};
+        commands.at(7) = SetVertexStreams{.streams = {{.stride = 12}}};
+        commands.at(8) = BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = 48};
+        commands.emplace_back(DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices});
+        commands.emplace_back(DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices});
+        commands.emplace_back(CopyTextureToBuffer{
+            .texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback});
+        return Submit(std::move(commands));
+    };
+    const biwa::Result<std::uint64_t> number = drawn(program(retranslate));
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(retranslated, 1);  // once, for both draws
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            EXPECT_EQ(Texel(x, y), x < kSize / 2 ? kRedTexel : kBlueTexel) << x << ", " << y;
+        }
+    }
+    const biwa::Result<std::uint64_t> refused = drawn(program({}));
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().message(), "integer vertex attributes for a vertex stage that reads floats");
+}
+
 // A depth-stencil target, cleared to 1, and the depth test: a red quad over the whole target at
 // depth 0.5, then green halves at 0.75 (left: behind it, so not drawn) and 0.25 (right: drawn);
 // then, with the test off, nothing is tested: the left half at 0.75 in green again is drawn.

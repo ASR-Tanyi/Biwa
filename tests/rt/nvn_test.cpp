@@ -1668,6 +1668,18 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
         EXPECT_EQ(fragment.constants[0].pool, state.Get<nvn::MemoryPool>(nvn::Kind::kMemoryPool, pool, "test").gpu);
         EXPECT_EQ(fragment.constants[0].offset, 0x1200U);
         EXPECT_EQ(fragment.constants[0].size, 0x10U);
+        // Translated again for integer vertex attributes from copies of the code, whatever the
+        // game's memory holds by then (the vertex stage reads no attributes: the same SPIR-V).
+        ASSERT_TRUE(gpu->retranslate());
+        std::array<std::byte, 0x200> code{};
+        std::memcpy(code.data(), sem_host(kPoolStorage + 0x1000), code.size());
+        std::memset(sem_host(kPoolStorage + 0x1000), 0, code.size());
+        biwa::gpu::InputKinds kinds{};
+        kinds.at(0) = biwa::gpu::InputKind::kUnsignedInt;
+        const biwa::Result<std::vector<std::uint32_t>> again = gpu->retranslate()(kinds);
+        std::memcpy(sem_host(kPoolStorage + 0x1000), code.data(), code.size());
+        ASSERT_TRUE(again) << again.error();
+        EXPECT_EQ(*again, vertex.spirv);
     }
     // NVNshaderDataExt: 24 bytes a stage.
     const std::uint64_t ext = At(0x480);

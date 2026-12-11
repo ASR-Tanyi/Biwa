@@ -7,6 +7,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -14,6 +15,7 @@
 #include <variant>
 #include <vector>
 
+#include "biwa/core/error.h"
 #include "biwa/gpu/block_linear.h"
 
 // What the GPU runs (docs/design/06-gpu-nvn-vulkan.md, "Commands"): objects, and lists of commands
@@ -245,6 +247,16 @@ inline constexpr std::uint32_t kGraphicsStages = 2;
 inline constexpr std::uint32_t kUniformBuffersPerStage = 14;
 inline constexpr std::uint32_t kTexturesPerStage = 32;
 inline constexpr std::uint32_t kImagesPerStage = 8;
+inline constexpr std::uint32_t kVertexAttributes = 16;
+inline constexpr std::uint32_t kVertexStreams = 16;
+// How a vertex attribute reaches the vertex shader: as floats, or as signed or unsigned integers.
+enum class InputKind : std::uint8_t {
+    kFloat,
+    kSignedInt,
+    kUnsignedInt,
+};
+// Each vertex attribute location's kind, as a draw's vertex input gives them.
+using InputKinds = std::array<InputKind, kVertexAttributes>;
 
 // Biwa's own shaders, built into the executable as SPIR-V (src/gpu/shaders/), which programs use
 // until the game's shaders are translated (docs/design/07-shaders.md).
@@ -316,8 +328,13 @@ struct TranslatedStage {
 // shader, which dispatches run.
 class Program {
    public:
+    // A translated vertex stage's SPIR-V again for vertex attributes of these kinds, where they are
+    // not all floats, as its translation reads every attribute as floats.
+    using Retranslate = std::function<Result<std::vector<std::uint32_t>>(const InputKinds&)>;
+
     Program(Shader vertex, Shader fragment) : vertex_(vertex), fragment_(fragment) {}
-    Program(TranslatedStage vertex, TranslatedStage fragment) : translated_{{std::move(vertex), std::move(fragment)}} {}
+    Program(TranslatedStage vertex, TranslatedStage fragment, Retranslate retranslate = {})
+        : translated_{{std::move(vertex), std::move(fragment)}}, retranslate_(std::move(retranslate)) {}
     explicit Program(TranslatedStage compute) : compute_(std::move(compute)) {}
     // The compute shader, if it is a compute program.
     [[nodiscard]] const std::optional<TranslatedStage>& compute() const { return compute_; }
@@ -328,6 +345,8 @@ class Program {
     [[nodiscard]] const std::optional<std::array<TranslatedStage, kGraphicsStages>>& translated() const {
         return translated_;
     }
+    // How the translated vertex stage is translated again for integer vertex attributes, if it can be.
+    [[nodiscard]] const Retranslate& retranslate() const { return retranslate_; }
 
     std::unique_ptr<Backing> backing;  // the device's; only the device touches it
 
@@ -336,6 +355,7 @@ class Program {
     std::optional<Shader> fragment_;
     std::optional<std::array<TranslatedStage, kGraphicsStages>> translated_;
     std::optional<TranslatedStage> compute_;
+    Retranslate retranslate_;
 };
 
 struct CommandList;
@@ -559,9 +579,10 @@ struct SetScissor {
     std::int32_t width = 0;
     std::int32_t height = 0;
 };
-// The formats vertex attributes are read in; each reaches the shader as floats: 32-bit floats, 16-bit
-// floats, or normalized integers (UNORM to [0, 1], SNORM to [-1, 1]). kRgb10A2Snorm packs R, G, B
-// and A in a 32-bit word from its low bits: 10, 10, 10 and 2 bits (Vulkan's A2B10G10R10).
+// The formats vertex attributes are read in. Most reach the shader as floats: 32-bit floats, 16-bit
+// floats, or normalized integers (UNORM to [0, 1], SNORM to [-1, 1]); kRgb10A2Snorm packs R, G, B
+// and A in a 32-bit word from its low bits: 10, 10, 10 and 2 bits (Vulkan's A2B10G10R10). The
+// unsigned integer ones (kR8Uint, kRg8Uint, kRgba8Uint) reach it as unsigned integers.
 enum class VertexFormat : std::uint8_t {
     kFloat1,
     kFloat2,
@@ -576,9 +597,20 @@ enum class VertexFormat : std::uint8_t {
     kRgba16Float,
     kRgba16Unorm,
     kRgb10A2Snorm,
+    kR8Uint,
+    kRg8Uint,
+    kRgba8Uint,
 };
-inline constexpr std::uint32_t kVertexAttributes = 16;
-inline constexpr std::uint32_t kVertexStreams = 16;
+constexpr InputKind InputKindOf(VertexFormat format) {
+    switch (format) {
+        case VertexFormat::kR8Uint:
+        case VertexFormat::kRg8Uint:
+        case VertexFormat::kRgba8Uint:
+            return InputKind::kUnsignedInt;
+        default:
+            return InputKind::kFloat;
+    }
+}
 // A vertex attribute: the shader's location, read `offset` bytes into each vertex of a stream.
 struct VertexAttribute {
     std::uint32_t location = 0;

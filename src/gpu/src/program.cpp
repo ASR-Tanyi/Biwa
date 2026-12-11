@@ -394,6 +394,12 @@ VkFormat VulkanFormat(VertexFormat format) {
             return VK_FORMAT_R16G16B16A16_UNORM;
         case VertexFormat::kRgb10A2Snorm:
             return VK_FORMAT_A2B10G10R10_SNORM_PACK32;  // R in the low bits, as NVN packs it
+        case VertexFormat::kR8Uint:
+            return VK_FORMAT_R8_UINT;
+        case VertexFormat::kRg8Uint:
+            return VK_FORMAT_R8G8_UINT;
+        case VertexFormat::kRgba8Uint:
+            return VK_FORMAT_R8G8B8A8_UINT;
         case VertexFormat::kFloat4:
             break;
     }

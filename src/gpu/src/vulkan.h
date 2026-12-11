@@ -145,6 +145,9 @@ struct ProgramBacking final : Backing {
     std::vector<StageConstants> constants;  // the program's own
     std::vector<std::uint32_t> inputs;      // the vertex attribute locations the vertex stage reads
     std::map<PipelineKey, VkPipeline> pipelines;
+    // The program again with its vertex stage translated for vertex attributes of other kinds than
+    // floats, for each set of kinds a draw has given it.
+    std::map<InputKinds, std::shared_ptr<Program>> variants;
     ~ProgramBacking() override;
 };
 

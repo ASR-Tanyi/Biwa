@@ -1625,10 +1625,47 @@ gpu::ViewType ViewTypeOf(shader::TextureType type) {
     return gpu::ViewType::k2D;
 }
 
+// How a game program's vertex stage is translated again for integer vertex attributes: from copies
+// of both stages' code and constants (the fragment stage reads what the vertex stage writes), with
+// each location's type as the draw's attributes give it.
+gpu::Program::Retranslate Retranslation(const std::vector<shader::StageCode>& codes, shader::DepthMode depth,
+                                        const shader::FloatControls& floats) {
+    struct Saved {
+        std::vector<shader::StageCode> codes;
+        std::vector<std::vector<std::byte>> bytes;
+        std::vector<std::vector<std::byte>> constants;
+        shader::DepthMode depth;
+        shader::FloatControls floats;
+    };
+    auto saved =
+        std::make_shared<Saved>(Saved{.codes = codes, .bytes = {}, .constants = {}, .depth = depth, .floats = floats});
+    saved->bytes.reserve(codes.size());
+    saved->constants.reserve(codes.size());
+    for (shader::StageCode& code : saved->codes) {
+        saved->bytes.emplace_back(code.bytes.begin(), code.bytes.end());
+        saved->constants.emplace_back(code.constants.begin(), code.constants.end());
+        code.bytes = saved->bytes.back();
+        code.constants = saved->constants.back();
+    }
+    return [saved](const gpu::InputKinds& kinds) -> Result<std::vector<std::uint32_t>> {
+        std::vector<shader::StageCode> codes = saved->codes;
+        for (std::size_t i = 0; i < kinds.size(); ++i) {
+            codes.front().inputs.at(i) = kinds.at(i) == gpu::InputKind::kSignedInt     ? shader::InputType::kSignedInt
+                                         : kinds.at(i) == gpu::InputKind::kUnsignedInt ? shader::InputType::kUnsignedInt
+                                                                                       : shader::InputType::kFloat;
+        }
+        Result<std::vector<shader::Translated>> program = shader::TranslateProgram(codes, saved->depth, saved->floats);
+        if (!program) {
+            return std::unexpected(std::move(program).error());
+        }
+        return std::move(program->front().spirv);
+    };
+}
+
 // The game's own shaders, translated: a vertex and a fragment stage. A stage reads its compiler's
 // constants as constant buffer 1; the other constant buffers are the game's uniform buffers, whose
 // slots are not known yet, so a stage reading one stops. Every generic attribute the vertex stage
-// reads is a float one; the draw's vertex attributes must give it each.
+// reads is a float one, translated again for draws whose attributes are integers.
 std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int32_t count, Address stages,
                                           std::uint64_t stride, std::string_view function) {
     std::vector<GameStage> game;
@@ -1740,7 +1777,8 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
     if (compute) {
         return std::make_shared<gpu::Program>(std::move(translated[0]));
     }
-    return std::make_shared<gpu::Program>(std::move(translated[0]), std::move(translated[1]));
+    return std::make_shared<gpu::Program>(std::move(translated[0]), std::move(translated[1]),
+                                          Retranslation(codes, depth, floats));
 }
 
 // nvnProgramSetShaders and SetShadersExt: `count` stages, each `stride` bytes.
@@ -2346,6 +2384,12 @@ std::optional<gpu::VertexFormat> VertexFormatOf(std::uint32_t format) {
             return gpu::VertexFormat::kRgba16Unorm;
         case 0x69:  // NVN_FORMAT_RGB10A2SN
             return gpu::VertexFormat::kRgb10A2Snorm;
+        case 0x03:  // NVN_FORMAT_R8UI
+            return gpu::VertexFormat::kR8Uint;
+        case 0x0F:  // NVN_FORMAT_RG8UI
+            return gpu::VertexFormat::kRg8Uint;
+        case 0x27:  // NVN_FORMAT_RGBA8UI
+            return gpu::VertexFormat::kRgba8Uint;
         default:
             return std::nullopt;
     }

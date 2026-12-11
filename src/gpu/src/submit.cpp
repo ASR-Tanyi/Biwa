@@ -1108,6 +1108,47 @@ class Translator {
         return image.storage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
 
+    // The program a draw runs: the bound one, or that one with its vertex stage translated again for
+    // the kinds of the vertex attributes it reads, where they are not all floats (as integer formats
+    // reach a vertex shader only as integers), made the first time a draw needs it.
+    Result<Program*> DrawnProgram(Program& bound) {
+        if (!bound.translated()) {
+            return &bound;
+        }
+        InputKinds kinds{};
+        bool floats = true;
+        for (const std::uint32_t location : bound.translated()->at(0).inputs) {
+            const auto attribute =
+                std::ranges::find(impl_.state.vertex_attributes, location, &VertexAttribute::location);
+            if (attribute != impl_.state.vertex_attributes.end() && location < kVertexAttributes) {
+                kinds.at(location) = InputKindOf(attribute->format);
+                floats = floats && kinds.at(location) == InputKind::kFloat;
+            }
+        }
+        if (floats) {
+            return &bound;
+        }
+        if (!bound.retranslate()) {
+            return Fail(Errc::kUnsupported, "integer vertex attributes for a vertex stage that reads floats");
+        }
+        Result<ProgramBacking*> backing = ProgramOf(impl_.core, bound);
+        if (!backing) {
+            return std::unexpected(std::move(backing).error());
+        }
+        std::map<InputKinds, std::shared_ptr<Program>>& variants = (*backing)->variants;
+        if (const auto found = variants.find(kinds); found != variants.end()) {
+            return found->second.get();
+        }
+        Result<std::vector<std::uint32_t>> spirv = bound.retranslate()(kinds);
+        if (!spirv) {
+            return std::unexpected(std::move(spirv).error());
+        }
+        TranslatedStage vertex = bound.translated()->at(0);
+        vertex.spirv = std::move(*spirv);
+        return variants.emplace(kinds, std::make_shared<Program>(std::move(vertex), bound.translated()->at(1)))
+            .first->second.get();
+    }
+
     // Everything a draw needs but its vertices: the pipeline for the program, the targets and the
     // vertex input; the viewport and scissor; the descriptors and the vertex buffers.
     Status BeginDraw(Primitive primitive) {
@@ -1121,7 +1162,11 @@ class Translator {
         if (primitive != Primitive::kTriangles) {
             return Fail(Errc::kUnsupported, "a draw of other primitives than triangles");
         }
-        Result<ProgramBacking*> program = ProgramOf(impl_.core, *state.program);
+        Result<Program*> drawn = DrawnProgram(*state.program);
+        if (!drawn) {
+            return std::unexpected(std::move(drawn).error());
+        }
+        Result<ProgramBacking*> program = ProgramOf(impl_.core, **drawn);
         if (!program) {
             return std::unexpected(std::move(program).error());
         }
