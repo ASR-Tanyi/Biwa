@@ -1131,25 +1131,37 @@ class Translator {
 
     // The program a draw runs: the bound one, or that one with its vertex stage translated again for
     // the kinds of the vertex attributes it reads, where they are not all floats (as integer formats
-    // reach a vertex shader only as integers), made the first time a draw needs it.
+    // reach a vertex shader only as integers, and a location the draw has no attribute at reads
+    // (0, 0, 0, 1)), made the first time a draw needs it.
     Result<Program*> DrawnProgram(Program& bound) {
         if (!bound.translated()) {
             return &bound;
         }
         InputKinds kinds{};
         bool floats = true;
+        std::optional<std::uint32_t> missing;
         for (const std::uint32_t location : bound.translated()->at(0).inputs) {
+            if (location >= kVertexAttributes) {
+                continue;  // refused as the draw begins
+            }
             const auto attribute =
                 std::ranges::find(impl_.state.vertex_attributes, location, &VertexAttribute::location);
-            if (attribute != impl_.state.vertex_attributes.end() && location < kVertexAttributes) {
-                kinds.at(location) = InputKindOf(attribute->format);
-                floats = floats && kinds.at(location) == InputKind::kFloat;
+            kinds.at(location) =
+                attribute != impl_.state.vertex_attributes.end() ? InputKindOf(attribute->format) : InputKind::kNone;
+            if (kinds.at(location) == InputKind::kNone && !missing) {
+                missing = location;
             }
+            floats = floats && kinds.at(location) == InputKind::kFloat;
         }
         if (floats) {
             return &bound;
         }
         if (!bound.retranslate()) {
+            if (missing) {
+                return Fail(Errc::kInvalidArgument,
+                            std::format("a draw whose vertex shader reads location {}, where no vertex attribute is",
+                                        *missing));
+            }
             return Fail(Errc::kUnsupported, "integer vertex attributes for a vertex stage that reads floats");
         }
         Result<ProgramBacking*> backing = ProgramOf(impl_.core, bound);
@@ -1166,6 +1178,9 @@ class Translator {
         }
         TranslatedStage vertex = bound.translated()->at(0);
         vertex.spirv = std::move(*spirv);
+        std::erase_if(vertex.inputs, [&](std::uint32_t location) {
+            return location < kVertexAttributes && kinds.at(location) == InputKind::kNone;
+        });
         return variants.emplace(kinds, std::make_shared<Program>(std::move(vertex), bound.translated()->at(1)))
             .first->second.get();
     }

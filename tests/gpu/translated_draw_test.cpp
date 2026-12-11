@@ -394,6 +394,49 @@ TEST_F(TranslatedDrawTest, TestsDepthAgainstADepthStencilTarget) {
     EXPECT_FALSE(Submit({SetRenderTargets{.colors = {depth}}}));
 }
 
+// A location the vertex shader reads where the draw has no attribute reads (0, 0, 0, 1): the program
+// is translated again without it. Here attribute 1 is the colour, and the left half is drawn black.
+TEST_F(TranslatedDrawTest, ReadsLocationsWithNoAttributeAsZeroZeroZeroOne) {
+    const std::vector<std::byte> vertex = StageBytes(
+        kVertexHeader, 0,
+        {Ald(0, 0x80, 2), Ald(4, 0x90, 4), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), AstPosition(0), Ast(4, 0x80), kExit});
+    const std::vector<std::byte> fragment =
+        StageBytes(kFragmentHeader, 0xF, {Ipa(0, 0x80), Ipa(1, 0x84), Ipa(2, 0x88), Ipa(3, 0x8C), kExit});
+    const auto translate = [&](biwa::shader::InputType second) -> biwa::Result<std::vector<biwa::shader::Translated>> {
+        biwa::shader::StageCode vertex_code{.stage = biwa::shader::Stage::kVertex, .bytes = vertex};
+        vertex_code.inputs[0] = biwa::shader::InputType::kFloat;
+        vertex_code.inputs[1] = second;
+        const std::array<biwa::shader::StageCode, 2> codes = {
+            vertex_code, biwa::shader::StageCode{.stage = biwa::shader::Stage::kFragment, .bytes = fragment}};
+        return biwa::shader::TranslateProgram(codes);
+    };
+    biwa::Result<std::vector<biwa::shader::Translated>> floats = translate(biwa::shader::InputType::kFloat);
+    ASSERT_TRUE(floats) << floats.error();
+    EXPECT_EQ((*floats)[0].inputs, (std::vector<std::uint32_t>{0, 1}));
+    const auto program = std::make_shared<Program>(
+        biwa::gpu::TranslatedStage{.spirv = (*floats)[0].spirv, .inputs = (*floats)[0].inputs},
+        biwa::gpu::TranslatedStage{.spirv = (*floats)[1].spirv},
+        [&](const biwa::gpu::InputKinds& kinds) -> biwa::Result<std::vector<std::uint32_t>> {
+            EXPECT_EQ(kinds.at(1), biwa::gpu::InputKind::kNone);
+            biwa::Result<std::vector<biwa::shader::Translated>> without = translate(biwa::shader::InputType::kNone);
+            if (!without) {
+                return std::unexpected(std::move(without).error());
+            }
+            return std::move(without->front().spirv);
+        });
+    std::vector<biwa::gpu::Command> commands = Prepared();
+    commands.at(2) = BindProgram{.program = program};
+    commands.emplace_back(
+        DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices, .base_vertex = 1});
+    commands.emplace_back(
+        CopyTextureToBuffer{.texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback});
+    const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Texel(0, 0), 0xFF00'0000U);
+    EXPECT_EQ(Texel(kSize - 1, 0), kBlueTexel);
+}
+
 // Instanced draws: the left half's quad, its x moved right by the instance ID (as the shader sees it,
 // from 0, whatever the first instance) or by an attribute read once each instance (from the first
 // instance on). Two instances from 0 cover the whole target; one from 1 covers the left half by its

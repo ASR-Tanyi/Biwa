@@ -249,11 +249,13 @@ inline constexpr std::uint32_t kTexturesPerStage = 32;
 inline constexpr std::uint32_t kImagesPerStage = 8;
 inline constexpr std::uint32_t kVertexAttributes = 16;
 inline constexpr std::uint32_t kVertexStreams = 16;
-// How a vertex attribute reaches the vertex shader: as floats, or as signed or unsigned integers.
+// How a vertex attribute reaches the vertex shader: as floats, or as signed or unsigned integers; or
+// not at all, where the draw has none at its location, which then reads as (0, 0, 0, 1).
 enum class InputKind : std::uint8_t {
     kFloat,
     kSignedInt,
     kUnsignedInt,
+    kNone,
 };
 // Each vertex attribute location's kind, as a draw's vertex input gives them.
 using InputKinds = std::array<InputKind, kVertexAttributes>;

@@ -156,8 +156,10 @@ colour in the uniform buffer at fragment index 0). `nvnProgramSetShaders` and
 shaders together (`biwa::shader::TranslateProgram`, docs/design/07-shaders.md) into the program;
 what the recompiler cannot translate stops there, and so do other stages. Every generic attribute
 the vertex stage reads is taken as a float one, which the draw's vertex attributes must give it; a
-draw whose attributes are integers (R8UI, RG8UI, RGBA8UI: a retail game's) runs the program with its
-vertex stage translated again for them, from copies of both stages' code kept for it. The
+draw whose attributes are integers (R8UI, RG8UI, RGBA8UI: a retail game's), or that has no attribute
+at a location the stage reads (which then reads (0, 0, 0, 1), as a retail game's shaders read
+locations its draws leave without one), runs the program with its vertex stage translated again for
+them, from copies of both stages' code kept for it. The
 vertex stage converts the depth it writes from OpenGL's range to Vulkan's when the program's device
 is in `NVN_DEPTH_MODE_NEAR_IS_MINUS_W` (0, the default), and not in `NEAR_IS_ZERO` (1).
 Each stage reads its compiler's constants as constant buffer 1, which Biwa binds itself; a stage

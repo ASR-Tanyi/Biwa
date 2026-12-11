@@ -1650,9 +1650,20 @@ gpu::Program::Retranslate Retranslation(const std::vector<shader::StageCode>& co
     return [saved](const gpu::InputKinds& kinds) -> Result<std::vector<std::uint32_t>> {
         std::vector<shader::StageCode> codes = saved->codes;
         for (std::size_t i = 0; i < kinds.size(); ++i) {
-            codes.front().inputs.at(i) = kinds.at(i) == gpu::InputKind::kSignedInt     ? shader::InputType::kSignedInt
-                                         : kinds.at(i) == gpu::InputKind::kUnsignedInt ? shader::InputType::kUnsignedInt
-                                                                                       : shader::InputType::kFloat;
+            switch (kinds.at(i)) {
+                case gpu::InputKind::kFloat:
+                    codes.front().inputs.at(i) = shader::InputType::kFloat;
+                    break;
+                case gpu::InputKind::kSignedInt:
+                    codes.front().inputs.at(i) = shader::InputType::kSignedInt;
+                    break;
+                case gpu::InputKind::kUnsignedInt:
+                    codes.front().inputs.at(i) = shader::InputType::kUnsignedInt;
+                    break;
+                case gpu::InputKind::kNone:
+                    codes.front().inputs.at(i) = shader::InputType::kNone;
+                    break;
+            }
         }
         Result<std::vector<shader::Translated>> program = shader::TranslateProgram(codes, saved->depth, saved->floats);
         if (!program) {
