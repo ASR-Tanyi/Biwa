@@ -109,6 +109,10 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device) {
     if (features.features.shaderImageGatherExtended == VK_FALSE) {
         return std::unexpected("no shaderImageGatherExtended");
     }
+    // Translated shaders keep the console's 64-bit integers (docs/design/07-shaders.md).
+    if (features.features.shaderInt64 == VK_FALSE) {
+        return std::unexpected("no shaderInt64");
+    }
     VkPhysicalDeviceFloatControlsProperties floats{.sType =
                                                        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES};
     VkPhysicalDeviceProperties2 properties{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &floats};
@@ -306,7 +310,8 @@ Result<std::unique_ptr<Device>> Device::Create() {
                      .samplerAnisotropy = best->anisotropy ? VK_TRUE : VK_FALSE,
                      .textureCompressionBC = best->bc ? VK_TRUE : VK_FALSE,
                      .shaderImageGatherExtended = VK_TRUE,
-                     .shaderStorageImageWriteWithoutFormat = best->storage_images ? VK_TRUE : VK_FALSE}};
+                     .shaderStorageImageWriteWithoutFormat = best->storage_images ? VK_TRUE : VK_FALSE,
+                     .shaderInt64 = VK_TRUE}};
     const VkDeviceCreateInfo device_info{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                                          .pNext = &features,
                                          .queueCreateInfoCount = 1,

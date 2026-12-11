@@ -72,6 +72,11 @@ inline constexpr std::uint64_t Stg(std::uint32_t data, std::uint32_t address, st
 inline constexpr std::uint64_t S2r(std::uint32_t dest, std::uint32_t special) {
     return (std::uint64_t{0xF0C8} << 48) | (std::uint64_t{special} << 20) | kPt | dest;
 }
+// F2I.U64.F32 Rd, Rb: Rd, Rd+1 the 64-bit integer.
+inline constexpr std::uint64_t F2iU64(std::uint32_t dest, std::uint32_t source) {
+    return (std::uint64_t{0x5CB0} << 48) | (std::uint64_t{source} << 20) | kPt | (std::uint64_t{2} << 10) |
+           (std::uint64_t{3} << 8) | dest;
+}
 // I2F.F32.U32 Rd, Rb and FMUL32I Rd, Ra, imm.
 inline constexpr std::uint64_t I2f(std::uint32_t dest, std::uint32_t source) {
     return (std::uint64_t{0x5CB8} << 48) | (std::uint64_t{source} << 20) | kPt | (std::uint64_t{0xA} << 8) | dest;

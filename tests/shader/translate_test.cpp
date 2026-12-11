@@ -183,6 +183,18 @@ TEST(TranslateTest, TranslatesComputeProgramsWithStorageBuffers) {
         << refused.error().message();
 }
 
+// A program working with 64-bit integers (here a float converted to one, both halves stored)
+// declares them.
+TEST(TranslateTest, TranslatesProgramsWith64BitIntegers) {
+    const std::vector<std::byte> code = StageBytes(0, 0,
+                                                   {Mov32i(4, Bits(3.0F)), F2iU64(2, 4), MovCbuf(0, 0, 0x310),
+                                                    MovCbuf(1, 0, 0x314), Stg(2, 0, 0), Stg(3, 0, 4), kExit});
+    const biwa::Result<biwa::shader::Translated> compute =
+        biwa::shader::Translate({.stage = Stage::kCompute, .bytes = code, .code_offset = 0x80});
+    ASSERT_TRUE(compute) << compute.error();
+    ExpectValid(compute->spirv, "compute_int64");
+}
+
 // A vertex program reads generic attribute 0 only when the draw feeds it; else the attribute reads
 // as zero.
 // A compute stage storing to a bound image, named by its handle's offset in constant buffer 2

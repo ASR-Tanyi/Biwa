@@ -149,6 +149,7 @@ Shader::Profile VulkanProfile(const FloatControls& floats) {
         .supported_spirv = 0x0001'0300,
         .unified_descriptor_binding = true,
         .support_descriptor_aliasing = true,
+        .support_int64 = true,  // as the translation keeps 64-bit integers (shaderInt64)
         .support_vertex_instance_id = false,
         .support_float_controls = floats.denorm_flush_32 || floats.denorm_preserve_32 || floats.signed_zero_inf_nan_32,
         .support_separate_denorm_behavior = floats.separate_denorms,
