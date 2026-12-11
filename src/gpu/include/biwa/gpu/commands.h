@@ -631,6 +631,8 @@ struct VertexAttribute {
 // A vertex stream: vertices `stride` bytes apart.
 struct VertexStream {
     std::uint32_t stride = 0;
+    // 0: a vertex each `stride` bytes; 1: an instance each (instanced draws). Others are refused.
+    std::uint32_t divisor = 0;
     auto operator<=>(const VertexStream&) const = default;
 };
 // The vertex attributes later draws read, and the streams they read them from, by index.
@@ -650,18 +652,22 @@ struct BindVertexBuffer {
 enum class Primitive : std::uint8_t {
     kTriangles,
 };
-// Draws `count` vertices from `first`.
+// Draws `count` vertices from `first`, `instances` times, the instances numbered from
+// `first_instance` (which per-instance streams start at; shaders see instance IDs from 0).
 struct Draw {
     Primitive primitive = Primitive::kTriangles;
     std::uint32_t first = 0;
     std::uint32_t count = 0;
+    std::uint32_t instances = 1;
+    std::uint32_t first_instance = 0;
 };
 enum class IndexType : std::uint8_t {
     kU8,
     kU16,
     kU32,
 };
-// Draws the vertices `count` indices name, read from a pool from `offset`, each plus `base_vertex`.
+// Draws the vertices `count` indices name, read from a pool from `offset`, each plus `base_vertex`,
+// `instances` times from `first_instance`, as Draw does.
 struct DrawIndexed {
     Primitive primitive = Primitive::kTriangles;
     IndexType type = IndexType::kU32;
@@ -669,6 +675,8 @@ struct DrawIndexed {
     std::shared_ptr<Pool> pool{};
     std::uint64_t offset = 0;
     std::int32_t base_vertex = 0;
+    std::uint32_t instances = 1;
+    std::uint32_t first_instance = 0;
 };
 // Runs another list here.
 struct Call {

@@ -1788,11 +1788,12 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
     EXPECT_EQ(Stops("nvnCommandBufferDrawArrays", {commands, 5, 0, 3}),
               "[nvn] nvnCommandBufferDrawArrays: draw primitive 5 is not handled yet");
     Call("nvnCommandBufferDrawArrays", {commands, 4, 6, 9});
+    Call("nvnCommandBufferDrawArraysInstanced", {commands, 4, 0, 3, 2, 5});  // 5 instances from 2
     const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
 
     nvn::State& state = nvn_->state();
     const std::vector<biwa::gpu::Command>& list = state.lists.at(handle)->commands;
-    ASSERT_EQ(list.size(), 7U);
+    ASSERT_EQ(list.size(), 8U);
     // A compute uniform buffer's address and size go where the driver keeps them too: 0x210 + 16n
     // of the compute stage's constant buffer 0.
     const auto& entry = std::get<biwa::gpu::UpdateBuffer>(list[1]);
@@ -1817,6 +1818,10 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
     EXPECT_EQ(std::get<biwa::gpu::SetScissor>(list[5]).x, 5);
     EXPECT_EQ(std::get<biwa::gpu::Draw>(list[6]).first, 6U);
     EXPECT_EQ(std::get<biwa::gpu::Draw>(list[6]).count, 9U);
+    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[6]).instances, 1U);
+    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[7]).count, 3U);
+    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[7]).instances, 5U);
+    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[7]).first_instance, 2U);
 
     Call("nvnProgramFinalize", {program});  // the list keeps its program
     EXPECT_EQ(bound->vertex(), biwa::gpu::Shader::kCornerTriangle);
@@ -2214,7 +2219,7 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     Call("nvnCommandBufferSetScissors", {commands, 0, 1, rectangles + 0x10});
     CallFloats("nvnCommandBufferSetDepthRange", {commands}, {0.25F, 0.75F});
     Call("nvnCommandBufferDrawElementsBaseVertex", {commands, 4, 2, 6, kPoolStorage + 0x400, 0xFFFF'FFFF});
-    Call("nvnCommandBufferDrawElements", {commands, 4, 1, 3, kPoolStorage + 0x420});
+    Call("nvnCommandBufferDrawElementsInstanced", {commands, 4, 1, 3, kPoolStorage + 0x420, 0, 1, 4});
 
     // Fixed-function state at NVN's defaults.
     const std::uint64_t states = At(0x500);
@@ -2279,6 +2284,9 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     EXPECT_EQ(plain.type, biwa::gpu::IndexType::kU16);
     EXPECT_EQ(plain.count, 3U);
     EXPECT_EQ(plain.base_vertex, 0);
+    EXPECT_EQ(plain.instances, 4U);  // 4 instances from 1
+    EXPECT_EQ(plain.first_instance, 1U);
+    EXPECT_EQ(based.instances, 1U);
     // NVN's defaults: no blending, a function of ONE and ZERO.
     EXPECT_EQ(std::get<biwa::gpu::SetBlendFunction>(list[9]).target, 0U);
     EXPECT_EQ(std::get<biwa::gpu::SetBlendFunction>(list[9]).function, biwa::gpu::BlendFunction{});
@@ -2306,9 +2314,17 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
               "[nvn] nvnCommandBufferBindVertexAttribState: vertex attribute 0 in format 0x19, which Biwa does not "
               "read yet");
     Call("nvnVertexStreamStateSetDivisor", {streams, 1});
+    Call("nvnCommandBufferBindVertexStreamState", {commands, 1, streams});
+    EXPECT_EQ(
+        std::get<biwa::gpu::SetVertexStreams>(
+            nvn_->state().Get<nvn::CommandBuffer>(nvn::Kind::kCommandBuffer, commands, "test").commands.commands.back())
+            .streams.at(0)
+            .divisor,
+        1U);
+    Call("nvnVertexStreamStateSetDivisor", {streams, 2});
     EXPECT_EQ(Stops("nvnCommandBufferBindVertexStreamState", {commands, 1, streams}),
-              "[nvn] nvnCommandBufferBindVertexStreamState: vertex stream 0 with divisor 1: instanced streams are "
-              "not handled yet");
+              "[nvn] nvnCommandBufferBindVertexStreamState: vertex stream 0 read once each 2 instances, which is not "
+              "drawn yet");
     EXPECT_EQ(Stops("nvnCommandBufferBindVertexBuffer", {commands, 16, kPoolStorage, 0x10}),
               "[nvn] nvnCommandBufferBindVertexBuffer: vertex buffer 16");
     EXPECT_EQ(Stops("nvnCommandBufferDrawElements", {commands, 4, 3, 3, kPoolStorage}),

@@ -394,6 +394,82 @@ TEST_F(TranslatedDrawTest, TestsDepthAgainstADepthStencilTarget) {
     EXPECT_FALSE(Submit({SetRenderTargets{.colors = {depth}}}));
 }
 
+// Instanced draws: the left half's quad, its x moved right by the instance ID (as the shader sees it,
+// from 0, whatever the first instance) or by an attribute read once each instance (from the first
+// instance on). Two instances from 0 cover the whole target; one from 1 covers the left half by its
+// ID, the right half by its attribute.
+TEST_F(TranslatedDrawTest, DrawsInstances) {
+    const auto make = [&](std::uint32_t offset) -> std::shared_ptr<Program> {
+        const std::vector<std::byte> vertex =
+            StageBytes(kVertexHeader, 0,
+                       {Ald(0, 0x80, 2), Ald(4, offset, 1), Mov32i(2, 0), Mov32i(3, Bits(1.0F)),
+                        offset == 0x2F8 ? I2f(4, 4) : kNop, Fadd(0, 0, 4), AstPosition(0), kExit});
+        const std::vector<std::byte> fragment = StageBytes(
+            kFragmentHeader, 0xF, {MovCbuf(0, 1, 0), MovCbuf(1, 1, 4), MovCbuf(2, 1, 8), MovCbuf(3, 1, 12), kExit});
+        biwa::shader::StageCode vertex_code{.stage = biwa::shader::Stage::kVertex, .bytes = vertex};
+        vertex_code.inputs[0] = biwa::shader::InputType::kFloat;
+        vertex_code.inputs[1] = biwa::shader::InputType::kFloat;
+        const std::array<biwa::shader::StageCode, 2> codes = {
+            vertex_code, biwa::shader::StageCode{.stage = biwa::shader::Stage::kFragment, .bytes = fragment}};
+        biwa::Result<std::vector<biwa::shader::Translated>> translated = biwa::shader::TranslateProgram(codes);
+        EXPECT_TRUE(translated) << translated.error();
+        if (!translated) {
+            return nullptr;
+        }
+        const biwa::shader::Translated& fragment_stage = (*translated)[1];
+        return std::make_shared<Program>(
+            biwa::gpu::TranslatedStage{.spirv = (*translated)[0].spirv, .inputs = (*translated)[0].inputs},
+            biwa::gpu::TranslatedStage{.spirv = fragment_stage.spirv,
+                                       .constants = {{.binding = fragment_stage.constant_buffers.at(0).binding,
+                                                      .pool = pool_,
+                                                      .offset = kConstants,
+                                                      .size = fragment_stage.constant_buffers.at(0).size}}});
+    };
+    const std::shared_ptr<Program> by_id = make(0x2F8);        // InstanceId
+    const std::shared_ptr<Program> by_attribute = make(0x90);  // generic attribute 1
+    ASSERT_TRUE(by_id && by_attribute);
+    const auto& stages = by_attribute->translated();
+    if (!stages) {
+        FAIL() << "the program is not translated";
+    }
+    EXPECT_EQ(stages->at(0).inputs, (std::vector<std::uint32_t>{0, 1}));
+    Put(kVertices, std::array<float, 8>{-1.0F, -1.0F, 0.0F, -1.0F, -1.0F, 1.0F, 0.0F, 1.0F});
+    Put(kGreenConstants, std::array<float, 3>{9.0F, 0.0F, 1.0F});  // per instance from 0: unused, 0, 1
+    const auto drawn = [&](const std::shared_ptr<Program>& program, std::uint32_t instances,
+                           std::uint32_t first_instance) {
+        std::vector<biwa::gpu::Command> commands = Prepared();
+        commands.at(2) = BindProgram{.program = program};
+        commands.at(6) =
+            SetVertexAttributes{.attributes = {{.location = 0, .format = VertexFormat::kFloat2},
+                                               {.location = 1, .stream = 1, .format = VertexFormat::kFloat1}}};
+        commands.at(7) = SetVertexStreams{.streams = {{.stride = 8}, {.stride = 4, .divisor = 1}}};
+        commands.at(8) = BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = 32};
+        commands.emplace_back(BindVertexBuffer{.stream = 1, .pool = pool_, .offset = kGreenConstants + 4, .size = 8});
+        commands.emplace_back(DrawIndexed{.type = IndexType::kU16,
+                                          .count = 6,
+                                          .pool = pool_,
+                                          .offset = kIndices,
+                                          .instances = instances,
+                                          .first_instance = first_instance});
+        commands.emplace_back(CopyTextureToBuffer{
+            .texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback});
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        EXPECT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->WaitFor(number.value_or(0), kForever).value_or(Device::Wait::kTimedOut),
+                  Device::Wait::kDone);
+        return std::pair{Texel(0, 0), Texel(kSize - 1, kSize - 1)};
+    };
+    EXPECT_EQ(drawn(by_id, 2, 0), std::pair(kRedTexel, kRedTexel));
+    EXPECT_EQ(drawn(by_id, 1, 1), std::pair(kRedTexel, kBlueTexel));
+    EXPECT_EQ(drawn(by_attribute, 2, 0), std::pair(kRedTexel, kRedTexel));
+    EXPECT_EQ(drawn(by_attribute, 1, 1), std::pair(kBlueTexel, kRedTexel));
+    std::vector<biwa::gpu::Command> refused = Prepared();
+    refused.at(7) = SetVertexStreams{.streams = {{.stride = 8, .divisor = 2}}};
+    const biwa::Result<std::uint64_t> number = Submit(std::move(refused));
+    ASSERT_FALSE(number);
+    EXPECT_EQ(number.error().message(), "a vertex stream read once each 2 instances");
+}
+
 // Polygon offsets: a red quad over the whole target at depth 0.5, then a green one at the same depth
 // with the depth test LESS, drawn only where its depths are offset toward the viewer: by 1000 of the
 // depth target's smallest steps, not when offsets are off, not when the offset is clamped to almost

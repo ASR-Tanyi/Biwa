@@ -87,6 +87,10 @@ inline constexpr std::uint64_t I2f(std::uint32_t dest, std::uint32_t source) {
 inline constexpr std::uint64_t Fmul32i(std::uint32_t dest, std::uint32_t source, std::uint32_t imm) {
     return (std::uint64_t{0x1E0} << 52) | (std::uint64_t{imm} << 20) | kPt | (std::uint64_t{source} << 8) | dest;
 }
+// FADD Rd, Ra, Rb.
+inline constexpr std::uint64_t Fadd(std::uint32_t dest, std::uint32_t a, std::uint32_t b) {
+    return (std::uint64_t{0x5C58} << 48) | (std::uint64_t{b} << 20) | kPt | (std::uint64_t{a} << 8) | dest;
+}
 // TXQ Rd, Rd+1 = the width and height of level 0 of the bound texture whose handle is at `offset`.
 inline constexpr std::uint64_t Txq(std::uint32_t dest, std::uint32_t offset) {
     return (std::uint64_t{0x1BE9} << 51) | (std::uint64_t{offset / 4} << 36) | (std::uint64_t{0x3} << 31) |

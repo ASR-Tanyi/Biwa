@@ -100,7 +100,9 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device) {
     VkPhysicalDeviceVulkan13Features features13{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features features12{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                                 .pNext = &features13};
-    VkPhysicalDeviceFeatures2 features{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &features12};
+    VkPhysicalDeviceVulkan11Features features11{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
+                                                .pNext = &features12};
+    VkPhysicalDeviceFeatures2 features{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &features11};
     vkGetPhysicalDeviceFeatures2(device, &features);
     candidate.bc = features.features.textureCompressionBC == VK_TRUE;
     candidate.anisotropy = features.features.samplerAnisotropy == VK_TRUE;
@@ -110,6 +112,11 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device) {
     // Translated shaders declare ImageGatherExtended whatever they do (yuzu's recompiler).
     if (features.features.shaderImageGatherExtended == VK_FALSE) {
         return std::unexpected("no shaderImageGatherExtended");
+    }
+    // Translated shaders read the console's instance IDs as Vulkan's instance index less the base
+    // instance (docs/design/07-shaders.md).
+    if (features11.shaderDrawParameters == VK_FALSE) {
+        return std::unexpected("no shaderDrawParameters");
     }
     // Translated shaders keep the console's 64-bit integers (docs/design/07-shaders.md).
     if (features.features.shaderInt64 == VK_FALSE) {
@@ -318,9 +325,12 @@ Result<std::unique_ptr<Device>> Device::Create() {
                                                 .timelineSemaphore = VK_TRUE};
     // Robust buffer access: a game's draw that reads past its vertex or uniform buffers reads
     // zeros or bytes inside them, not other memory (every Vulkan device supports it).
+    VkPhysicalDeviceVulkan11Features features11{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
+                                                .pNext = &features12,
+                                                .shaderDrawParameters = VK_TRUE};
     const VkPhysicalDeviceFeatures2 features{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-        .pNext = &features12,
+        .pNext = &features11,
         .features = {.robustBufferAccess = VK_TRUE,
                      .depthBiasClamp = best->depth_bias_clamp ? VK_TRUE : VK_FALSE,
                      .samplerAnisotropy = best->anisotropy ? VK_TRUE : VK_FALSE,

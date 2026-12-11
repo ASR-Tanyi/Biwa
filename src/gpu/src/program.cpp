@@ -426,7 +426,9 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) 
     vertex_bindings.reserve(key.vertex.streams.size());
     for (const auto& [binding, stream] : key.vertex.streams) {
         vertex_bindings.push_back(
-            {.binding = binding, .stride = stream.stride, .inputRate = VK_VERTEX_INPUT_RATE_VERTEX});
+            {.binding = binding,
+             .stride = stream.stride,
+             .inputRate = stream.divisor == 0 ? VK_VERTEX_INPUT_RATE_VERTEX : VK_VERTEX_INPUT_RATE_INSTANCE});
     }
     std::vector<VkVertexInputAttributeDescription> vertex_attributes;
     vertex_attributes.reserve(key.vertex.attributes.size());

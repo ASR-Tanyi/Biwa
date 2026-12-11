@@ -181,10 +181,14 @@ RGBA16, RG16SN, RGBA8SN or RGB10A2SN (R in the low 10 bits: Vulkan's A2B10G10R10
 floats, or R8UI, RG8UI or RGBA8UI, read as unsigned integers, so far: the formats a retail game uses
 (a device that does not read one from vertex buffers refuses the draw);
 `nvnCommandBufferBindVertexStreamState` binds streams 0 to n-1 (`NVNvertexStreamState`: the stride
-at 0x0, the divisor at 0x4, which must be 0: instanced streams are not drawn yet);
-`nvnCommandBufferBindVertexBuffer` and `BindVertexBuffers` (`NVNbufferRange`: the address, then the
-size) bind a stream's buffer. `nvnCommandBufferDrawElements` and `DrawElementsBaseVertex` draw
-triangles through 16- or 32-bit indices (8-bit ones fail as the list is submitted).
+at 0x0, the divisor at 0x4: 0 for a vertex each stride, 1 for an instance each; more is not drawn
+yet); `nvnCommandBufferBindVertexBuffer` and `BindVertexBuffers` (`NVNbufferRange`: the address,
+then the size) bind a stream's buffer. `nvnCommandBufferDrawElements`, `DrawElementsBaseVertex`
+and `DrawElementsInstanced` (`mode, type, count, indices, baseVertex, baseInstance, instanceCount`)
+draw triangles through 16- or 32-bit indices (8-bit ones fail as the list is submitted), and
+`DrawArrays` and `DrawArraysInstanced` (`mode, first, count, baseInstance, instanceCount`) without;
+per-instance streams start at the base instance, and shaders see instance IDs from 0 (Vulkan's
+instance index less the base instance).
 `nvnCommandBufferSetViewports` and `SetScissors` keep the first viewport and scissor (the others
 are for shaders that pick one, not translated yet), a viewport in whole texels;
 `nvnCommandBufferSetDepthRange` sets the depth range. `nvnCommandBufferSetRenderTargets` takes a

@@ -2133,24 +2133,35 @@ void CommandBufferSetScissor(Nvn& nvn, Address buffer, std::int32_t x, std::int3
 // NVNdrawPrimitive: TRIANGLES = 4, as GL's (pending confirmation).
 constexpr std::int32_t kTriangles = 4;
 
-void CommandBufferDrawArrays(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t first, std::int32_t count) {
-    constexpr std::string_view kFunction = "nvnCommandBufferDrawArrays";
+void DrawArrays(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t first, std::int32_t count,
+                std::int32_t base_instance, std::int32_t instances, std::string_view function) {
     const Lock lock(StateOf(nvn).mutex);
-    gpu::CommandList& list = Recording(StateOf(nvn), buffer, kFunction);
+    gpu::CommandList& list = Recording(StateOf(nvn), buffer, function);
     if (mode != kTriangles) {
-        Stop(std::format("{}: draw primitive {} is not handled yet", kFunction, mode));
+        Stop(std::format("{}: draw primitive {} is not handled yet", function, mode));
     }
-    if (first < 0 || count < 0) {
-        Stop(std::format("{}: {} vertices from {}", kFunction, count, first));
+    if (first < 0 || count < 0 || base_instance < 0 || instances < 0) {
+        Stop(std::format("{}: {} vertices from {}, {} instances from {}", function, count, first, instances,
+                         base_instance));
     }
     list.commands.emplace_back(gpu::Draw{.primitive = gpu::Primitive::kTriangles,
                                          .first = static_cast<std::uint32_t>(first),
-                                         .count = static_cast<std::uint32_t>(count)});
+                                         .count = static_cast<std::uint32_t>(count),
+                                         .instances = static_cast<std::uint32_t>(instances),
+                                         .first_instance = static_cast<std::uint32_t>(base_instance)});
+}
+void CommandBufferDrawArrays(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t first, std::int32_t count) {
+    DrawArrays(nvn, buffer, mode, first, count, 0, 1, "nvnCommandBufferDrawArrays");
+}
+void CommandBufferDrawArraysInstanced(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t first,
+                                      std::int32_t count, std::int32_t base_instance, std::int32_t instances) {
+    DrawArrays(nvn, buffer, mode, first, count, base_instance, instances, "nvnCommandBufferDrawArraysInstanced");
 }
 
 // NVNindexType: UNSIGNED_BYTE = 0, UNSIGNED_SHORT = 1, UNSIGNED_INT = 2.
 void DrawElements(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t type, std::int32_t count, Address indices,
-                  std::int32_t base_vertex, std::string_view function) {
+                  std::int32_t base_vertex, std::int32_t base_instance, std::int32_t instances,
+                  std::string_view function) {
     const Lock lock(StateOf(nvn).mutex);
     State& state = StateOf(nvn);
     gpu::CommandList& list = Recording(state, buffer, function);
@@ -2160,6 +2171,9 @@ void DrawElements(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t type
     if (type < 0 || type > 2 || count < 0) {
         Stop(std::format("{}: {} indices of type {}", function, count, type));
     }
+    if (base_instance < 0 || instances < 0) {
+        Stop(std::format("{}: {} instances from {}", function, instances, base_instance));
+    }
     const std::uint64_t size = std::uint64_t{static_cast<std::uint32_t>(count)} << static_cast<unsigned>(type);
     State::PoolOffset at = state.PoolAt(indices, size, function);
     list.commands.emplace_back(gpu::DrawIndexed{.primitive = gpu::Primitive::kTriangles,
@@ -2167,15 +2181,23 @@ void DrawElements(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t type
                                                 .count = static_cast<std::uint32_t>(count),
                                                 .pool = std::move(at.pool),
                                                 .offset = at.offset,
-                                                .base_vertex = base_vertex});
+                                                .base_vertex = base_vertex,
+                                                .instances = static_cast<std::uint32_t>(instances),
+                                                .first_instance = static_cast<std::uint32_t>(base_instance)});
 }
 void CommandBufferDrawElements(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t type, std::int32_t count,
                                Address indices) {
-    DrawElements(nvn, buffer, mode, type, count, indices, 0, "nvnCommandBufferDrawElements");
+    DrawElements(nvn, buffer, mode, type, count, indices, 0, 0, 1, "nvnCommandBufferDrawElements");
 }
 void CommandBufferDrawElementsBaseVertex(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t type,
                                          std::int32_t count, Address indices, std::int32_t base_vertex) {
-    DrawElements(nvn, buffer, mode, type, count, indices, base_vertex, "nvnCommandBufferDrawElementsBaseVertex");
+    DrawElements(nvn, buffer, mode, type, count, indices, base_vertex, 0, 1, "nvnCommandBufferDrawElementsBaseVertex");
+}
+void CommandBufferDrawElementsInstanced(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t type,
+                                        std::int32_t count, Address indices, std::int32_t base_vertex,
+                                        std::int32_t base_instance, std::int32_t instances) {
+    DrawElements(nvn, buffer, mode, type, count, indices, base_vertex, base_instance, instances,
+                 "nvnCommandBufferDrawElementsInstanced");
 }
 
 // Textures, bound per stage and index by handle (docs/notes/nvn-abi.md): the descriptors the
@@ -2432,11 +2454,13 @@ void CommandBufferBindVertexStreamState(Nvn& nvn, Address buffer, std::int32_t c
     gpu::SetVertexStreams set;
     for (std::int32_t i = 0; i < count; ++i) {
         const Address state = states + (8 * static_cast<std::uint64_t>(i));
-        if (const auto divisor = Load<std::int32_t>(state + 0x4); divisor != 0) {
-            Stop(std::format("{}: vertex stream {} with divisor {}: instanced streams are not handled yet", kFunction,
-                             i, divisor));
+        // The divisor: 0 a vertex each stride, 1 an instance each; more is not drawn yet.
+        const auto divisor = Load<std::int32_t>(state + 0x4);
+        if (divisor < 0 || divisor > 1) {
+            Stop(std::format("{}: vertex stream {} read once each {} instances, which is not drawn yet", kFunction, i,
+                             divisor));
         }
-        set.streams.push_back({.stride = Load<std::uint32_t>(state)});
+        set.streams.push_back({.stride = Load<std::uint32_t>(state), .divisor = static_cast<std::uint32_t>(divisor)});
     }
     list.commands.emplace_back(std::move(set));
 }
@@ -3445,6 +3469,8 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnCommandBufferSaveZCullData", CommandBufferSaveZCullData),
     BIWA_NVN("nvnCommandBufferRestoreZCullData", CommandBufferRestoreZCullData),
     BIWA_NVN("nvnCommandBufferDrawElementsBaseVertex", CommandBufferDrawElementsBaseVertex),
+    BIWA_NVN("nvnCommandBufferDrawArraysInstanced", CommandBufferDrawArraysInstanced),
+    BIWA_NVN("nvnCommandBufferDrawElementsInstanced", CommandBufferDrawElementsInstanced),
     BIWA_NVN("nvnCommandBufferBindVertexAttribState", CommandBufferBindVertexAttribState),
     BIWA_NVN("nvnCommandBufferBindVertexStreamState", CommandBufferBindVertexStreamState),
     BIWA_NVN("nvnCommandBufferBindVertexBuffer", CommandBufferBindVertexBuffer),

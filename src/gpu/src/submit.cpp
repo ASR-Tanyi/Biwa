@@ -845,6 +845,10 @@ class Translator {
             if (stream.stride > kMostVertexStride) {
                 return Fail(Errc::kUnsupported, std::format("vertices {} bytes apart", stream.stride));
             }
+            if (stream.divisor > 1) {
+                return Fail(Errc::kUnsupported,
+                            std::format("a vertex stream read once each {} instances", stream.divisor));
+            }
         }
         impl_.state.vertex_streams = set.streams;
         return {};
@@ -864,7 +868,7 @@ class Translator {
         if (Status ready = BeginDraw(draw.primitive); !ready) {
             return ready;
         }
-        vk_.vkCmdDraw(commands_, draw.count, 1, draw.first, 0);
+        vk_.vkCmdDraw(commands_, draw.count, draw.instances, draw.first, draw.first_instance);
         return {};
     }
 
@@ -888,7 +892,7 @@ class Translator {
         }
         vk_.vkCmdBindIndexBuffer(commands_, (*buffer)->buffer, draw.offset,
                                  draw.type == IndexType::kU32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
-        vk_.vkCmdDrawIndexed(commands_, draw.count, 1, 0, draw.base_vertex, 0);
+        vk_.vkCmdDrawIndexed(commands_, draw.count, draw.instances, 0, draw.base_vertex, draw.first_instance);
         return {};
     }
 
