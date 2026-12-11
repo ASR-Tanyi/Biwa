@@ -1464,8 +1464,18 @@ class Translator {
         if (!impl_.core->mirror_clamp && std::ranges::contains(desc.wrap, Wrap::kMirrorClampToEdge)) {
             return Fail(Errc::kUnsupported, "mirror-clamp-to-edge wrap, which the device does not sample with");
         }
-        if (desc.border != std::array<float, 4>{}) {
-            return Fail(Errc::kUnsupported, "border colours other than transparent black");
+        // The border colour matters only where a coordinate clamps to it; Vulkan's own three are
+        // drawn so far.
+        VkBorderColor border = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+        if (std::ranges::contains(desc.wrap, Wrap::kClampToBorder)) {
+            if (desc.border == std::array{0.0F, 0.0F, 0.0F, 1.0F}) {
+                border = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+            } else if (desc.border == std::array{1.0F, 1.0F, 1.0F, 1.0F}) {
+                border = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+            } else if (desc.border != std::array<float, 4>{}) {
+                return Fail(Errc::kUnsupported, std::format("the border colour {}, {}, {}, {}", desc.border[0],
+                                                            desc.border[1], desc.border[2], desc.border[3]));
+            }
         }
         const float anisotropy = std::min(desc.anisotropy, impl_.core->max_anisotropy);
         const VkSamplerCreateInfo info{
@@ -1484,7 +1494,7 @@ class Translator {
             // Without a mip filter, only the base level: Vulkan's way is a LOD clamped to 0.25.
             .minLod = desc.mip ? desc.min_lod : 0.0F,
             .maxLod = desc.mip ? desc.max_lod : 0.25F,
-            .borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK};
+            .borderColor = border};
         VkSampler made = VK_NULL_HANDLE;
         if (const VkResult result = vk_.vkCreateSampler(impl_.core->device, &info, nullptr, &made);
             result != VK_SUCCESS) {

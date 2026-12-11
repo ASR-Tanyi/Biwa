@@ -272,6 +272,34 @@ TEST_F(TextureTest, SamplesMirroredAndClampedToTheEdge) {
     }
 }
 
+// Clamp-to-border wrap: u from -1 to 1 across the target samples the border left of 0, in the
+// border colours Vulkan has; a border colour matters only where a coordinate clamps to it.
+TEST_F(TextureTest, SamplesTheBorderColour) {
+    Put(kVertices, std::array<float, 16>{-1.0F, -1.0F, -1.0F, 0.0F, 1.0F, -1.0F, 1.0F, 0.0F, -1.0F, 1.0F, -1.0F, 1.0F,
+                                         1.0F, 1.0F, 1.0F, 1.0F});
+    const std::shared_ptr<Texture> texture = PatternTexture(kSize, kSize, 1);
+    const auto drawn = [&](std::array<float, 4> border, biwa::gpu::Wrap wrap) {
+        BindTexture bind = Nearest(texture);
+        bind.sampler.wrap[0] = wrap;
+        bind.sampler.border = border;
+        const biwa::Result<std::uint64_t> number = Draw(bind);
+        return number ? std::optional<std::uint32_t>(Pixel(3, 3)) : std::nullopt;
+    };
+    EXPECT_EQ(drawn({1.0F, 1.0F, 1.0F, 1.0F}, biwa::gpu::Wrap::kClampToBorder), kWhite);
+    EXPECT_EQ(drawn({0.0F, 0.0F, 0.0F, 1.0F}, biwa::gpu::Wrap::kClampToBorder), 0xFF00'0000U);
+    EXPECT_EQ(drawn({}, biwa::gpu::Wrap::kClampToBorder), 0U);
+    EXPECT_EQ(Pixel(12, 3), Pattern(9, 3, 0));  // u 0.5625: texel 9
+    EXPECT_EQ(drawn({0.5F, 0.0F, 0.0F, 1.0F}, biwa::gpu::Wrap::kClampToEdge), Pattern(0, 3, 0));
+    const biwa::Result<std::uint64_t> refused = Draw([&] {
+        BindTexture bind = Nearest(texture);
+        bind.sampler.wrap[1] = biwa::gpu::Wrap::kClampToBorder;
+        bind.sampler.border = {0.5F, 0.0F, 0.0F, 1.0F};
+        return bind;
+    }());
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().message(), "the border colour 0.5, 0, 0, 1");
+}
+
 // A view of layer 2 of a 3-layer texture, as 2D; and the storage changed after a draw is uploaded
 // again for the next (its bytes are still the texture's).
 TEST_F(TextureTest, SamplesALayerAndUploadsChangedStorage) {
