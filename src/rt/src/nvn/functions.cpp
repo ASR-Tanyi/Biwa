@@ -641,6 +641,7 @@ constexpr auto kFormats = std::to_array<FormatInfo>({
     {.nvn = 37, .gpu = gpu::Format::kRgba8Unorm},                            // RGBA8
     {.nvn = 53, .gpu = gpu::Format::kDepth24Stencil8},                       // DEPTH24_STENCIL8
     {.nvn = 56, .gpu = gpu::Format::kRgba8Srgb},                             // RGBA8_SRGB
+    {.nvn = 60, .gpu = gpu::Format::kR5G6B5Unorm, .bytes = 2},               // RGB565
     {.nvn = 63, .gpu = gpu::Format::kR11G11B10Float},                        // R11G11B10F
     {.nvn = 65, .gpu = gpu::Format::kBc1RgbUnorm, .block = 4, .bytes = 8},   // RGB_DXT1
     {.nvn = 66, .gpu = gpu::Format::kBc1RgbaUnorm, .block = 4, .bytes = 8},  // RGBA_DXT1

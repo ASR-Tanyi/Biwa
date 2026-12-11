@@ -353,6 +353,8 @@ VkFormat VulkanFormat(Format format) {
             return VK_FORMAT_R8_UNORM;
         case Format::kRg8Unorm:
             return VK_FORMAT_R8G8_UNORM;
+        case Format::kR5G6B5Unorm:
+            return VK_FORMAT_R5G6B5_UNORM_PACK16;  // Vulkan names the bits from the top
         case Format::kR32Float:
             return VK_FORMAT_R32_SFLOAT;
         case Format::kRgba32Float:

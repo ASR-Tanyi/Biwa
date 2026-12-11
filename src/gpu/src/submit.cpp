@@ -115,6 +115,7 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
         case Format::kR11G11B10Float:
         case Format::kR8Unorm:
         case Format::kRg8Unorm:
+        case Format::kR5G6B5Unorm:
         case Format::kR32Float:
         case Format::kRgba32Float:
         case Format::kDepth24Stencil8:
