@@ -560,6 +560,30 @@ TEST_F(TranslatedDrawTest, OffsetsPolygonDepths) {
     EXPECT_EQ(drawn(true, {.slope = -1000.0F}), kRedTexel);
 }
 
+// Depth clamping: a quad past the far plane (z 1.5, as GL's) is clipped away, unless depths are
+// clamped, when it is drawn.
+TEST_F(TranslatedDrawTest, ClampsDepthsInsteadOfClipping) {
+    Put(kVertices, std::array<float, 12>{-1.0F, -1.0F, 1.5F, 1.0F, -1.0F, 1.5F, -1.0F, 1.0F, 1.5F, 1.0F, 1.0F, 1.5F});
+    const auto drawn = [&](bool clamp) {
+        std::vector<biwa::gpu::Command> commands = Prepared();
+        commands.at(2) = BindProgram{.program = MakeProgram(3, kConstants)};
+        commands.at(6) = SetVertexAttributes{.attributes = {{.location = 0, .format = VertexFormat::kFloat3}}};
+        commands.at(7) = SetVertexStreams{.streams = {{.stride = 12}}};
+        commands.at(8) = BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = 48};
+        commands.emplace_back(biwa::gpu::SetDepthClamp{.clamp = clamp});
+        commands.emplace_back(DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices});
+        commands.emplace_back(CopyTextureToBuffer{
+            .texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback});
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        EXPECT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->WaitFor(number.value_or(0), kForever).value_or(Device::Wait::kTimedOut),
+                  Device::Wait::kDone);
+        return Texel(kSize / 2, kSize / 2);
+    };
+    EXPECT_EQ(drawn(false), kBlueTexel);
+    EXPECT_EQ(drawn(true), kRedTexel);
+}
+
 TEST_F(TranslatedDrawTest, RefusesDrawsWithoutTheVerticesTheProgramReads) {
     const auto refused = [&](std::vector<biwa::gpu::Command> commands) {
         const biwa::Result<std::uint64_t> number = Submit(std::move(commands));

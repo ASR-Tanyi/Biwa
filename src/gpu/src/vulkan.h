@@ -53,6 +53,7 @@ struct Core {
     bool storage_images = false;    // stores to images without a format (shaderStorageImageWriteWithoutFormat)
     bool mirror_clamp = false;      // samples with mirror-clamp-to-edge wrap (samplerMirrorClampToEdge)
     bool depth_bias_clamp = false;  // clamps polygon offsets (depthBiasClamp)
+    bool depth_clamp = false;       // clamps depths instead of clipping (depthClamp)
     FloatControls float_controls;
     std::map<SamplerDesc, VkSampler> samplers;  // made as draws need them, under the device's lock
 
@@ -109,6 +110,7 @@ struct PipelineKey {
     VkFormat depth_stencil = VK_FORMAT_UNDEFINED;  // the depth-stencil target's, if any
     VertexInput vertex;
     std::vector<std::optional<BlendFunction>> blends;  // each colour target's, if it blends
+    bool depth_clamp = false;
     auto operator<=>(const PipelineKey&) const = default;
 };
 
@@ -196,6 +198,7 @@ struct Device::Impl {
         SetDepthState depth;
         SetCullState cull;
         SetDepthBias depth_bias;
+        bool depth_clamp = false;
         SetStencilState stencil;
         std::array<std::uint32_t, 2> stencil_compare_mask = {0xFF, 0xFF};  // front, back
         std::array<std::uint32_t, 2> stencil_write_mask = {0xFF, 0xFF};

@@ -434,6 +434,14 @@ class Translator {
         return {};
     }
 
+    Status Do(const SetDepthClamp& set, int /*depth*/) {
+        if (set.clamp && !impl_.core->depth_clamp) {
+            return Fail(Errc::kUnsupported, "depth clamping, which the device does not do");
+        }
+        impl_.state.depth_clamp = set.clamp;
+        return {};
+    }
+
     Status Do(const SetDepthBias& set, int /*depth*/) {
         if (set.clamp != 0.0F && !impl_.core->depth_bias_clamp) {
             return Fail(Errc::kUnsupported, "a clamped polygon offset, which the device does not clamp");
@@ -1304,6 +1312,7 @@ class Translator {
         if (state.depth_target) {
             key.depth_stencil = impl_.core->depth_stencil_format;
         }
+        key.depth_clamp = state.depth_clamp;
         Result<VkPipeline> pipeline = PipelineFor(**program, key);
         if (!pipeline) {
             return std::unexpected(std::move(pipeline).error());

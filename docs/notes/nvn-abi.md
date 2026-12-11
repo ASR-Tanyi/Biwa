@@ -218,8 +218,9 @@ and `InsertDebugMarker`, static, dynamic or plain) record nothing. Fixed-functio
 records nothing while it is off and stops when it is on: the second source's blend functions
 (0x10–0x13) and advanced blend modes, channel masks other than all channels,
 polygon modes other than fill, alpha to coverage, coverage to colour, programmable sample
-locations, multisampled targets, the depth bounds test, depth clamping, rasterizer discard and
-conservative rasterization.
+locations, multisampled targets, the depth bounds test, rasterizer discard and conservative
+rasterization. `nvnCommandBufferSetDepthClamp` clamps depths to the depth range instead of clipping
+at the near and far planes (the device's depthClamp; refused without it).
 
 ## Constant buffers (P6.2)
 

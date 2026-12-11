@@ -59,6 +59,7 @@ struct Candidate {
     bool storage_images = false;
     bool mirror_clamp = false;
     bool depth_bias_clamp = false;
+    bool depth_clamp = false;
     FloatControls float_controls;
 };
 
@@ -109,6 +110,7 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device) {
     candidate.storage_images = features.features.shaderStorageImageWriteWithoutFormat == VK_TRUE;
     candidate.mirror_clamp = features12.samplerMirrorClampToEdge == VK_TRUE;
     candidate.depth_bias_clamp = features.features.depthBiasClamp == VK_TRUE;
+    candidate.depth_clamp = features.features.depthClamp == VK_TRUE;
     // Translated shaders declare ImageGatherExtended whatever they do (yuzu's recompiler).
     if (features.features.shaderImageGatherExtended == VK_FALSE) {
         return std::unexpected("no shaderImageGatherExtended");
@@ -332,6 +334,7 @@ Result<std::unique_ptr<Device>> Device::Create() {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
         .pNext = &features11,
         .features = {.robustBufferAccess = VK_TRUE,
+                     .depthClamp = best->depth_clamp ? VK_TRUE : VK_FALSE,
                      .depthBiasClamp = best->depth_bias_clamp ? VK_TRUE : VK_FALSE,
                      .samplerAnisotropy = best->anisotropy ? VK_TRUE : VK_FALSE,
                      .textureCompressionBC = best->bc ? VK_TRUE : VK_FALSE,
@@ -360,6 +363,7 @@ Result<std::unique_ptr<Device>> Device::Create() {
     core->storage_images = best->storage_images;
     core->mirror_clamp = best->mirror_clamp;
     core->depth_bias_clamp = best->depth_bias_clamp;
+    core->depth_clamp = best->depth_clamp;
     core->float_controls = best->float_controls;
     VkFormatProperties d24s8{};
     vkGetPhysicalDeviceFormatProperties(core->physical, VK_FORMAT_D24_UNORM_S8_UINT, &d24s8);

@@ -571,6 +571,11 @@ struct SetCullState {
     bool front_counter_clockwise = true;
     bool offset = false;  // whether filled polygons' depths are offset, as SetDepthBias says
 };
+// Whether depths are clamped to the depth range instead of primitives being clipped at the near
+// and far planes (needs the device's depthClamp).
+struct SetDepthClamp {
+    bool clamp = false;
+};
 // How far filled polygons' depths are offset, where SetCullState offsets them (GL's polygon offset):
 // `constant` times the depth target's smallest step plus `slope` times the polygon's depth slope,
 // clamped to `clamp` (0 for no clamp; needs the device's depthBiasClamp).
@@ -689,8 +694,8 @@ using Command =
     std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer, ClearTexture,
                  BlitTexture, Barrier, BindProgram, BindUniformBuffer, BindStorageBuffer, BindTexture, BindImage,
                  SetViewport, SetDepthRange, SetDepthState, SetStencilState, SetStencilValue, SetCullState,
-                 SetDepthBias, SetBlendEnables, SetBlendFunction, SetBlendColor, SetScissor, SetVertexAttributes,
-                 SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
+                 SetDepthBias, SetDepthClamp, SetBlendEnables, SetBlendFunction, SetBlendColor, SetScissor,
+                 SetVertexAttributes, SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

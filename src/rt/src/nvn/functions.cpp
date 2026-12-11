@@ -2563,7 +2563,9 @@ void CommandBufferSetDepthBounds(Nvn& nvn, Address buffer, std::int32_t enable, 
     Unsupported(nvn, buffer, enable != 0, "nvnCommandBufferSetDepthBounds", "the depth bounds test");
 }
 void CommandBufferSetDepthClamp(Nvn& nvn, Address buffer, std::int32_t enable) {
-    Unsupported(nvn, buffer, enable != 0, "nvnCommandBufferSetDepthClamp", "depth clamping");
+    constexpr std::string_view kFunction = "nvnCommandBufferSetDepthClamp";
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, kFunction).commands.emplace_back(gpu::SetDepthClamp{.clamp = enable != 0});
 }
 void CommandBufferSetRasterizerDiscard(Nvn& nvn, Address buffer, std::int32_t enable) {
     Unsupported(nvn, buffer, enable != 0, "nvnCommandBufferSetRasterizerDiscard", "rasterizer discard");
