@@ -481,14 +481,28 @@ TEST_F(TextureTest, SamplesZerosWhereNoTextureIsBound) {
     EXPECT_EQ(Pixel(15, 0), 0U);
 }
 
+// A texture bound as another type than the shader samples it as is sampled as the shader's type:
+// a 2D array view (of layer 2 of three; of four of a cube's six, from layer 2) or a cube view sampled
+// as 2D reads its first layer.
+TEST_F(TextureTest, SamplesTexturesAsTheShaderSaysWhateverTheirViewsType) {
+    ASSERT_TRUE(Draw(Nearest(PatternTexture(kSize, kSize, 3), {.type = ViewType::k2DArray, .base_layer = 2})));
+    EXPECT_EQ(Pixel(3, 5), Pattern(3, 5, 2));
+    ASSERT_TRUE(Draw(Nearest(PatternTexture(kSize, kSize, 6), {.type = ViewType::kCube, .layers = 6})));
+    EXPECT_EQ(Pixel(3, 5), Pattern(3, 5, 0));
+    ASSERT_TRUE(
+        Draw(Nearest(PatternTexture(kSize, kSize, 6), {.type = ViewType::k2DArray, .base_layer = 2, .layers = 4})));
+    EXPECT_EQ(Pixel(3, 5), Pattern(3, 5, 2));
+}
+
 TEST_F(TextureTest, RefusesDrawsSamplingTexturesAsTheyAreNot) {
     const auto refused = [&](const BindTexture& bind) {
         const biwa::Result<std::uint64_t> number = Draw(bind);
         return number ? std::string("submitted") : number.error().message();
     };
     const std::shared_ptr<Texture> texture = PatternTexture(kSize, kSize, 1);
-    EXPECT_EQ(refused(Nearest(texture, {.type = ViewType::k2DArray})),
-              "a draw sampling texture 0 of stage 1 as type 0, bound as type 1");
+    const auto volume = std::make_shared<Texture>(TextureDesc{.width = kSize, .height = kSize, .depth = 2});
+    EXPECT_EQ(refused(Nearest(volume, {.type = ViewType::k3D})),
+              "a draw sampling texture 0 of stage 1 as type 0, bound as type 2");
     EXPECT_EQ(refused(Nearest(texture, {.base_layer = 1})),
               "a view of levels 0+1, layers 1+1 as type 0 of a texture of 1 levels and 1 layers");
     EXPECT_EQ(refused(Nearest(target_)), "a draw sampling a texture it draws into");

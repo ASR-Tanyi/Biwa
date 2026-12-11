@@ -1014,10 +1014,15 @@ class Translator {
                                         static_cast<int>(sampled.stage)));
             }
             if (bound->view.type != sampled.texture.type) {
-                return Fail(Errc::kInvalidArgument,
-                            std::format("a draw sampling texture {} of stage {} as type {}, bound as type {}",
-                                        sampled.texture.index, static_cast<int>(sampled.stage),
-                                        static_cast<int>(sampled.texture.type), static_cast<int>(bound->view.type)));
+                std::optional<ViewDesc> as = ViewAs(bound->view, sampled.texture.type, bound->texture->desc());
+                if (!as) {
+                    return Fail(
+                        Errc::kInvalidArgument,
+                        std::format("a draw sampling texture {} of stage {} as type {}, bound as type {}",
+                                    sampled.texture.index, static_cast<int>(sampled.stage),
+                                    static_cast<int>(sampled.texture.type), static_cast<int>(bound->view.type)));
+                }
+                bound->view = *as;
             }
             const auto is = [&](const std::shared_ptr<Texture>& target) { return target == bound->texture; };
             if (graphics && (std::ranges::any_of(state.targets, is) || is(state.depth_target))) {
@@ -1117,6 +1122,41 @@ class Translator {
             }
         }
         return {};
+    }
+
+    // A bound view seen as the type a shader samples it as: the console's GPU samples a texture as
+    // its instruction says, whatever its descriptor's type (a game samples a 2D texture through a 2D
+    // array instruction, which reads its one layer, and a cube's handle as 2D, which reads a face),
+    // so the view is made again of that type over the layers it can have: one for 2D, the view's
+    // own for a 2D array, 6 (or a multiple) from a texture that can be cubes for a cube (array). 3D
+    // views and textures stay as they are.
+    static std::optional<ViewDesc> ViewAs(ViewDesc view, ViewType type, const TextureDesc& desc) {
+        if (view.type == ViewType::k3D || type == ViewType::k3D) {
+            return std::nullopt;
+        }
+        const bool cubes = desc.layers % 6 == 0 && desc.width == desc.height;
+        switch (type) {
+            case ViewType::k2D:
+                view.layers = 1;
+                break;
+            case ViewType::k2DArray:
+                break;
+            case ViewType::kCube:
+                if (!cubes || view.layers < 6 || view.base_layer % 6 != 0) {
+                    return std::nullopt;
+                }
+                view.layers = 6;
+                break;
+            case ViewType::kCubeArray:
+                if (!cubes || view.layers % 6 != 0 || view.base_layer % 6 != 0) {
+                    return std::nullopt;
+                }
+                break;
+            case ViewType::k3D:
+                return std::nullopt;
+        }
+        view.type = type;
+        return view;
     }
 
     // The layout shaders use a texture in: GENERAL for one they may store to, so that it can be
