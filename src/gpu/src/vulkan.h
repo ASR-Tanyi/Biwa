@@ -178,7 +178,8 @@ struct Pending {
     VkCommandBuffer commands = VK_NULL_HANDLE;
     std::vector<std::shared_ptr<const CommandList>> lists;
     std::vector<WriteBack> write_backs;
-    std::vector<std::shared_ptr<Pool>> staging;  // textures' texels on their way up
+    std::vector<std::shared_ptr<Pool>> staging;    // textures' texels on their way up
+    std::vector<std::shared_ptr<Texture>> copies;  // render targets copied for draws that sample them
 };
 
 struct Device::Impl {
@@ -228,6 +229,13 @@ struct Device::Impl {
     // Zeros for what shaders read as a storage buffer where none is bound (what they write there is
     // not copied back), made when first needed.
     std::shared_ptr<Pool> zero_storage;
+    // Copies of render targets that draws sample (TargetCopy), one for each target, kept while their
+    // target lasts.
+    struct TargetCopy {
+        std::weak_ptr<Texture> of;
+        std::shared_ptr<Texture> copy;
+    };
+    std::map<const Texture*, TargetCopy> target_copies;
 
     // The frames presented: the last presentation's number and pool (the texels, rows packed), and
     // how many there were.

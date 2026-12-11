@@ -8,15 +8,18 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "biwa/core/error.h"
@@ -157,14 +160,16 @@ class TextureTest : public ::testing::Test {
             biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout});
     }
 
-    // Draws the quad sampling `bind` into the target, then reads the target back; after `before`.
-    biwa::Result<std::uint64_t> Draw(const BindTexture& bind, std::vector<biwa::gpu::Command> before = {}) {
+    // Draws the quad sampling `bind` into the target (and `depth`, if any), then reads the target
+    // back; after `before`.
+    biwa::Result<std::uint64_t> Draw(const BindTexture& bind, std::vector<biwa::gpu::Command> before = {},
+                                     std::shared_ptr<Texture> depth = nullptr) {
         std::vector<biwa::gpu::Command> commands = std::move(before);
         commands.insert(
             commands.end(),
-            {SetRenderTargets{.colors = {target_}}, ClearColor{.color = {0.0F, 0.0F, 0.0F, 0.0F}, .mask = 0xF},
-             BindProgram{.program = program_}, SetViewport{.width = kSize, .height = kSize},
-             SetScissor{.width = kSize, .height = kSize},
+            {SetRenderTargets{.colors = {target_}, .depth_stencil = std::move(depth)},
+             ClearColor{.color = {0.0F, 0.0F, 0.0F, 0.0F}, .mask = 0xF}, BindProgram{.program = program_},
+             SetViewport{.width = kSize, .height = kSize}, SetScissor{.width = kSize, .height = kSize},
              SetVertexAttributes{.attributes = {{.location = 0, .format = VertexFormat::kFloat2},
                                                 {.location = 1, .offset = 8, .format = VertexFormat::kFloat2}}},
              SetVertexStreams{.streams = {{.stride = 16}}},
@@ -505,7 +510,42 @@ TEST_F(TextureTest, RefusesDrawsSamplingTexturesAsTheyAreNot) {
               "a draw sampling texture 0 of stage 1 as type 0, bound as type 2");
     EXPECT_EQ(refused(Nearest(texture, {.base_layer = 1})),
               "a view of levels 0+1, layers 1+1 as type 0 of a texture of 1 levels and 1 layers");
-    EXPECT_EQ(refused(Nearest(target_)), "a draw sampling a texture it draws into");
+}
+
+// A draw sampling the texture it draws into samples it as it was before the draw: the pattern drawn
+// into the target, then the target drawn into itself mirrored, reads the pattern mirrored, not
+// texels the draw has written.
+TEST_F(TextureTest, SamplesItsOwnRenderTargetAsItWasBeforeTheDraw) {
+    constexpr std::uint64_t kMirrored = 0x140;  // (x, y, u, v) with u from 1 to 0
+    Put(kMirrored, std::array<float, 16>{-1.0F, -1.0F, 1.0F, 0.0F, 1.0F, -1.0F, 0.0F, 0.0F, -1.0F, 1.0F, 1.0F, 1.0F,
+                                         1.0F, 1.0F, 0.0F, 1.0F});
+    const auto quad = [&](std::uint64_t vertices) {
+        return std::vector<biwa::gpu::Command>{
+            BindVertexBuffer{.stream = 0, .pool = pool_, .offset = vertices, .size = 64},
+            DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices}};
+    };
+    std::vector<biwa::gpu::Command> commands = {
+        SetRenderTargets{.colors = {target_}},
+        BindProgram{.program = program_},
+        SetViewport{.width = kSize, .height = kSize},
+        SetScissor{.width = kSize, .height = kSize},
+        SetVertexAttributes{.attributes = {{.location = 0, .format = VertexFormat::kFloat2},
+                                           {.location = 1, .offset = 8, .format = VertexFormat::kFloat2}}},
+        SetVertexStreams{.streams = {{.stride = 16}}},
+        Nearest(PatternTexture(kSize, kSize, 1))};
+    std::ranges::move(quad(kVertices), std::back_inserter(commands));
+    commands.emplace_back(Nearest(target_));
+    std::ranges::move(quad(kMirrored), std::back_inserter(commands));
+    commands.emplace_back(
+        CopyTextureToBuffer{.texture = target_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback});
+    const std::vector<std::shared_ptr<const CommandList>> lists = {
+        std::make_shared<const CommandList>(CommandList{.commands = std::move(commands)})};
+    const biwa::Result<std::uint64_t> number = device_->Submit(lists);
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    for (const auto& [x, y] : {std::pair{0U, 0U}, std::pair{3U, 5U}, std::pair{12U, 9U}, std::pair{15U, 15U}}) {
+        EXPECT_EQ(Pixel(x, y), Pattern(kSize - 1 - x, y, 0)) << x << ", " << y;
+    }
 }
 
 // A compute program that stores to an image, then a draw that samples it, as a game makes a
@@ -747,6 +787,20 @@ TEST_F(ShadowTest, ComparesWithADepthTextureCopiedFromAnother) {
                        .destination = target_,
                        .to = {.width = kSize, .height = kSize}}),
               "a blit between a depth-stencil texture and a colour one");
+}
+
+// A draw sampling its depth target compares with the depth it held before the draw.
+TEST_F(ShadowTest, ComparesWithItsOwnDepthTarget) {
+    const auto depth = std::make_shared<Texture>(
+        TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
+    for (const auto& [reference, red] : {std::pair{0.25F, 0xFFU}, std::pair{0.75F, 0x00U}}) {
+        program_ = Comparing(reference);
+        ASSERT_TRUE(program_);
+        const biwa::Result<std::uint64_t> number = Draw(Shadow(depth), Cleared(depth), depth);
+        ASSERT_TRUE(number) << number.error();
+        EXPECT_EQ(Pixel(0, 0), 0xFF00'0000U | red) << reference;
+        EXPECT_EQ(Pixel(9, 14), 0xFF00'0000U | red) << reference;
+    }
 }
 
 TEST_F(ShadowTest, RefusesSamplesThatDoNotMatchTheirSampler) {

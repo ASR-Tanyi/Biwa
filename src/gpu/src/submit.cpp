@@ -1021,6 +1021,11 @@ class Translator {
             }
         }
         // The textures it samples: uploaded and made readable before rendering resumes.
+        struct TargetCopied {
+            const Texture* target = nullptr;
+            std::shared_ptr<Texture> copy;
+        };
+        std::vector<TargetCopied> copies;
         std::vector<VkDescriptorImageInfo>& images = out.images;
         images.reserve(program.textures.size() + program.images.size());  // the writes point into it
         for (const ProgramBacking::Sampled& sampled : program.textures) {
@@ -1054,9 +1059,21 @@ class Translator {
                 }
                 bound->view = *as;
             }
+            // One of the draw's render targets: a copy of it as it is before the draw, made once for
+            // the draw however many times it samples it.
             const auto is = [&](const std::shared_ptr<Texture>& target) { return target == bound->texture; };
             if (graphics && (std::ranges::any_of(state.targets, is) || is(state.depth_target))) {
-                return Fail(Errc::kUnsupported, "a draw sampling a texture it draws into");
+                const auto copied = std::ranges::find(copies, bound->texture.get(), &TargetCopied::target);
+                if (copied != copies.end()) {
+                    bound->texture = copied->copy;
+                } else {
+                    Result<std::shared_ptr<Texture>> copy = CopyOfTarget(bound->texture);
+                    if (!copy) {
+                        return std::unexpected(std::move(copy).error());
+                    }
+                    copies.push_back({.target = bound->texture.get(), .copy = *copy});
+                    bound->texture = *std::move(copy);
+                }
             }
             // A depth texture is sampled through its depth; a shadow sample compares with it, with a
             // sampler that compares, and only that.
@@ -1152,6 +1169,42 @@ class Translator {
             }
         }
         return {};
+    }
+
+    // A render target a draw samples, copied as it is before the draw for the draw to sample instead:
+    // a game samples its target while drawing into it where each fragment reads the texel it writes
+    // (after a barrier that makes the texture's earlier writes visible), or texels the draw does not
+    // write, and either reads what the texture held before the draw. A copy for each target, made
+    // again for each draw that samples it.
+    Result<std::shared_ptr<Texture>> CopyOfTarget(const std::shared_ptr<Texture>& target) {
+        std::erase_if(impl_.target_copies, [](const auto& entry) { return entry.second.of.expired(); });
+        Device::Impl::TargetCopy& entry = impl_.target_copies[target.get()];
+        if (entry.of.lock() != target || !entry.copy) {
+            entry = {.of = target, .copy = std::make_shared<Texture>(target->desc())};
+        }
+        Result<TextureBacking*> source = ImageOf(impl_.core, *target);
+        if (!source) {
+            return std::unexpected(std::move(source).error());
+        }
+        Result<TextureBacking*> destination = ImageOf(impl_.core, *entry.copy);
+        if (!destination) {
+            return std::unexpected(std::move(destination).error());
+        }
+        if (Status uploaded = Upload(*target, **source); !uploaded) {
+            return std::unexpected(std::move(uploaded).error());
+        }
+        EndRendering();
+        Transition(**source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        Transition(**destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        Written(**destination);
+        const TextureDesc& desc = target->desc();  // a render target: one level and one layer
+        const VkImageSubresourceLayers layers{.aspectMask = (*source)->aspects, .layerCount = 1};
+        const VkImageCopy region{
+            .srcSubresource = layers, .dstSubresource = layers, .extent = {desc.width, desc.height, 1}};
+        vk_.vkCmdCopyImage(commands_, (*source)->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (*destination)->image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        pending_.copies.push_back(entry.copy);
+        return entry.copy;
     }
 
     // A bound view seen as the type a shader samples it as: the console's GPU samples a texture as
