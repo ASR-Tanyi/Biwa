@@ -6,9 +6,9 @@
 | Commit | `7ffac53c9e67fa18d067114a8eb3e77c74bba68f` (2024-03-03) |
 | Licence | GPL-2.0-or-later (`LICENSES/GPL-2.0-or-later.txt`); `logic_operation_three_input_lut3.py` WTFPL (`LICENSES/WTFPL.txt`); `video_core/textures/astc.cpp` Apache-2.0 (`LICENSES/Apache-2.0.txt`; FasTC's, © 2016 The University of North Carolina at Chapel Hill, as yuzu took it); all copied from the same commit |
 
-Biwa is GPL-3.0-or-later; yuzu's code is used under GPL-2.0-or-later, which allows that. The ASTC
-decoder is Apache-2.0, which GPL-3.0 allows. Every file
-keeps its copyright and SPDX lines.
+Biwa is GPL-3.0-or-later; yuzu's code is used under GPL-2.0-or-later, which allows that, and the
+ASTC decoder under Apache-2.0, which GPL-3.0 allows too. Every file keeps its copyright and SPDX
+lines.
 
 ## Files taken
 
@@ -232,11 +232,14 @@ change listed below.
 - `shader_recompiler/object_pool.h`: a chunk's `Release()` destroys the objects it made. Upstream it
   destroys only their `Storage` unions, whose destructor is empty, so every block and instruction a
   translation made leaked what it allocated (LeakSanitizer finds it). Their destructors only free
-  their own containers. Nothing else in a file taken changes.
+  their own containers.
 - `shader_recompiler/backend/spirv/emit_spirv.cpp`: a stage reading the lane masks
   (`SubgroupEqMask` and the others) declares `GroupNonUniformBallot`, as their built-ins need it.
   Upstream only votes, invocation IDs and shuffles declare it, so a stage reading only the masks
   (S2R SR_EQMASK) was invalid SPIR-V.
+- `video_core/textures/astc.h` includes the headers it uses (`<cstdint>`, `<span>`), and
+  `video_core/textures/astc.cpp`'s `Decompress` decodes its rows of blocks in the calling thread,
+  one after another, instead of queueing them to yuzu's worker threads (`workers.h`, not taken).
 - Biwa's own files, in `biwa/` (GPL-3.0-or-later), stand in for the yuzu files not taken:
   `common/logging/log.h` (the `LOG_*` macros, written to a sink Biwa sets; the log class is
   dropped), `common/settings.h` (the four values the recompiler reads, at yuzu's defaults: no
@@ -246,3 +249,4 @@ change listed below.
 - `CMakeLists.txt` here is Biwa's: it builds the files taken (the sources of yuzu's own list, less
   the GLSL and GLASM back ends) as `biwa_yuzu_shader`, with yuzu's `-fbracket-depth=1024` and
   warnings off, against fmt, Boost Container and Intrusive, and sirit (`cmake/Dependencies.cmake`).
+  It builds the ASTC decoder as `biwa_yuzu_astc`, warnings off, against Boost Container.

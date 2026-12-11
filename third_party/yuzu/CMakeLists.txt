@@ -150,3 +150,10 @@ add_library(biwa_yuzu_shader STATIC
 target_include_directories(biwa_yuzu_shader SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/biwa ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(biwa_yuzu_shader PUBLIC fmt::fmt Boost::container Boost::intrusive biwa_sirit)
 target_compile_options(biwa_yuzu_shader PRIVATE -w -fbracket-depth=1024)
+
+# yuzu's ASTC decoder (UPSTREAM.md): blocks to RGBA8, for textures in ASTC formats on devices that
+# do not sample them.
+add_library(biwa_yuzu_astc STATIC src/video_core/textures/astc.cpp)
+target_include_directories(biwa_yuzu_astc SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/biwa ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(biwa_yuzu_astc PRIVATE Boost::container)
+target_compile_options(biwa_yuzu_astc PRIVATE -w)
