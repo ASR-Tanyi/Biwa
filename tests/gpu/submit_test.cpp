@@ -150,6 +150,19 @@ TEST_F(SubmitTest, ClearsAndCopiesAByteTexture) {
     EXPECT_EQ(std::to_integer<int>(storage_[kReadback + 16]), 0);  // past the copy
 }
 
+// RG8: two bytes a texel, R first.
+TEST_F(SubmitTest, ClearsATwoByteTexture) {
+    auto pairs = std::make_shared<Texture>(
+        biwa::gpu::TextureDesc{.width = 4, .height = 4, .format = biwa::gpu::Format::kRg8Unorm});
+    Finish(Submit({List({SetRenderTargets{.colors = {pairs}},
+                         ClearColor{.color = {1.0F, 0.0F, 0.0F, 1.0F}, .mask = 0xF}, ReadBack(pairs)})}));
+    for (std::uint64_t i = 0; i < 16; ++i) {
+        EXPECT_EQ(std::to_integer<int>(storage_[kReadback + (2 * i)]), 0xFF) << i;
+        EXPECT_EQ(std::to_integer<int>(storage_[kReadback + (2 * i) + 1]), 0) << i;
+    }
+    EXPECT_EQ(std::to_integer<int>(storage_[kReadback + 32]), 0);  // past the copy
+}
+
 // A whole texture cleared outside rendering, then blitted into an sRGB texture of half its size:
 // the nearest texels, encoded (0.5 is 0xBC, 0.25 is 0x89).
 TEST_F(SubmitTest, ClearsATextureAndBlitsItBetweenFormats) {
