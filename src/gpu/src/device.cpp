@@ -290,7 +290,8 @@ Result<std::unique_ptr<Device>> Device::Create() {
         if (!candidate) {
             VkPhysicalDeviceProperties properties{};
             vkGetPhysicalDeviceProperties(device, &properties);
-            rejected += std::format("{}{}: {}", rejected.empty() ? "" : "; ", properties.deviceName, candidate.error());
+            rejected += std::format("{}{}: {}", rejected.empty() ? "" : "; ",
+                                    static_cast<const char*>(properties.deviceName), candidate.error());
         } else if (!best || candidate->rank < best->rank) {
             best = *candidate;
         }
