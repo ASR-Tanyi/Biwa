@@ -211,17 +211,43 @@ TEST_F(ComputeTest, ReadsAUniformBufferAsGlobalMemory) {
     EXPECT_EQ(Word(kUniform + 8), 0x0BAD'CAFEU);  // read, not written back
 }
 
+// A storage buffer the program reads where none is bound reads zeros (as the console's driver leaves
+// its entry with no address): storage buffer 0, unbound, copied into storage buffer 1.
+TEST_F(ComputeTest, ReadsZerosWhereNoStorageBufferIsBound) {
+    const std::vector<std::byte> code = StageBytes(0, 0,
+                                                   {MovCbuf(0, 0, 0x310), MovCbuf(1, 0, 0x314), Ldg(2, 0, 0),
+                                                    MovCbuf(0, 0, 0x320), MovCbuf(1, 0, 0x324), Stg(2, 0, 0), kExit});
+    const biwa::Result<biwa::shader::Translated> translated =
+        biwa::shader::Translate({.stage = biwa::shader::Stage::kCompute, .bytes = code, .code_offset = 0x80});
+    ASSERT_TRUE(translated) << translated.error();
+    ASSERT_EQ(translated->storage_buffers.size(), 2U);
+    const auto program = std::make_shared<Program>(biwa::gpu::TranslatedStage{
+        .spirv = translated->spirv,
+        .uniforms = {{.index = 0, .binding = translated->constant_buffers[0].binding}},
+        .storage = {{.index = 0, .binding = translated->storage_buffers[0].binding},
+                    {.index = 1, .binding = translated->storage_buffers[1].binding, .written = true}}});
+    std::memset(storage_.data() + kDriver + 0x310, 0, 0x10);  // no entry for storage buffer 0
+    std::memcpy(storage_.data() + kDriver + 0x320, &kAddress, 8);
+    const std::uint32_t size = 0x10;
+    std::memcpy(storage_.data() + kDriver + 0x328, &size, 4);
+    const std::uint32_t word = 0xFFFF'FFFF;
+    std::memcpy(storage_.data() + kStorage, &word, 4);
+    const biwa::Result<std::uint64_t> number = Submit(
+        {BindProgram{.program = program},
+         BindUniformBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kDriver, .size = 0x400},
+         BindStorageBuffer{.stage = Stage::kCompute, .index = 1, .pool = pool_, .offset = kStorage, .size = 0x10},
+         Dispatch{}});
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Word(kStorage), 0U);
+}
+
 TEST_F(ComputeTest, RefusesDispatchesWithoutWhatTheProgramReads) {
     const auto refused = [&](std::vector<biwa::gpu::Command> commands) {
         const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
         return number ? std::string("submitted") : number.error().message();
     };
     EXPECT_EQ(refused({Dispatch{}}), "a dispatch with no compute program bound");
-    EXPECT_EQ(refused({BindProgram{.program = program_},
-                       BindUniformBuffer{
-                           .stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kDriver, .size = 0x400},
-                       Dispatch{}}),
-              "no storage buffer at index 0 of stage 2");
     EXPECT_EQ(refused({BindStorageBuffer{.stage = Stage::kCompute, .index = 16, .pool = pool_, .size = 0x10}}),
               "storage buffer 16: 0x10 bytes at 0x0 of a pool of 0x2000");
 }

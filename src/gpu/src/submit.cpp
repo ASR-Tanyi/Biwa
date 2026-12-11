@@ -964,6 +964,15 @@ class Translator {
                 }
             } else {
                 bound = state.storage.at(static_cast<std::uint32_t>(stored.stage)).at(stored.storage.index);
+                // None bound: zeros, as the console's driver leaves a storage buffer's entry with no
+                // address and no size, which a game's shader may read on a path it does not take.
+                if (!bound) {
+                    constexpr std::uint64_t kZeros = 256;
+                    if (!impl_.zero_storage) {
+                        impl_.zero_storage = std::make_shared<Pool>(kZeros);
+                    }
+                    bound = BindStorageBuffer{.pool = impl_.zero_storage, .offset = 0, .size = kZeros};
+                }
             }
             if (!bound) {
                 return Fail(Errc::kInvalidArgument,
@@ -976,7 +985,7 @@ class Translator {
                 !written) {
                 return written;
             }
-            if (stored.storage.written) {
+            if (stored.storage.written && bound->pool != impl_.zero_storage) {
                 pending_.write_backs.push_back({.pool = bound->pool, .offset = bound->offset, .size = bound->size});
                 out.writes_storage = true;
             }
