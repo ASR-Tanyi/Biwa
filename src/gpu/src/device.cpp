@@ -113,10 +113,22 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device) {
     if (features.features.shaderInt64 == VK_FALSE) {
         return std::unexpected("no shaderInt64");
     }
-    VkPhysicalDeviceFloatControlsProperties floats{.sType =
-                                                       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES};
+    VkPhysicalDeviceSubgroupProperties subgroups{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+    VkPhysicalDeviceFloatControlsProperties floats{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES,
+                                                   .pNext = &subgroups};
     VkPhysicalDeviceProperties2 properties{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &floats};
     vkGetPhysicalDeviceProperties2(device, &properties);
+    // Translated shaders read the warp through the subgroup: its votes, ballots, lane masks and
+    // shuffles (docs/design/07-shaders.md).
+    constexpr VkSubgroupFeatureFlags kSubgroupOperations =
+        VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT |
+        VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+    // (lavapipe has them only in fragment and compute stages, where games read the warp.)
+    constexpr VkShaderStageFlags kSubgroupStages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+    if ((subgroups.supportedOperations & kSubgroupOperations) != kSubgroupOperations ||
+        (subgroups.supportedStages & kSubgroupStages) != kSubgroupStages) {
+        return std::unexpected("no subgroup votes, ballots and shuffles in fragment and compute stages");
+    }
     candidate.float_controls = {
         .denorm_flush_32 = floats.shaderDenormFlushToZeroFloat32 == VK_TRUE,
         .denorm_preserve_32 = floats.shaderDenormPreserveFloat32 == VK_TRUE,

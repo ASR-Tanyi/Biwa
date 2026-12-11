@@ -195,6 +195,22 @@ TEST(TranslateTest, TranslatesProgramsWith64BitIntegers) {
     ExpectValid(compute->spirv, "compute_int64");
 }
 
+// A program reading the warp: its lane masks (S2R SR_EQMASK) and votes.
+TEST(TranslateTest, TranslatesProgramsReadingTheWarp) {
+    const std::vector<std::byte> mask =
+        StageBytes(0, 0, {S2r(2, 56), MovCbuf(0, 0, 0x310), MovCbuf(1, 0, 0x314), Stg(2, 0, 0), kExit});
+    const biwa::Result<biwa::shader::Translated> masked =
+        biwa::shader::Translate({.stage = Stage::kCompute, .bytes = mask, .code_offset = 0x80});
+    ASSERT_TRUE(masked) << masked.error();
+    ExpectValid(masked->spirv, "compute_lane_mask");
+    const std::vector<std::byte> vote =
+        StageBytes(0, 0, {kVoteAny | 2, MovCbuf(0, 0, 0x310), MovCbuf(1, 0, 0x314), Stg(2, 0, 0), kExit});
+    const biwa::Result<biwa::shader::Translated> voted =
+        biwa::shader::Translate({.stage = Stage::kCompute, .bytes = vote, .code_offset = 0x80});
+    ASSERT_TRUE(voted) << voted.error();
+    ExpectValid(voted->spirv, "compute_vote");
+}
+
 // A vertex program reads generic attribute 0 only when the draw feeds it; else the attribute reads
 // as zero.
 // A compute stage storing to a bound image, named by its handle's offset in constant buffer 2

@@ -78,7 +78,10 @@ The profile asks for no float controls the device does not have: a stage keeps d
 zeros, infinities and NaNs only where the device's float controls allow it (none by default, so the
 device's own behaviour). The rest of the profile is fixed: among it, 64-bit integers are kept as
 they are (a retail game's shaders convert floats to them and pack register pairs into them), so the
-device needs `shaderInt64`.
+device needs `shaderInt64`; and the warp is read through the subgroup (votes, ballots, lane masks
+and shuffles, which the device must have in fragment and compute stages), which may be wider than the console's 32
+threads (the recompiler takes each 32-thread part of it as a warp) but where it is narrower (a
+software device of 4 or 8) a vote or shuffle sees fewer threads than on the console.
 
 The compiler's constants (constant buffer 1, part of the shader's own data) come with the stage's
 code, and the recompiler reads them while translating where it needs them then: the jump tables of

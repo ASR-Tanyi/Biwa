@@ -157,6 +157,7 @@ Shader::Profile VulkanProfile(const FloatControls& floats) {
         .support_fp32_denorm_preserve = floats.denorm_preserve_32,
         .support_fp32_denorm_flush = floats.denorm_flush_32,
         .support_fp32_signed_zero_nan_preserve = floats.signed_zero_inf_nan_32,
+        .support_vote = true,  // the subgroup's basic, vote, ballot and shuffle operations
         .support_demote_to_helper_invocation = true,
         .support_derivative_control = true,
         .support_scaled_attributes = false,

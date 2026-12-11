@@ -72,6 +72,9 @@ inline constexpr std::uint64_t Stg(std::uint32_t data, std::uint32_t address, st
 inline constexpr std::uint64_t S2r(std::uint32_t dest, std::uint32_t special) {
     return (std::uint64_t{0xF0C8} << 48) | (std::uint64_t{special} << 20) | kPt | dest;
 }
+// VOTE.ANY Rd, P0, PT: Rd the warp's ballot of PT, P0 whether any thread voted.
+inline constexpr std::uint64_t kVoteAny =
+    (std::uint64_t{0x50D8} << 48) | (std::uint64_t{1} << 48) | (std::uint64_t{7} << 39) | kPt;
 // F2I.U64.F32 Rd, Rb: Rd, Rd+1 the 64-bit integer.
 inline constexpr std::uint64_t F2iU64(std::uint32_t dest, std::uint32_t source) {
     return (std::uint64_t{0x5CB0} << 48) | (std::uint64_t{source} << 20) | kPt | (std::uint64_t{2} << 10) |

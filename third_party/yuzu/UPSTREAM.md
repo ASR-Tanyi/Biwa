@@ -229,6 +229,10 @@ taken, before any change listed below.
   destroys only their `Storage` unions, whose destructor is empty, so every block and instruction a
   translation made leaked what it allocated (LeakSanitizer finds it). Their destructors only free
   their own containers. Nothing else in a file taken changes.
+- `shader_recompiler/backend/spirv/emit_spirv.cpp`: a stage reading the lane masks
+  (`SubgroupEqMask` and the others) declares `GroupNonUniformBallot`, as their built-ins need it.
+  Upstream only votes, invocation IDs and shuffles declare it, so a stage reading only the masks
+  (S2R SR_EQMASK) was invalid SPIR-V.
 - Biwa's own files, in `biwa/` (GPL-3.0-or-later), stand in for the yuzu files not taken:
   `common/logging/log.h` (the `LOG_*` macros, written to a sink Biwa sets; the log class is
   dropped), `common/settings.h` (the four values the recompiler reads, at yuzu's defaults: no
