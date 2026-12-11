@@ -4,17 +4,19 @@
 |---|---|
 | Source | https://github.com/yuzu-emu-mirror/yuzu-mainline |
 | Commit | `7ffac53c9e67fa18d067114a8eb3e77c74bba68f` (2024-03-03) |
-| Licence | GPL-2.0-or-later (`LICENSES/GPL-2.0-or-later.txt`); `logic_operation_three_input_lut3.py` WTFPL (`LICENSES/WTFPL.txt`); both copied from the same commit |
+| Licence | GPL-2.0-or-later (`LICENSES/GPL-2.0-or-later.txt`); `logic_operation_three_input_lut3.py` WTFPL (`LICENSES/WTFPL.txt`); `video_core/textures/astc.cpp` Apache-2.0 (`LICENSES/Apache-2.0.txt`; FasTC's, © 2016 The University of North Carolina at Chapel Hill, as yuzu took it); all copied from the same commit |
 
-Biwa is GPL-3.0-or-later; yuzu's code is used under GPL-2.0-or-later, which allows that. Every file
+Biwa is GPL-3.0-or-later; yuzu's code is used under GPL-2.0-or-later, which allows that. The ASTC
+decoder is Apache-2.0, which GPL-3.0 allows. Every file
 keeps its copyright and SPDX lines.
 
 ## Files taken
 
 Each file here is at the same path under `src/` upstream. Taken: `src/shader_recompiler/` without
 the GLSL and GLASM back ends (`backend/glsl/`, `backend/glasm/`), its `CMakeLists.txt` and
-`precompiled_headers.h`; and the `src/common/` headers it includes. The SHA-256 is of the file as
-taken, before any change listed below.
+`precompiled_headers.h`; the `src/common/` headers it includes; and the ASTC decoder,
+`src/video_core/textures/astc.cpp` and `astc.h`. The SHA-256 is of the file as taken, before any
+change listed below.
 
 | File | SHA-256 |
 |---|---|
@@ -218,6 +220,8 @@ taken, before any change listed below.
 | `src/shader_recompiler/shader_info.h` | `912f5228b9ad7c0fd2dcac0edd68b4263d94c12f330f17a82740f1c28ac51972` |
 | `src/shader_recompiler/stage.h` | `6f50eafd32df622328adb633de31ed5469c8e8c3f2118429832088cebda1619f` |
 | `src/shader_recompiler/varying_state.h` | `087abc450bf11ad4efcbfb27419b178003628d7fb2b6af9570535e97f7ab2d5b` |
+| `src/video_core/textures/astc.cpp` | `f75ad0d034c0ad4ad10c2651f2ebf8b09d0f84ff9a8f6d911507c107371094b7` |
+| `src/video_core/textures/astc.h` | `5a7ae2b28afd4f162ac092f7751c25b1826a0d0352a077e37f85729633ab0675` |
 
 ## Changes
 
