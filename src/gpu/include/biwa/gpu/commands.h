@@ -559,13 +559,23 @@ struct SetScissor {
     std::int32_t width = 0;
     std::int32_t height = 0;
 };
-// The formats vertex attributes are read in; each reaches the shader as floats.
+// The formats vertex attributes are read in; each reaches the shader as floats: 32-bit floats, 16-bit
+// floats, or normalized integers (UNORM to [0, 1], SNORM to [-1, 1]). kRgb10A2Snorm packs R, G, B
+// and A in a 32-bit word from its low bits: 10, 10, 10 and 2 bits (Vulkan's A2B10G10R10).
 enum class VertexFormat : std::uint8_t {
     kFloat1,
     kFloat2,
     kFloat3,
     kFloat4,
     kRgba8Unorm,
+    kRg8Unorm,
+    kRg16Float,
+    kRg16Unorm,
+    kRg16Snorm,
+    kRgba8Snorm,
+    kRgba16Float,
+    kRgba16Unorm,
+    kRgb10A2Snorm,
 };
 inline constexpr std::uint32_t kVertexAttributes = 16;
 inline constexpr std::uint32_t kVertexStreams = 16;

@@ -2161,12 +2161,14 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
     Call("nvnCommandBufferBeginRecording", {commands});
 
-    // NVNvertexAttribState: RG32F from stream 0, then one off, then RGBA8 8 bytes into stream 1.
+    // NVNvertexAttribState: RG32F from stream 0, RG16SN 4 bytes into it, then RGBA8 8 bytes into
+    // stream 1.
     const std::uint64_t attributes = At(0x400);
     for (std::uint64_t i = 0; i < 3; ++i) {
         Call("nvnVertexAttribStateSetDefaults", {attributes + (4 * i)});
     }
     Call("nvnVertexAttribStateSetFormat", {attributes, 0x16, 0});
+    Call("nvnVertexAttribStateSetFormat", {attributes + 4, 0x13, 4});
     Call("nvnVertexAttribStateSetFormat", {attributes + 8, 0x25, 8});
     Call("nvnVertexAttribStateSetStreamIndex", {attributes + 8, 1});
     Call("nvnCommandBufferBindVertexAttribState", {commands, 3, attributes});
@@ -2223,10 +2225,12 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     const std::vector<biwa::gpu::Command>& list = state.lists.at(handle)->commands;
     ASSERT_EQ(list.size(), 18U);
     const auto& set = std::get<biwa::gpu::SetVertexAttributes>(list[0]).attributes;
-    ASSERT_EQ(set.size(), 2U);
+    ASSERT_EQ(set.size(), 3U);
     EXPECT_EQ(set[0], (biwa::gpu::VertexAttribute{
                           .location = 0, .stream = 0, .offset = 0, .format = biwa::gpu::VertexFormat::kFloat2}));
     EXPECT_EQ(set[1], (biwa::gpu::VertexAttribute{
+                          .location = 1, .stream = 0, .offset = 4, .format = biwa::gpu::VertexFormat::kRg16Snorm}));
+    EXPECT_EQ(set[2], (biwa::gpu::VertexAttribute{
                           .location = 2, .stream = 1, .offset = 8, .format = biwa::gpu::VertexFormat::kRgba8Unorm}));
     EXPECT_EQ(std::get<biwa::gpu::SetVertexStreams>(list[1]).streams,
               (std::vector<biwa::gpu::VertexStream>{{.stride = 8}, {.stride = 16}}));

@@ -7,10 +7,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -160,6 +162,106 @@ TEST_F(TranslatedDrawTest, DrawsIndexedVerticesInTheProgramsConstantColour) {
     for (std::uint32_t y = 0; y < kSize; ++y) {
         for (std::uint32_t x = 0; x < kSize; ++x) {
             EXPECT_EQ(Texel(x, y), x < kSize / 2 ? kRedTexel : kBlueTexel) << x << ", " << y;
+        }
+    }
+}
+
+// Vertex attributes in each format reaching the shader as floats: a quad's corners, (-1 or 0, -1 or
+// 1) where the format can be negative, else (0 or 1, 0 or 1), draw as they do from 32-bit floats.
+TEST_F(TranslatedDrawTest, ReadsVertexAttributesInTheirFormats) {
+    const auto put16 = [&](std::uint64_t at, std::uint16_t value) { Put(at, std::array<std::uint16_t, 1>{value}); };
+    const auto snorm16 = [](float v) { return static_cast<std::uint16_t>(static_cast<std::int16_t>(v * 32767.0F)); };
+    const auto half = [](float v) {  // -1, 0 and 1 as 16-bit floats
+        return v == 0.0F ? std::uint16_t{0} : static_cast<std::uint16_t>(v < 0.0F ? 0xBC00 : 0x3C00);
+    };
+    struct Case {
+        VertexFormat format;
+        std::uint32_t stride;
+        bool negative;  // the format reads negative values
+        std::function<void(std::uint64_t, float, float)> put;
+    };
+    const std::vector<Case> cases = {
+        {VertexFormat::kRg16Snorm, 4, true,
+         [&](std::uint64_t at, float x, float y) {
+             put16(at, snorm16(x));
+             put16(at + 2, snorm16(y));
+         }},
+        {VertexFormat::kRg16Float, 4, true,
+         [&](std::uint64_t at, float x, float y) {
+             put16(at, half(x));
+             put16(at + 2, half(y));
+         }},
+        {VertexFormat::kRgba16Float, 8, true,
+         [&](std::uint64_t at, float x, float y) {
+             put16(at, half(x));
+             put16(at + 2, half(y));
+         }},
+        {VertexFormat::kRgba8Snorm, 4, true,
+         [&](std::uint64_t at, float x, float y) {
+             Put(at, std::array<std::int8_t, 2>{static_cast<std::int8_t>(x * 127.0F),
+                                                static_cast<std::int8_t>(y * 127.0F)});
+         }},
+        {VertexFormat::kRgb10A2Snorm, 4, true,
+         [&](std::uint64_t at, float x, float y) {
+             const auto ten = [](float v) {
+                 return static_cast<std::uint32_t>(static_cast<std::int32_t>(v * 511.0F)) & 0x3FFU;
+             };
+             Put(at, std::array<std::uint32_t, 1>{ten(x) | (ten(y) << 10)});
+         }},
+        {VertexFormat::kRg8Unorm, 2, false,
+         [&](std::uint64_t at, float x, float y) {
+             Put(at, std::array<std::uint8_t, 2>{static_cast<std::uint8_t>(x * 255.0F),
+                                                 static_cast<std::uint8_t>(y * 255.0F)});
+         }},
+        {VertexFormat::kRg16Unorm, 4, false,
+         [&](std::uint64_t at, float x, float y) {
+             put16(at, static_cast<std::uint16_t>(x * 65535.0F));
+             put16(at + 2, static_cast<std::uint16_t>(y * 65535.0F));
+         }},
+        {VertexFormat::kRgba16Unorm, 8, false,
+         [&](std::uint64_t at, float x, float y) {
+             put16(at, static_cast<std::uint16_t>(x * 65535.0F));
+             put16(at + 2, static_cast<std::uint16_t>(y * 65535.0F));
+         }},
+    };
+    const auto drawn = [&](VertexFormat format, std::uint32_t stride) {
+        std::vector<biwa::gpu::Command> commands = Prepared();
+        commands.at(6) = SetVertexAttributes{.attributes = {{.location = 0, .format = format}}};
+        commands.at(7) = SetVertexStreams{.streams = {{.stride = stride}}};
+        commands.at(8) =
+            BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = std::uint64_t{4} * stride};
+        commands.emplace_back(DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices});
+        commands.emplace_back(CopyTextureToBuffer{
+            .texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback});
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        EXPECT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->WaitFor(number.value_or(0), kForever).value_or(Device::Wait::kTimedOut),
+                  Device::Wait::kDone);
+        std::vector<std::uint32_t> texels;
+        for (std::uint32_t y = 0; y < kSize; ++y) {
+            for (std::uint32_t x = 0; x < kSize; ++x) {
+                texels.push_back(Texel(x, y));
+            }
+        }
+        return texels;
+    };
+    for (const bool negative : {true, false}) {
+        const float low = negative ? -1.0F : 0.0F;
+        const std::array<std::array<float, 2>, 4> corners = {
+            {{low, low}, {low + 1.0F, low}, {low, 1.0F}, {low + 1.0F, 1.0F}}};
+        for (std::uint32_t i = 0; i < 4; ++i) {
+            Put(kVertices + (std::uint64_t{8} * i), corners.at(i));
+        }
+        const std::vector<std::uint32_t> expected = drawn(VertexFormat::kFloat2, 8);
+        EXPECT_EQ(std::ranges::count(expected, kRedTexel), negative ? 128 : 64);
+        for (const Case& test : cases) {
+            if (test.negative != negative) {
+                continue;
+            }
+            for (std::uint32_t i = 0; i < 4; ++i) {
+                test.put(kVertices + (std::uint64_t{test.stride} * i), corners.at(i)[0], corners.at(i)[1]);
+            }
+            EXPECT_EQ(drawn(test.format, test.stride), expected) << static_cast<int>(test.format);
         }
     }
 }

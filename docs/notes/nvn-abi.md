@@ -174,7 +174,10 @@ the compiler's constants, which the stage reads as constant buffer 1), is in
 
 `nvnCommandBufferBindVertexAttribState` binds attributes 0 to n-1 (`NVNvertexAttribState` in
 Biwa's layout: the format in bits 0-11, the stream in bits 12-16, the offset in bits 17-31; format
-0 leaves the attribute off), in R32F, RG32F, RGB32F, RGBA32F or RGBA8 so far;
+0 leaves the attribute off), in R32F, RG32F, RGB32F, RGBA32F, RG16F, RGBA16F, RG8, RGBA8, RG16,
+RGBA16, RG16SN, RGBA8SN or RGB10A2SN (R in the low 10 bits: Vulkan's A2B10G10R10) so far, the
+formats a retail game reads as floats (a device that does not read one from vertex buffers refuses
+the draw);
 `nvnCommandBufferBindVertexStreamState` binds streams 0 to n-1 (`NVNvertexStreamState`: the stride
 at 0x0, the divisor at 0x4, which must be 0: instanced streams are not drawn yet);
 `nvnCommandBufferBindVertexBuffer` and `BindVertexBuffers` (`NVNbufferRange`: the address, then the

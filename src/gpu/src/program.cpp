@@ -378,6 +378,22 @@ VkFormat VulkanFormat(VertexFormat format) {
             return VK_FORMAT_R32G32B32_SFLOAT;
         case VertexFormat::kRgba8Unorm:
             return VK_FORMAT_R8G8B8A8_UNORM;
+        case VertexFormat::kRg8Unorm:
+            return VK_FORMAT_R8G8_UNORM;
+        case VertexFormat::kRg16Float:
+            return VK_FORMAT_R16G16_SFLOAT;
+        case VertexFormat::kRg16Unorm:
+            return VK_FORMAT_R16G16_UNORM;
+        case VertexFormat::kRg16Snorm:
+            return VK_FORMAT_R16G16_SNORM;
+        case VertexFormat::kRgba8Snorm:
+            return VK_FORMAT_R8G8B8A8_SNORM;
+        case VertexFormat::kRgba16Float:
+            return VK_FORMAT_R16G16B16A16_SFLOAT;
+        case VertexFormat::kRgba16Unorm:
+            return VK_FORMAT_R16G16B16A16_UNORM;
+        case VertexFormat::kRgb10A2Snorm:
+            return VK_FORMAT_A2B10G10R10_SNORM_PACK32;  // R in the low bits, as NVN packs it
         case VertexFormat::kFloat4:
             break;
     }
@@ -409,6 +425,14 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) 
     std::vector<VkVertexInputAttributeDescription> vertex_attributes;
     vertex_attributes.reserve(key.vertex.attributes.size());
     for (const VertexAttribute& attribute : key.vertex.attributes) {
+        // Not every device reads every format from vertex buffers (A2B10G10R10 SNORM is optional).
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(program.core->physical, VulkanFormat(attribute.format), &properties);
+        if ((properties.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) == 0) {
+            return Fail(Errc::kUnsupported,
+                        std::format("a vertex attribute in format {}, which the device does not read",
+                                    static_cast<int>(attribute.format)));
+        }
         vertex_attributes.push_back({.location = attribute.location,
                                      .binding = attribute.stream,
                                      .format = VulkanFormat(attribute.format),
