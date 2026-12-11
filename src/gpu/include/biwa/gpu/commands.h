@@ -569,7 +569,8 @@ enum class CullFace : std::uint8_t { kNone, kFront, kBack, kFrontAndBack };
 struct SetCullState {
     CullFace cull = CullFace::kNone;
     bool front_counter_clockwise = true;
-    bool offset = false;  // whether filled polygons' depths are offset, as SetDepthBias says
+    bool offset = false;        // whether filled polygons' depths are offset, as SetDepthBias says
+    bool offset_lines = false;  // whether lines' are
 };
 // Whether depths are clamped to the depth range instead of primitives being clipped at the near
 // and far planes (needs the device's depthClamp).
@@ -656,8 +657,13 @@ struct BindVertexBuffer {
     std::uint64_t offset = 0;
     std::uint64_t size = 0;
 };
+// What a draw's vertices make: triangles (separate, a strip or a fan) or lines (separate or a strip).
 enum class Primitive : std::uint8_t {
     kTriangles,
+    kTriangleStrip,
+    kTriangleFan,
+    kLines,
+    kLineStrip,
 };
 // Draws `count` vertices from `first`, `instances` times, the instances numbered from
 // `first_instance` (which per-instance streams start at; shaders see instance IDs from 0).

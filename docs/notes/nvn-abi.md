@@ -187,8 +187,10 @@ at 0x0, the divisor at 0x4: 0 for a vertex each stride, 1 for an instance each; 
 yet); `nvnCommandBufferBindVertexBuffer` and `BindVertexBuffers` (`NVNbufferRange`: the address,
 then the size) bind a stream's buffer. `nvnCommandBufferDrawElements`, `DrawElementsBaseVertex`
 and `DrawElementsInstanced` (`mode, type, count, indices, baseVertex, baseInstance, instanceCount`)
-draw triangles through 16- or 32-bit indices (8-bit ones fail as the list is submitted), and
-`DrawArrays` and `DrawArraysInstanced` (`mode, first, count, baseInstance, instanceCount`) without;
+draw through 16- or 32-bit indices (8-bit ones fail as the list is submitted), and `DrawArrays` and
+`DrawArraysInstanced` (`mode, first, count, baseInstance, instanceCount`) without, the
+`NVNdrawPrimitive`s `LINES` 1, `LINE_STRIP` 3, `TRIANGLES` 4, `TRIANGLE_STRIP` 5 and
+`TRIANGLE_FAN` 6 (points, line loops, quads, polygons, adjacency and patches stop);
 per-instance streams start at the base instance, and shaders see instance IDs from 0 (Vulkan's
 instance index less the base instance).
 `nvnCommandBufferSetViewports` and `SetScissors` keep the first viewport and scissor (the others
@@ -204,8 +206,8 @@ order from 1); `nvnCommandBufferSetStencilValueMask`, `SetStencilMask` and `SetS
 face's compare mask, write mask and reference (`NVNface` 1–3); `nvnCommandBufferBindPolygonState`
 culls faces (`NVNface` `NONE` 0, `FRONT` 1, `BACK` 2, `FRONT_AND_BACK` 3) with the front face
 `NVNfrontFace` (`CW` 0, `CCW` 1) as GL winds it in the lower-left origin's window coordinates,
-and offsets filled polygons' depths where its `NVNpolygonOffsetEnable` has `FILL` (4; `POINT` 1 and
-`LINE` 2 do not matter, as only filled polygons are drawn) by what
+and offsets filled polygons' depths where its `NVNpolygonOffsetEnable` has `FILL` (4), lines' where
+it has `LINE` (2; `POINT` 1 does not matter, as points are not drawn), by what
 `nvnCommandBufferSetPolygonOffsetClamp(factor, units, clamp)` sets, GL's polygon offset (Vulkan's
 depth bias: units of the depth target's smallest step, which on a device rendering D24S8 as D32FS8
 is a float's step at the polygon's depth, not D24's).

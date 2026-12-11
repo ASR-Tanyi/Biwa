@@ -406,6 +406,22 @@ VkFormat VulkanFormat(VertexFormat format) {
     return VK_FORMAT_R32G32B32A32_SFLOAT;
 }
 
+VkPrimitiveTopology Topology(Primitive primitive) {
+    switch (primitive) {
+        case Primitive::kTriangleStrip:
+            return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+        case Primitive::kTriangleFan:
+            return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+        case Primitive::kLines:
+            return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+        case Primitive::kLineStrip:
+            return VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
+        case Primitive::kTriangles:
+            break;
+    }
+    return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+}
+
 Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) {
     if (const auto found = program.pipelines.find(key); found != program.pipelines.end()) {
         return found->second;
@@ -453,8 +469,7 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) 
         .vertexAttributeDescriptionCount = static_cast<std::uint32_t>(vertex_attributes.size()),
         .pVertexAttributeDescriptions = vertex_attributes.data()};
     const VkPipelineInputAssemblyStateCreateInfo assembly{
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology = Topology(key.primitive)};
     const VkPipelineViewportStateCreateInfo viewport{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
     const VkPipelineRasterizationStateCreateInfo rasterization{

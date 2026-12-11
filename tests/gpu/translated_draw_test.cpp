@@ -560,6 +560,45 @@ TEST_F(TranslatedDrawTest, OffsetsPolygonDepths) {
     EXPECT_EQ(drawn(true, {.slope = -1000.0F}), kRedTexel);
 }
 
+// Primitives: the left half as a triangle strip and as a fan of four vertices each, and a line
+// across the target's middle, one row of pixels.
+TEST_F(TranslatedDrawTest, DrawsStripsFansAndLines) {
+    const auto drawn = [&](biwa::gpu::Primitive primitive, std::array<float, 8> vertices) {
+        Put(kVertices, vertices);
+        std::vector<biwa::gpu::Command> commands = Prepared();
+        commands.at(8) = BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = 32};
+        commands.emplace_back(
+            Draw{.primitive = primitive, .count = primitive == biwa::gpu::Primitive::kLines ? 2U : 4U});
+        commands.emplace_back(CopyTextureToBuffer{
+            .texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback});
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        EXPECT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->WaitFor(number.value_or(0), kForever).value_or(Device::Wait::kTimedOut),
+                  Device::Wait::kDone);
+        std::vector<std::uint32_t> red_rows(kSize);
+        std::uint32_t red = 0;
+        std::uint32_t left = 0;
+        for (std::uint32_t y = 0; y < kSize; ++y) {
+            for (std::uint32_t x = 0; x < kSize; ++x) {
+                if (Texel(x, y) == kRedTexel) {
+                    ++red;
+                    ++red_rows.at(y);
+                    left += x < kSize / 2 ? 1 : 0;
+                }
+            }
+        }
+        return std::tuple{red, left, std::ranges::count(red_rows, 0U)};
+    };
+    constexpr std::uint32_t kHalf = kSize * kSize / 2;
+    EXPECT_EQ(drawn(biwa::gpu::Primitive::kTriangleStrip, {-1.0F, -1.0F, 0.0F, -1.0F, -1.0F, 1.0F, 0.0F, 1.0F}),
+              std::tuple(kHalf, kHalf, 0));
+    EXPECT_EQ(drawn(biwa::gpu::Primitive::kTriangleFan, {-1.0F, -1.0F, 0.0F, -1.0F, 0.0F, 1.0F, -1.0F, 1.0F}),
+              std::tuple(kHalf, kHalf, 0));
+    // A line through the middle of row 8 from the bottom (y = 1/16), from x -1 to 1: 16 pixels of one row.
+    EXPECT_EQ(drawn(biwa::gpu::Primitive::kLines, {-1.0F, 0.0625F, 1.0F, 0.0625F, 0.0F, 0.0F, 0.0F, 0.0F}),
+              std::tuple(kSize, kSize / 2, static_cast<std::ptrdiff_t>(kSize - 1)));
+}
+
 // Depth clamping: a quad past the far plane (z 1.5, as GL's) is clipped away, unless depths are
 // clamped, when it is drawn.
 TEST_F(TranslatedDrawTest, ClampsDepthsInsteadOfClipping) {

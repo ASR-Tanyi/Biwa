@@ -1243,9 +1243,6 @@ class Translator {
         if (!state.viewport || !state.scissor) {
             return Fail(Errc::kInvalidArgument, "a draw before the viewport and the scissor were set");
         }
-        if (primitive != Primitive::kTriangles) {
-            return Fail(Errc::kUnsupported, "a draw of other primitives than triangles");
-        }
         Result<Program*> drawn = DrawnProgram(*state.program);
         if (!drawn) {
             return std::unexpected(std::move(drawn).error());
@@ -1313,6 +1310,7 @@ class Translator {
             key.depth_stencil = impl_.core->depth_stencil_format;
         }
         key.depth_clamp = state.depth_clamp;
+        key.primitive = primitive;
         Result<VkPipeline> pipeline = PipelineFor(**program, key);
         if (!pipeline) {
             return std::unexpected(std::move(pipeline).error());
@@ -1346,7 +1344,9 @@ class Translator {
         constexpr std::array<VkCullModeFlags, 4> kCull = {VK_CULL_MODE_NONE, VK_CULL_MODE_FRONT_BIT,
                                                           VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_AND_BACK};
         vk_.vkCmdSetCullMode(commands_, kCull.at(static_cast<std::size_t>(state.cull.cull)));
-        vk_.vkCmdSetDepthBiasEnable(commands_, state.cull.offset ? VK_TRUE : VK_FALSE);
+        const bool lines = primitive == Primitive::kLines || primitive == Primitive::kLineStrip;
+        vk_.vkCmdSetDepthBiasEnable(commands_,
+                                    (lines ? state.cull.offset_lines : state.cull.offset) ? VK_TRUE : VK_FALSE);
         vk_.vkCmdSetDepthBias(commands_, state.depth_bias.constant, state.depth_bias.clamp, state.depth_bias.slope);
         vk_.vkCmdSetBlendConstants(commands_, state.blend_color.data());
         // NVN's counter-clockwise, on the same rows, is clockwise in Vulkan's framebuffer coordinates.

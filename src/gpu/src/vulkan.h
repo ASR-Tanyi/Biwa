@@ -111,6 +111,7 @@ struct PipelineKey {
     VertexInput vertex;
     std::vector<std::optional<BlendFunction>> blends;  // each colour target's, if it blends
     bool depth_clamp = false;
+    Primitive primitive = Primitive::kTriangles;
     auto operator<=>(const PipelineKey&) const = default;
 };
 

@@ -2141,21 +2141,35 @@ void CommandBufferSetScissor(Nvn& nvn, Address buffer, std::int32_t x, std::int3
         .commands.emplace_back(gpu::SetScissor{.x = x, .y = y, .width = width, .height = height});
 }
 
-// NVNdrawPrimitive: TRIANGLES = 4, as GL's (pending confirmation).
-constexpr std::int32_t kTriangles = 4;
+// NVNdrawPrimitive (the SDK's): LINES 1, LINE_STRIP 3, TRIANGLES 4, TRIANGLE_STRIP 5, TRIANGLE_FAN 6
+// are drawn; POINTS 0, LINE_LOOP 2, quads, polygons, adjacency and patches are not yet.
+gpu::Primitive PrimitiveOf(std::int32_t mode, std::string_view function) {
+    switch (mode) {
+        case 1:
+            return gpu::Primitive::kLines;
+        case 3:
+            return gpu::Primitive::kLineStrip;
+        case 4:
+            return gpu::Primitive::kTriangles;
+        case 5:
+            return gpu::Primitive::kTriangleStrip;
+        case 6:
+            return gpu::Primitive::kTriangleFan;
+        default:
+            Stop(std::format("{}: draw primitive {} is not handled yet", function, mode));
+    }
+}
 
 void DrawArrays(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t first, std::int32_t count,
                 std::int32_t base_instance, std::int32_t instances, std::string_view function) {
     const Lock lock(StateOf(nvn).mutex);
     gpu::CommandList& list = Recording(StateOf(nvn), buffer, function);
-    if (mode != kTriangles) {
-        Stop(std::format("{}: draw primitive {} is not handled yet", function, mode));
-    }
+    const gpu::Primitive primitive = PrimitiveOf(mode, function);
     if (first < 0 || count < 0 || base_instance < 0 || instances < 0) {
         Stop(std::format("{}: {} vertices from {}, {} instances from {}", function, count, first, instances,
                          base_instance));
     }
-    list.commands.emplace_back(gpu::Draw{.primitive = gpu::Primitive::kTriangles,
+    list.commands.emplace_back(gpu::Draw{.primitive = primitive,
                                          .first = static_cast<std::uint32_t>(first),
                                          .count = static_cast<std::uint32_t>(count),
                                          .instances = static_cast<std::uint32_t>(instances),
@@ -2176,9 +2190,7 @@ void DrawElements(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t type
     const Lock lock(StateOf(nvn).mutex);
     State& state = StateOf(nvn);
     gpu::CommandList& list = Recording(state, buffer, function);
-    if (mode != kTriangles) {
-        Stop(std::format("{}: draw primitive {} is not handled yet", function, mode));
-    }
+    const gpu::Primitive primitive = PrimitiveOf(mode, function);
     if (type < 0 || type > 2 || count < 0) {
         Stop(std::format("{}: {} indices of type {}", function, count, type));
     }
@@ -2187,7 +2199,7 @@ void DrawElements(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t type
     }
     const std::uint64_t size = std::uint64_t{static_cast<std::uint32_t>(count)} << static_cast<unsigned>(type);
     State::PoolOffset at = state.PoolAt(indices, size, function);
-    list.commands.emplace_back(gpu::DrawIndexed{.primitive = gpu::Primitive::kTriangles,
+    list.commands.emplace_back(gpu::DrawIndexed{.primitive = primitive,
                                                 .type = static_cast<gpu::IndexType>(type),
                                                 .count = static_cast<std::uint32_t>(count),
                                                 .pool = std::move(at.pool),
@@ -3251,14 +3263,15 @@ void CommandBufferBindPolygonState(Nvn& nvn, Address buffer, Address state) {
     if (bytes[0] > 3 || bytes[1] > 1) {
         Stop(std::format("{}: faces culled {}, front face {}", kFunction, bytes[0], bytes[1]));
     }
-    // Polygon offset enables (NVNpolygonOffsetEnable): POINT 1, LINE 2, FILL 4; only filled
-    // polygons are drawn, so only FILL matters.
+    // Polygon offset enables (NVNpolygonOffsetEnable): POINT 1, LINE 2, FILL 4 (points are not drawn).
+    constexpr std::uint8_t kOffsetLine = 2;
     constexpr std::uint8_t kOffsetFill = 4;
     const Lock lock(StateOf(nvn).mutex);
     Recording(StateOf(nvn), buffer, kFunction)
         .commands.emplace_back(gpu::SetCullState{.cull = static_cast<gpu::CullFace>(bytes[0]),
                                                  .front_counter_clockwise = bytes[1] == kFrontFaceCcw,
-                                                 .offset = (bytes[3] & kOffsetFill) != 0});
+                                                 .offset = (bytes[3] & kOffsetFill) != 0,
+                                                 .offset_lines = (bytes[3] & kOffsetLine) != 0});
 }
 void CommandBufferBindMultisampleState(Nvn& nvn, Address buffer, Address state) {
     // Multisampling (on by default) does nothing with single-sample targets.

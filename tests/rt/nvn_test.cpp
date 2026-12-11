@@ -1785,10 +1785,10 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
     Call("nvnCommandBufferBindUniformBuffer", {commands, 1, 3, kPoolStorage + 0x200, 0x100});
     Call("nvnCommandBufferSetViewport", {commands, 1, 2, 3, 4});
     Call("nvnCommandBufferSetScissor", {commands, 5, 6, 7, 8});
-    EXPECT_EQ(Stops("nvnCommandBufferDrawArrays", {commands, 5, 0, 3}),
-              "[nvn] nvnCommandBufferDrawArrays: draw primitive 5 is not handled yet");
+    EXPECT_EQ(Stops("nvnCommandBufferDrawArrays", {commands, 0, 0, 3}),
+              "[nvn] nvnCommandBufferDrawArrays: draw primitive 0 is not handled yet");
     Call("nvnCommandBufferDrawArrays", {commands, 4, 6, 9});
-    Call("nvnCommandBufferDrawArraysInstanced", {commands, 4, 0, 3, 2, 5});  // 5 instances from 2
+    Call("nvnCommandBufferDrawArraysInstanced", {commands, 5, 0, 3, 2, 5});  // a strip, 5 instances from 2
     const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
 
     nvn::State& state = nvn_->state();
@@ -1819,6 +1819,8 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
     EXPECT_EQ(std::get<biwa::gpu::Draw>(list[6]).first, 6U);
     EXPECT_EQ(std::get<biwa::gpu::Draw>(list[6]).count, 9U);
     EXPECT_EQ(std::get<biwa::gpu::Draw>(list[6]).instances, 1U);
+    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[6]).primitive, biwa::gpu::Primitive::kTriangles);
+    EXPECT_EQ(std::get<biwa::gpu::Draw>(list[7]).primitive, biwa::gpu::Primitive::kTriangleStrip);
     EXPECT_EQ(std::get<biwa::gpu::Draw>(list[7]).count, 3U);
     EXPECT_EQ(std::get<biwa::gpu::Draw>(list[7]).instances, 5U);
     EXPECT_EQ(std::get<biwa::gpu::Draw>(list[7]).first_instance, 2U);
@@ -2121,7 +2123,7 @@ TEST_F(NvnTest, RecordsNothingForDebugGroups) {
 }
 
 // Culling as a polygon state sets it: the faces culled and the front face, NVN's; and whether filled
-// polygons' depths are offset (FILL, 4, of the offset enables; POINT and LINE do not matter).
+// polygons' and lines' depths are offset (FILL, 4, and LINE, 2, of the offset enables).
 TEST_F(NvnTest, RecordsCulling) {
     const std::uint64_t device = Device();
     const std::uint64_t commands = At(0x100);
@@ -2143,7 +2145,9 @@ TEST_F(NvnTest, RecordsCulling) {
     ASSERT_EQ(list.size(), 4U);
     EXPECT_FALSE(std::get<biwa::gpu::SetCullState>(list[0]).offset);
     EXPECT_FALSE(std::get<biwa::gpu::SetCullState>(list[2]).offset);
+    EXPECT_TRUE(std::get<biwa::gpu::SetCullState>(list[2]).offset_lines);
     EXPECT_TRUE(std::get<biwa::gpu::SetCullState>(list[3]).offset);
+    EXPECT_FALSE(std::get<biwa::gpu::SetCullState>(list[3]).offset_lines);
     const auto& defaults = std::get<biwa::gpu::SetCullState>(list[0]);
     EXPECT_EQ(defaults.cull, biwa::gpu::CullFace::kNone);
     EXPECT_TRUE(defaults.front_counter_clockwise);
