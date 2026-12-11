@@ -567,6 +567,15 @@ enum class CullFace : std::uint8_t { kNone, kFront, kBack, kFrontAndBack };
 struct SetCullState {
     CullFace cull = CullFace::kNone;
     bool front_counter_clockwise = true;
+    bool offset = false;  // whether filled polygons' depths are offset, as SetDepthBias says
+};
+// How far filled polygons' depths are offset, where SetCullState offsets them (GL's polygon offset):
+// `constant` times the depth target's smallest step plus `slope` times the polygon's depth slope,
+// clamped to `clamp` (0 for no clamp; needs the device's depthBiasClamp).
+struct SetDepthBias {
+    float constant = 0.0F;
+    float slope = 0.0F;
+    float clamp = 0.0F;
 };
 // The depths the viewport maps the near and far planes to, each in [0, 1].
 struct SetDepthRange {
@@ -670,8 +679,8 @@ using Command =
     std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer, ClearTexture,
                  BlitTexture, Barrier, BindProgram, BindUniformBuffer, BindStorageBuffer, BindTexture, BindImage,
                  SetViewport, SetDepthRange, SetDepthState, SetStencilState, SetStencilValue, SetCullState,
-                 SetBlendEnables, SetBlendFunction, SetBlendColor, SetScissor, SetVertexAttributes, SetVertexStreams,
-                 BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
+                 SetDepthBias, SetBlendEnables, SetBlendFunction, SetBlendColor, SetScissor, SetVertexAttributes,
+                 SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

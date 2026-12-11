@@ -48,10 +48,11 @@ struct Core {
     // Depth-stencil textures' format: D24S8 where the device renders to it, else D32FS8 (every
     // device renders to one of the two).
     VkFormat depth_stencil_format = VK_FORMAT_D24_UNORM_S8_UINT;
-    bool bc = false;              // samples BC-compressed textures (textureCompressionBC)
-    float max_anisotropy = 1.0F;  // samplerAnisotropy's limit, or 1 without it
-    bool storage_images = false;  // stores to images without a format (shaderStorageImageWriteWithoutFormat)
-    bool mirror_clamp = false;    // samples with mirror-clamp-to-edge wrap (samplerMirrorClampToEdge)
+    bool bc = false;                // samples BC-compressed textures (textureCompressionBC)
+    float max_anisotropy = 1.0F;    // samplerAnisotropy's limit, or 1 without it
+    bool storage_images = false;    // stores to images without a format (shaderStorageImageWriteWithoutFormat)
+    bool mirror_clamp = false;      // samples with mirror-clamp-to-edge wrap (samplerMirrorClampToEdge)
+    bool depth_bias_clamp = false;  // clamps polygon offsets (depthBiasClamp)
     FloatControls float_controls;
     std::map<SamplerDesc, VkSampler> samplers;  // made as draws need them, under the device's lock
 
@@ -194,6 +195,7 @@ struct Device::Impl {
         std::shared_ptr<Texture> depth_target;
         SetDepthState depth;
         SetCullState cull;
+        SetDepthBias depth_bias;
         SetStencilState stencil;
         std::array<std::uint32_t, 2> stencil_compare_mask = {0xFF, 0xFF};  // front, back
         std::array<std::uint32_t, 2> stencil_write_mask = {0xFF, 0xFF};

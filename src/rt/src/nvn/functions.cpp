@@ -2572,8 +2572,13 @@ void CommandBufferSetBlendColor(Nvn& nvn, Address buffer, Address color) {
     const Lock lock(StateOf(nvn).mutex);
     Recording(StateOf(nvn), buffer, kFunction).commands.emplace_back(gpu::SetBlendColor{.color = rgba});
 }
-void CommandBufferSetPolygonOffsetClamp(Nvn& nvn, Address buffer, float /*factor*/, float /*units*/, float /*clamp*/) {
-    Unsupported(nvn, buffer, false, "nvnCommandBufferSetPolygonOffsetClamp", "");
+// Polygon offsets as GL's: `factor` times the depth slope plus `units` of the depth target's
+// smallest step, clamped to `clamp`.
+void CommandBufferSetPolygonOffsetClamp(Nvn& nvn, Address buffer, float factor, float units, float clamp) {
+    constexpr std::string_view kFunction = "nvnCommandBufferSetPolygonOffsetClamp";
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, kFunction)
+        .commands.emplace_back(gpu::SetDepthBias{.constant = units, .slope = factor, .clamp = clamp});
 }
 // NVNcopyRegion: x, y, z, width, height, depth.
 struct CopyRegion {
@@ -3206,14 +3211,17 @@ void CommandBufferBindPolygonState(Nvn& nvn, Address buffer, Address state) {
     constexpr std::string_view kFunction = "nvnCommandBufferBindPolygonState";
     const auto bytes = Load<std::array<std::uint8_t, 4>>(state);
     Unsupported(nvn, buffer, bytes[2] != kPolygonModeFill, kFunction, "polygons other than filled ones");
-    Unsupported(nvn, buffer, bytes[3] != 0, kFunction, "polygon offsets");
     if (bytes[0] > 3 || bytes[1] > 1) {
         Stop(std::format("{}: faces culled {}, front face {}", kFunction, bytes[0], bytes[1]));
     }
+    // Polygon offset enables (NVNpolygonOffsetEnable): POINT 1, LINE 2, FILL 4; only filled
+    // polygons are drawn, so only FILL matters.
+    constexpr std::uint8_t kOffsetFill = 4;
     const Lock lock(StateOf(nvn).mutex);
     Recording(StateOf(nvn), buffer, kFunction)
         .commands.emplace_back(gpu::SetCullState{.cull = static_cast<gpu::CullFace>(bytes[0]),
-                                                 .front_counter_clockwise = bytes[1] == kFrontFaceCcw});
+                                                 .front_counter_clockwise = bytes[1] == kFrontFaceCcw,
+                                                 .offset = (bytes[3] & kOffsetFill) != 0});
 }
 void CommandBufferBindMultisampleState(Nvn& nvn, Address buffer, Address state) {
     // Multisampling (on by default) does nothing with single-sample targets.

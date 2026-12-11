@@ -2115,7 +2115,8 @@ TEST_F(NvnTest, RecordsNothingForDebugGroups) {
               "[nvn] nvnCommandBufferPopDebugGroup: the command buffer is not recording");
 }
 
-// Culling as a polygon state sets it: the faces culled and the front face, NVN's.
+// Culling as a polygon state sets it: the faces culled and the front face, NVN's; and whether filled
+// polygons' depths are offset (FILL, 4, of the offset enables; POINT and LINE do not matter).
 TEST_F(NvnTest, RecordsCulling) {
     const std::uint64_t device = Device();
     const std::uint64_t commands = At(0x100);
@@ -2127,10 +2128,17 @@ TEST_F(NvnTest, RecordsCulling) {
     Call("nvnPolygonStateSetCullFace", {state, 2});   // BACK
     Call("nvnPolygonStateSetFrontFace", {state, 0});  // CW
     Call("nvnCommandBufferBindPolygonState", {commands, state});
+    Call("nvnPolygonStateSetPolygonOffsetEnables", {state, 3});  // POINT | LINE
+    Call("nvnCommandBufferBindPolygonState", {commands, state});
+    Call("nvnPolygonStateSetPolygonOffsetEnables", {state, 4});  // FILL
+    Call("nvnCommandBufferBindPolygonState", {commands, state});
     const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
 
     const std::vector<biwa::gpu::Command>& list = nvn_->state().lists.at(handle)->commands;
-    ASSERT_EQ(list.size(), 2U);
+    ASSERT_EQ(list.size(), 4U);
+    EXPECT_FALSE(std::get<biwa::gpu::SetCullState>(list[0]).offset);
+    EXPECT_FALSE(std::get<biwa::gpu::SetCullState>(list[2]).offset);
+    EXPECT_TRUE(std::get<biwa::gpu::SetCullState>(list[3]).offset);
     const auto& defaults = std::get<biwa::gpu::SetCullState>(list[0]);
     EXPECT_EQ(defaults.cull, biwa::gpu::CullFace::kNone);
     EXPECT_TRUE(defaults.front_counter_clockwise);
@@ -2235,7 +2243,7 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     nvn::State& state = nvn_->state();
     const auto& game_pool = state.Get<nvn::MemoryPool>(nvn::Kind::kMemoryPool, pool, "test").gpu;
     const std::vector<biwa::gpu::Command>& list = state.lists.at(handle)->commands;
-    ASSERT_EQ(list.size(), 18U);
+    ASSERT_EQ(list.size(), 19U);
     const auto& set = std::get<biwa::gpu::SetVertexAttributes>(list[0]).attributes;
     ASSERT_EQ(set.size(), 3U);
     EXPECT_EQ(set[0], (biwa::gpu::VertexAttribute{
@@ -2284,7 +2292,11 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     std::array<float, 4> blend_color{};
     std::memcpy(blend_color.data(), sem_host(rectangles), sizeof blend_color);
     EXPECT_EQ(std::get<biwa::gpu::SetBlendColor>(list[14]).color, blend_color);
-    for (std::size_t i = 15; i < 18; ++i) {
+    const auto& bias = std::get<biwa::gpu::SetDepthBias>(list[15]);  // factor 1, units 2, clamp 3
+    EXPECT_EQ(bias.slope, 1.0F);
+    EXPECT_EQ(bias.constant, 2.0F);
+    EXPECT_EQ(bias.clamp, 3.0F);
+    for (std::size_t i = 16; i < 19; ++i) {
         EXPECT_EQ(std::get<biwa::gpu::SetStencilValue>(list[i]).value, 0xFFU);
     }
 

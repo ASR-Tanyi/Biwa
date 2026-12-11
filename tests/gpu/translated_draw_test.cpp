@@ -394,6 +394,53 @@ TEST_F(TranslatedDrawTest, TestsDepthAgainstADepthStencilTarget) {
     EXPECT_FALSE(Submit({SetRenderTargets{.colors = {depth}}}));
 }
 
+// Polygon offsets: a red quad over the whole target at depth 0.5, then a green one at the same depth
+// with the depth test LESS, drawn only where its depths are offset toward the viewer: by 1000 of the
+// depth target's smallest steps, not when offsets are off, not when the offset is clamped to almost
+// nothing, and not by a slope factor alone (the quad is flat).
+TEST_F(TranslatedDrawTest, OffsetsPolygonDepths) {
+    const std::shared_ptr<Program> green = MakeProgram(3, kGreenConstants);
+    ASSERT_TRUE(green);
+    Put(kGreenConstants, std::array<float, 4>{0.0F, 1.0F, 0.0F, 1.0F});
+    Put(kVertices, std::array<float, 12>{-1.0F, -1.0F, 0.5F, 1.0F, -1.0F, 0.5F, -1.0F, 1.0F, 0.5F, 1.0F, 1.0F, 0.5F});
+    const auto depth = std::make_shared<Texture>(
+        biwa::gpu::TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
+    const DrawIndexed quad{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices};
+    const auto drawn = [&](bool offset, biwa::gpu::SetDepthBias bias) {
+        const biwa::Result<std::uint64_t> number = Submit({
+            SetRenderTargets{.colors = {texture_}, .depth_stencil = depth},
+            ClearColor{.color = {0.0F, 0.0F, 1.0F, 1.0F}, .mask = 0xF},
+            biwa::gpu::ClearDepthStencil{.depth = 1.0F},
+            SetViewport{.width = kSize, .height = kSize},
+            SetScissor{.width = kSize, .height = kSize},
+            SetVertexAttributes{.attributes = {{.location = 0, .format = VertexFormat::kFloat3}}},
+            SetVertexStreams{.streams = {{.stride = 12}}},
+            BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = 48},
+            biwa::gpu::SetDepthState{.test = true, .write = true, .compare = biwa::gpu::CompareOp::kLess},
+            biwa::gpu::SetCullState{},
+            biwa::gpu::SetDepthBias{},
+            BindProgram{.program = MakeProgram(3, kConstants)},
+            quad,
+            biwa::gpu::SetCullState{.offset = offset},
+            bias,
+            BindProgram{.program = green},
+            quad,
+            CopyTextureToBuffer{
+                .texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback},
+        });
+        EXPECT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->WaitFor(number.value_or(0), kForever).value_or(Device::Wait::kTimedOut),
+                  Device::Wait::kDone);
+        EXPECT_EQ(Texel(0, 0), Texel(kSize - 1, kSize - 1));
+        return Texel(0, 0);
+    };
+    EXPECT_EQ(drawn(false, {}), kRedTexel);
+    EXPECT_EQ(drawn(true, {.constant = -1000.0F}), kGreenTexel);
+    EXPECT_EQ(drawn(false, {.constant = -1000.0F}), kRedTexel);
+    EXPECT_EQ(drawn(true, {.constant = -1000.0F, .clamp = -1e-12F}), kRedTexel);
+    EXPECT_EQ(drawn(true, {.slope = -1000.0F}), kRedTexel);
+}
+
 TEST_F(TranslatedDrawTest, RefusesDrawsWithoutTheVerticesTheProgramReads) {
     const auto refused = [&](std::vector<biwa::gpu::Command> commands) {
         const biwa::Result<std::uint64_t> number = Submit(std::move(commands));

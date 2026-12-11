@@ -492,7 +492,7 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) 
     const VkPipelineDepthStencilStateCreateInfo depth_stencil{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     static_assert(static_cast<VkStencilOp>(StencilOp::kDecrementAndWrap) == VK_STENCIL_OP_DECREMENT_AND_WRAP);
-    constexpr std::array<VkDynamicState, 13> kDynamic = {VK_DYNAMIC_STATE_VIEWPORT,
+    constexpr std::array<VkDynamicState, 15> kDynamic = {VK_DYNAMIC_STATE_VIEWPORT,
                                                          VK_DYNAMIC_STATE_SCISSOR,
                                                          VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
                                                          VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
@@ -504,7 +504,9 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) 
                                                          VK_DYNAMIC_STATE_STENCIL_OP,
                                                          VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
                                                          VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
-                                                         VK_DYNAMIC_STATE_STENCIL_REFERENCE};
+                                                         VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+                                                         VK_DYNAMIC_STATE_DEPTH_BIAS,
+                                                         VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE};
     const VkPipelineDynamicStateCreateInfo dynamic{.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
                                                    .dynamicStateCount = static_cast<std::uint32_t>(kDynamic.size()),
                                                    .pDynamicStates = kDynamic.data()};

@@ -434,6 +434,14 @@ class Translator {
         return {};
     }
 
+    Status Do(const SetDepthBias& set, int /*depth*/) {
+        if (set.clamp != 0.0F && !impl_.core->depth_bias_clamp) {
+            return Fail(Errc::kUnsupported, "a clamped polygon offset, which the device does not clamp");
+        }
+        impl_.state.depth_bias = set;
+        return {};
+    }
+
     Status Do(const SetBlendEnables& set, int /*depth*/) {
         if ((set.targets >> kColorTargets) != 0) {
             return Fail(Errc::kInvalidArgument, std::format("blending of colour targets {:#x}", set.targets));
@@ -1261,6 +1269,8 @@ class Translator {
         constexpr std::array<VkCullModeFlags, 4> kCull = {VK_CULL_MODE_NONE, VK_CULL_MODE_FRONT_BIT,
                                                           VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_AND_BACK};
         vk_.vkCmdSetCullMode(commands_, kCull.at(static_cast<std::size_t>(state.cull.cull)));
+        vk_.vkCmdSetDepthBiasEnable(commands_, state.cull.offset ? VK_TRUE : VK_FALSE);
+        vk_.vkCmdSetDepthBias(commands_, state.depth_bias.constant, state.depth_bias.clamp, state.depth_bias.slope);
         vk_.vkCmdSetBlendConstants(commands_, state.blend_color.data());
         // NVN's counter-clockwise, on the same rows, is clockwise in Vulkan's framebuffer coordinates.
         vk_.vkCmdSetFrontFace(

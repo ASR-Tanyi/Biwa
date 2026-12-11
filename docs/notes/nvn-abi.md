@@ -197,7 +197,12 @@ function (`NVNstencilFunc`, the same order) and fail, depth-fail and depth-pass 
 order from 1); `nvnCommandBufferSetStencilValueMask`, `SetStencilMask` and `SetStencilRef` set a
 face's compare mask, write mask and reference (`NVNface` 1–3); `nvnCommandBufferBindPolygonState`
 culls faces (`NVNface` `NONE` 0, `FRONT` 1, `BACK` 2, `FRONT_AND_BACK` 3) with the front face
-`NVNfrontFace` (`CW` 0, `CCW` 1) as GL winds it in the lower-left origin's window coordinates.
+`NVNfrontFace` (`CW` 0, `CCW` 1) as GL winds it in the lower-left origin's window coordinates,
+and offsets filled polygons' depths where its `NVNpolygonOffsetEnable` has `FILL` (4; `POINT` 1 and
+`LINE` 2 do not matter, as only filled polygons are drawn) by what
+`nvnCommandBufferSetPolygonOffsetClamp(factor, units, clamp)` sets, GL's polygon offset (Vulkan's
+depth bias: units of the depth target's smallest step, which on a device rendering D24S8 as D32FS8
+is a float's step at the polygon's depth, not D24's).
 `nvnCommandBufferBindColorState` sets the colour targets blended into, and
 `nvnCommandBufferBindBlendState` one target's blending: `NVNblendFunc` `ZERO` 1 …
 `SRC_ALPHA_SATURATE` 11 and the constant colour's `CONSTANT_COLOR` 0x61 … `ONE_MINUS_CONSTANT_ALPHA`
@@ -206,10 +211,9 @@ culls faces (`NVNface` `NONE` 0, `FRONT` 1, `BACK` 2, `FRONT_AND_BACK` 3) with t
 and `InsertDebugMarker`, static, dynamic or plain) record nothing. Fixed-function state Biwa does not draw with yet
 records nothing while it is off and stops when it is on: the second source's blend functions
 (0x10–0x13) and advanced blend modes, channel masks other than all channels,
-polygon modes other than fill and polygon offsets, alpha to coverage, coverage to colour,
-programmable sample locations, multisampled targets, the depth bounds test, depth clamping,
-rasterizer discard and conservative rasterization. The polygon offset clamp matters only while
-polygon offsets are on, and is not read yet.
+polygon modes other than fill, alpha to coverage, coverage to colour, programmable sample
+locations, multisampled targets, the depth bounds test, depth clamping, rasterizer discard and
+conservative rasterization.
 
 ## Constant buffers (P6.2)
 
