@@ -630,35 +630,64 @@ void TextureBuilderSetStorage(Nvn& /*nvn*/, Address builder, Address pool, std::
 struct FormatInfo {
     std::uint32_t nvn = 0;
     gpu::Format gpu = gpu::Format::kRgba8Unorm;
-    std::uint32_t block = 1;  // texels each way
+    std::uint32_t block = 1;  // texels across, and down unless `block_down` says otherwise
     std::uint32_t bytes = 4;
+    std::uint32_t block_down = 0;
 };
 constexpr auto kFormats = std::to_array<FormatInfo>({
-    {.nvn = 1, .gpu = gpu::Format::kR8Unorm, .bytes = 1},                    // R8
-    {.nvn = 10, .gpu = gpu::Format::kR32Float},                              // R32F
-    {.nvn = 13, .gpu = gpu::Format::kRg8Unorm, .bytes = 2},                  // RG8
-    {.nvn = 46, .gpu = gpu::Format::kRgba32Float, .bytes = 16},              // RGBA32F
-    {.nvn = 37, .gpu = gpu::Format::kRgba8Unorm},                            // RGBA8
-    {.nvn = 53, .gpu = gpu::Format::kDepth24Stencil8},                       // DEPTH24_STENCIL8
-    {.nvn = 56, .gpu = gpu::Format::kRgba8Srgb},                             // RGBA8_SRGB
-    {.nvn = 60, .gpu = gpu::Format::kR5G6B5Unorm, .bytes = 2},               // RGB565
-    {.nvn = 63, .gpu = gpu::Format::kR11G11B10Float},                        // R11G11B10F
-    {.nvn = 65, .gpu = gpu::Format::kBc1RgbUnorm, .block = 4, .bytes = 8},   // RGB_DXT1
-    {.nvn = 66, .gpu = gpu::Format::kBc1RgbaUnorm, .block = 4, .bytes = 8},  // RGBA_DXT1
-    {.nvn = 67, .gpu = gpu::Format::kBc2Unorm, .block = 4, .bytes = 16},     // RGBA_DXT3
-    {.nvn = 68, .gpu = gpu::Format::kBc3Unorm, .block = 4, .bytes = 16},     // RGBA_DXT5
-    {.nvn = 69, .gpu = gpu::Format::kBc1RgbSrgb, .block = 4, .bytes = 8},    // RGB_DXT1_SRGB
-    {.nvn = 70, .gpu = gpu::Format::kBc1RgbaSrgb, .block = 4, .bytes = 8},   // RGBA_DXT1_SRGB
-    {.nvn = 71, .gpu = gpu::Format::kBc2Srgb, .block = 4, .bytes = 16},      // RGBA_DXT3_SRGB
-    {.nvn = 72, .gpu = gpu::Format::kBc3Srgb, .block = 4, .bytes = 16},      // RGBA_DXT5_SRGB
-    {.nvn = 73, .gpu = gpu::Format::kBc4Unorm, .block = 4, .bytes = 8},      // RGTC1_UNORM
-    {.nvn = 74, .gpu = gpu::Format::kBc4Snorm, .block = 4, .bytes = 8},      // RGTC1_SNORM
-    {.nvn = 75, .gpu = gpu::Format::kBc5Unorm, .block = 4, .bytes = 16},     // RGTC2_UNORM
-    {.nvn = 76, .gpu = gpu::Format::kBc5Snorm, .block = 4, .bytes = 16},     // RGTC2_SNORM
-    {.nvn = 77, .gpu = gpu::Format::kBc7Unorm, .block = 4, .bytes = 16},     // BPTC_UNORM
-    {.nvn = 78, .gpu = gpu::Format::kBc7Srgb, .block = 4, .bytes = 16},      // BPTC_UNORM_SRGB
-    {.nvn = 79, .gpu = gpu::Format::kBc6hSfloat, .block = 4, .bytes = 16},   // BPTC_SFLOAT
-    {.nvn = 80, .gpu = gpu::Format::kBc6hUfloat, .block = 4, .bytes = 16},   // BPTC_UFLOAT
+    {.nvn = 1, .gpu = gpu::Format::kR8Unorm, .bytes = 1},                                      // R8
+    {.nvn = 10, .gpu = gpu::Format::kR32Float},                                                // R32F
+    {.nvn = 13, .gpu = gpu::Format::kRg8Unorm, .bytes = 2},                                    // RG8
+    {.nvn = 46, .gpu = gpu::Format::kRgba32Float, .bytes = 16},                                // RGBA32F
+    {.nvn = 37, .gpu = gpu::Format::kRgba8Unorm},                                              // RGBA8
+    {.nvn = 53, .gpu = gpu::Format::kDepth24Stencil8},                                         // DEPTH24_STENCIL8
+    {.nvn = 56, .gpu = gpu::Format::kRgba8Srgb},                                               // RGBA8_SRGB
+    {.nvn = 60, .gpu = gpu::Format::kR5G6B5Unorm, .bytes = 2},                                 // RGB565
+    {.nvn = 63, .gpu = gpu::Format::kR11G11B10Float},                                          // R11G11B10F
+    {.nvn = 65, .gpu = gpu::Format::kBc1RgbUnorm, .block = 4, .bytes = 8},                     // RGB_DXT1
+    {.nvn = 66, .gpu = gpu::Format::kBc1RgbaUnorm, .block = 4, .bytes = 8},                    // RGBA_DXT1
+    {.nvn = 67, .gpu = gpu::Format::kBc2Unorm, .block = 4, .bytes = 16},                       // RGBA_DXT3
+    {.nvn = 68, .gpu = gpu::Format::kBc3Unorm, .block = 4, .bytes = 16},                       // RGBA_DXT5
+    {.nvn = 69, .gpu = gpu::Format::kBc1RgbSrgb, .block = 4, .bytes = 8},                      // RGB_DXT1_SRGB
+    {.nvn = 70, .gpu = gpu::Format::kBc1RgbaSrgb, .block = 4, .bytes = 8},                     // RGBA_DXT1_SRGB
+    {.nvn = 71, .gpu = gpu::Format::kBc2Srgb, .block = 4, .bytes = 16},                        // RGBA_DXT3_SRGB
+    {.nvn = 72, .gpu = gpu::Format::kBc3Srgb, .block = 4, .bytes = 16},                        // RGBA_DXT5_SRGB
+    {.nvn = 73, .gpu = gpu::Format::kBc4Unorm, .block = 4, .bytes = 8},                        // RGTC1_UNORM
+    {.nvn = 74, .gpu = gpu::Format::kBc4Snorm, .block = 4, .bytes = 8},                        // RGTC1_SNORM
+    {.nvn = 75, .gpu = gpu::Format::kBc5Unorm, .block = 4, .bytes = 16},                       // RGTC2_UNORM
+    {.nvn = 76, .gpu = gpu::Format::kBc5Snorm, .block = 4, .bytes = 16},                       // RGTC2_SNORM
+    {.nvn = 77, .gpu = gpu::Format::kBc7Unorm, .block = 4, .bytes = 16},                       // BPTC_UNORM
+    {.nvn = 78, .gpu = gpu::Format::kBc7Srgb, .block = 4, .bytes = 16},                        // BPTC_UNORM_SRGB
+    {.nvn = 79, .gpu = gpu::Format::kBc6hSfloat, .block = 4, .bytes = 16},                     // BPTC_SFLOAT
+    {.nvn = 80, .gpu = gpu::Format::kBc6hUfloat, .block = 4, .bytes = 16},                     // BPTC_UFLOAT
+    {.nvn = 121, .gpu = gpu::Format::kAstcUnorm, .block = 4, .bytes = 16},                     // RGBA_ASTC_4x4
+    {.nvn = 122, .gpu = gpu::Format::kAstcUnorm, .block = 5, .bytes = 16, .block_down = 4},    // RGBA_ASTC_5x4
+    {.nvn = 123, .gpu = gpu::Format::kAstcUnorm, .block = 5, .bytes = 16},                     // RGBA_ASTC_5x5
+    {.nvn = 124, .gpu = gpu::Format::kAstcUnorm, .block = 6, .bytes = 16, .block_down = 5},    // RGBA_ASTC_6x5
+    {.nvn = 125, .gpu = gpu::Format::kAstcUnorm, .block = 6, .bytes = 16},                     // RGBA_ASTC_6x6
+    {.nvn = 126, .gpu = gpu::Format::kAstcUnorm, .block = 8, .bytes = 16, .block_down = 5},    // RGBA_ASTC_8x5
+    {.nvn = 127, .gpu = gpu::Format::kAstcUnorm, .block = 8, .bytes = 16, .block_down = 6},    // RGBA_ASTC_8x6
+    {.nvn = 128, .gpu = gpu::Format::kAstcUnorm, .block = 8, .bytes = 16},                     // RGBA_ASTC_8x8
+    {.nvn = 129, .gpu = gpu::Format::kAstcUnorm, .block = 10, .bytes = 16, .block_down = 5},   // RGBA_ASTC_10x5
+    {.nvn = 130, .gpu = gpu::Format::kAstcUnorm, .block = 10, .bytes = 16, .block_down = 6},   // RGBA_ASTC_10x6
+    {.nvn = 131, .gpu = gpu::Format::kAstcUnorm, .block = 10, .bytes = 16, .block_down = 8},   // RGBA_ASTC_10x8
+    {.nvn = 132, .gpu = gpu::Format::kAstcUnorm, .block = 10, .bytes = 16},                    // RGBA_ASTC_10x10
+    {.nvn = 133, .gpu = gpu::Format::kAstcUnorm, .block = 12, .bytes = 16, .block_down = 10},  // RGBA_ASTC_12x10
+    {.nvn = 134, .gpu = gpu::Format::kAstcUnorm, .block = 12, .bytes = 16},                    // RGBA_ASTC_12x12
+    {.nvn = 135, .gpu = gpu::Format::kAstcSrgb, .block = 4, .bytes = 16},                      // RGBA_ASTC_4x4_SRGB
+    {.nvn = 136, .gpu = gpu::Format::kAstcSrgb, .block = 5, .bytes = 16, .block_down = 4},     // RGBA_ASTC_5x4_SRGB
+    {.nvn = 137, .gpu = gpu::Format::kAstcSrgb, .block = 5, .bytes = 16},                      // RGBA_ASTC_5x5_SRGB
+    {.nvn = 138, .gpu = gpu::Format::kAstcSrgb, .block = 6, .bytes = 16, .block_down = 5},     // RGBA_ASTC_6x5_SRGB
+    {.nvn = 139, .gpu = gpu::Format::kAstcSrgb, .block = 6, .bytes = 16},                      // RGBA_ASTC_6x6_SRGB
+    {.nvn = 140, .gpu = gpu::Format::kAstcSrgb, .block = 8, .bytes = 16, .block_down = 5},     // RGBA_ASTC_8x5_SRGB
+    {.nvn = 141, .gpu = gpu::Format::kAstcSrgb, .block = 8, .bytes = 16, .block_down = 6},     // RGBA_ASTC_8x6_SRGB
+    {.nvn = 142, .gpu = gpu::Format::kAstcSrgb, .block = 8, .bytes = 16},                      // RGBA_ASTC_8x8_SRGB
+    {.nvn = 143, .gpu = gpu::Format::kAstcSrgb, .block = 10, .bytes = 16, .block_down = 5},    // RGBA_ASTC_10x5_SRGB
+    {.nvn = 144, .gpu = gpu::Format::kAstcSrgb, .block = 10, .bytes = 16, .block_down = 6},    // RGBA_ASTC_10x6_SRGB
+    {.nvn = 145, .gpu = gpu::Format::kAstcSrgb, .block = 10, .bytes = 16, .block_down = 8},    // RGBA_ASTC_10x8_SRGB
+    {.nvn = 146, .gpu = gpu::Format::kAstcSrgb, .block = 10, .bytes = 16},                     // RGBA_ASTC_10x10_SRGB
+    {.nvn = 147, .gpu = gpu::Format::kAstcSrgb, .block = 12, .bytes = 16, .block_down = 10},   // RGBA_ASTC_12x10_SRGB
+    {.nvn = 148, .gpu = gpu::Format::kAstcSrgb, .block = 12, .bytes = 16},                     // RGBA_ASTC_12x12_SRGB
 });
 // An NVN format Biwa knows; stops at any other.
 const FormatInfo& FormatOf(std::uint32_t format, std::string_view function) {
@@ -699,9 +728,14 @@ gpu::BlockLinear BlockLinearOf(const TextureSettings& settings, std::string_view
                              function, settings.target, settings.levels, settings.width, settings.height,
                              settings.format, settings.stride));
         }
-        return {.width = settings.width, .height = settings.height, .block = format.block, .bytes = format.bytes};
+        return {.width = settings.width,
+                .height = settings.height,
+                .block = format.block,
+                .bytes = format.bytes,
+                .block_down = format.block_down};
     }
-    const std::uint64_t rows = (settings.height + format.block - 1) / format.block;
+    const std::uint32_t down = format.block_down != 0 ? format.block_down : format.block;
+    const std::uint64_t rows = (settings.height + down - 1) / down;
     return {.width = settings.width,
             .height = settings.height,
             .levels = std::max(settings.levels, 1U),
@@ -712,13 +746,15 @@ gpu::BlockLinear BlockLinearOf(const TextureSettings& settings, std::string_view
                                 ? static_cast<std::uint8_t>(settings.packaged_block_height - 1)
                                 : gpu::FitBlockHeight(kMaxBlockHeight, rows),
             .depth = volume ? std::max(settings.depth, 1U) : 1U,
-            .block_depth = volume ? gpu::FitBlockDepth(kMaxBlockDepth, std::max(settings.depth, 1U)) : std::uint8_t{0}};
+            .block_depth = volume ? gpu::FitBlockDepth(kMaxBlockDepth, std::max(settings.depth, 1U)) : std::uint8_t{0},
+            .block_down = format.block_down};
 }
 std::uint64_t TextureStorageSize(const TextureSettings& settings, std::string_view function) {
     const gpu::BlockLinear layout = BlockLinearOf(settings, function);
     if ((settings.flags & kLinearFlag) != 0) {
-        return AlignUp(std::uint64_t{settings.stride} * ((layout.height + layout.block - 1) / layout.block),
-                       kTextureAlignment);
+        return AlignUp(
+            std::uint64_t{settings.stride} * ((layout.height + gpu::BlockDown(layout) - 1) / gpu::BlockDown(layout)),
+            kTextureAlignment);
     }
     return AlignUp(gpu::LayoutOf(layout).size, kTextureAlignment);
 }
@@ -2521,7 +2557,8 @@ void WriteTexels(Nvn& nvn, Address texture, Address view, Address region, Addres
     }
     const gpu::TextureStorage& storage = *target.gpu->storage();
     const gpu::BlockLinear& tiled = storage.layout;
-    const std::uint32_t block = tiled.block;
+    const std::uint32_t block = tiled.block;  // texels across a format block
+    const std::uint32_t down = gpu::BlockDown(tiled);
     const bool volume = tiled.depth > 1 || target.settings.target == kTarget3D;
     const auto past = [&] {
         Stop(std::format(
@@ -2536,7 +2573,7 @@ void WriteTexels(Nvn& nvn, Address texture, Address view, Address region, Addres
     const auto y = static_cast<std::uint32_t>(copy.y);
     const auto z = static_cast<std::uint32_t>(copy.z);
     const auto images = static_cast<std::uint32_t>(copy.depth);
-    if (x % block != 0 || y % block != 0 || level >= tiled.levels ||
+    if (x % block != 0 || y % down != 0 || level >= tiled.levels ||
         (!volume && std::uint64_t{base_layer} + z + images > tiled.layers)) {
         past();
     }
@@ -2544,7 +2581,7 @@ void WriteTexels(Nvn& nvn, Address texture, Address view, Address region, Addres
         Stop(std::format("{}: row stride {}, image stride {}", function, row_stride, image_stride));
     }
     const std::uint64_t columns = (static_cast<std::uint64_t>(copy.width) + block - 1) / block;
-    const std::uint64_t rows = (static_cast<std::uint64_t>(copy.height) + block - 1) / block;
+    const std::uint64_t rows = (static_cast<std::uint64_t>(copy.height) + down - 1) / down;
     const std::uint64_t row_bytes = columns * tiled.bytes;
     const std::uint64_t row_step = row_stride != 0 ? static_cast<std::uint64_t>(row_stride) : row_bytes;
     const std::uint64_t image_step = image_stride != 0 ? static_cast<std::uint64_t>(image_stride) : row_step * rows;
@@ -2564,19 +2601,19 @@ void WriteTexels(Nvn& nvn, Address texture, Address view, Address region, Addres
     if (storage.pitch != 0) {  // a linear texture's rows, a pitch apart (one level, one layer)
         const std::uint64_t start = (std::uint64_t{x} / block * tiled.bytes);
         const std::uint64_t texture_columns = (tiled.width + block - 1) / block;
-        const std::uint64_t texture_rows = (tiled.height + block - 1) / block;
-        if ((x / block) + columns > texture_columns || (y / block) + rows > texture_rows) {
+        const std::uint64_t texture_rows = (tiled.height + down - 1) / down;
+        if ((x / block) + columns > texture_columns || (y / down) + rows > texture_rows) {
             past();
         }
         for (std::uint64_t row = 0; row < rows; ++row) {
-            std::memcpy(bytes.data() + ((y / block) + row) * storage.pitch + start, linear.data() + (row * row_bytes),
+            std::memcpy(bytes.data() + ((y / down) + row) * storage.pitch + start, linear.data() + (row * row_bytes),
                         row_bytes);
         }
         return;
     }
     const gpu::Layout layout = gpu::LayoutOf(tiled);
     gpu::Region box{.x = x / block,
-                    .y = y / block,
+                    .y = y / down,
                     .width = static_cast<std::uint32_t>(columns),
                     .height = static_cast<std::uint32_t>(rows)};
     if (volume) {

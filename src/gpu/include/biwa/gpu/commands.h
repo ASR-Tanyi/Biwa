@@ -39,9 +39,12 @@ class Backing {
 // A texture's format. 4 bytes a texel: R, G, B, A in memory order (sRGB-encoded colour in
 // kRgba8Srgb; shaders read and write linear values), kR11G11B10Float's unsigned floats packed in
 // one 32-bit word, R in the low 11 bits, G in the next 11, B in the top 10, or depth and stencil
-// (kDepth24Stencil8). 2 bytes a texel: R, G (kRg8Unorm), or R, G, B packed in a 16-bit word, B in the low 5 bits, G in
-// the next 6, R in the top 5 (kR5G6B5Unorm). 1 byte a texel: R (kR8Unorm). Or blocks of 4 x 4 texels,
-// compressed as BC1 as BC1 to BC7 (Vulkan's BC formats of the same names).
+// (kDepth24Stencil8). 2 bytes a texel: R, G (kRg8Unorm), or R, G, B packed in a 16-bit word, B in
+// the low 5 bits, G in the next 6, R in the top 5 (kR5G6B5Unorm). 1 byte a texel: R (kR8Unorm). Or
+// blocks of 4 x 4 texels compressed as BC1 to BC7 (Vulkan's BC formats of the same names). Or
+// blocks of ASTC, 16 bytes each, of their storage's block size (`BlockLinear::block` texels across,
+// `BlockDown` down: 4 x 4 to 12 x 12), linear or sRGB-encoded (kAstcUnorm, kAstcSrgb), which the
+// device samples decoded to RGBA8.
 enum class Format : std::uint8_t {
     kRgba8Unorm,
     kRgba8Srgb,
@@ -68,6 +71,8 @@ enum class Format : std::uint8_t {
     kBc6hUfloat,
     kRg8Unorm,
     kR5G6B5Unorm,
+    kAstcUnorm,
+    kAstcSrgb,
 };
 
 // A texel's bytes in a format of single texels; 0 for a compressed format.
@@ -96,6 +101,8 @@ constexpr std::uint32_t TexelBytes(Format format) {
         case Format::kBc5Unorm:
         case Format::kBc6hSfloat:
         case Format::kBc6hUfloat:
+        case Format::kAstcUnorm:
+        case Format::kAstcSrgb:
             return 0;
         case Format::kRgba8Unorm:
         case Format::kRgba8Srgb:

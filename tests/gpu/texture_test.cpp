@@ -392,6 +392,38 @@ TEST_F(TextureTest, SamplesBc7Textures) {
     }
 }
 
+// ASTC, decoded when uploaded: 8 x 8 texels of void-extent blocks, each one colour (white and red
+// as 16-bit values; sRGB-encoded 1.0 and 0.0 decode to themselves), of 4 x 4 and of 5 x 4 texels.
+TEST_F(TextureTest, SamplesAstcTextures) {
+    const auto block = [](std::uint16_t green_blue) {
+        std::array<std::uint8_t, 16> bytes{0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  // void extent, LDR
+        const std::array<std::uint16_t, 4> channels = {0xFFFF, green_blue, green_blue, 0xFFFF};
+        for (std::uint32_t channel = 0; channel < 4; ++channel) {
+            bytes.at(8 + (2 * channel)) = static_cast<std::uint8_t>(channels.at(channel));
+            bytes.at(9 + (2 * channel)) = static_cast<std::uint8_t>(channels.at(channel) >> 8);
+        }
+        return bytes;
+    };
+    for (const auto& [format, across, down] :
+         {std::tuple{Format::kAstcSrgb, 4U, 4U}, std::tuple{Format::kAstcUnorm, 5U, 4U}}) {
+        const BlockLinear layout{.width = 8, .height = 8, .block = across, .bytes = 16, .block_down = down};
+        Tile(layout, [&](std::uint32_t x, std::uint32_t y, std::uint32_t /*layer*/) {
+            return (x + y) % 2 == 0 ? block(0xFFFF) : block(0);
+        });
+        const auto texture =
+            std::make_shared<Texture>(TextureDesc{.width = 8, .height = 8, .format = format},
+                                      biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout});
+        const biwa::Result<std::uint64_t> number = Draw(Nearest(texture));
+        ASSERT_TRUE(number) << number.error();
+        for (std::uint32_t y = 0; y < kSize; ++y) {
+            for (std::uint32_t x = 0; x < kSize; ++x) {
+                const bool white = ((x / 2 / across) + (y / 2 / down)) % 2 == 0;  // 2 x 2 pixels a texel
+                EXPECT_EQ(Pixel(x, y), white ? kWhite : kRed) << across << " x " << down << ": " << x << ", " << y;
+            }
+        }
+    }
+}
+
 // Every BC format, 8 x 8 texels of blocks all zeros, which each decodes to black (of no alpha, or
 // opaque): sampled, its blocks' sizes as the format has them.
 TEST_F(TextureTest, SamplesEveryBcFormat) {

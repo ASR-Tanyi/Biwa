@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "biwa/gpu/device.h"
+#include "video_core/textures/astc.h"
 #include "vulkan.h"
 
 namespace biwa::gpu {
@@ -110,6 +111,8 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
                 return Fail(Errc::kUnsupported, "BC-compressed textures, which the device does not sample");
             }
             break;
+        case Format::kAstcUnorm:  // decoded when uploaded (a device sampling ASTC could take it as it is)
+        case Format::kAstcSrgb:
         case Format::kRgba8Unorm:
         case Format::kRgba8Srgb:
         case Format::kR11G11B10Float:
@@ -124,7 +127,12 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     const VolkDeviceTable& vk = core->vk;
     auto backing = std::make_unique<TextureBacking>();
     backing->core = core;
-    const VkFormat format = depth_stencil ? core->depth_stencil_format : VulkanFormat(desc.format);
+    backing->decoded = desc.format == Format::kAstcUnorm || desc.format == Format::kAstcSrgb;
+    const VkFormat format = depth_stencil                       ? core->depth_stencil_format
+                            : desc.format == Format::kAstcUnorm ? VK_FORMAT_R8G8B8A8_UNORM
+                            : desc.format == Format::kAstcSrgb  ? VK_FORMAT_R8G8B8A8_SRGB
+                                                                : VulkanFormat(desc.format);
+    backing->format = format;
     const VkImageUsageFlags attachment = depth_stencil ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
                                          : compressed  ? 0U
                                                        : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -1272,6 +1280,9 @@ class Translator {
         if (image.uploaded == hash) {
             return {};
         }
+        if (image.decoded) {
+            return UploadDecoded(desc, tiled, layout, bytes, image, hash);
+        }
         std::uint64_t total = 0;
         for (const LevelLayout& level : layout.levels) {
             total += std::uint64_t{level.columns} * level.rows * level.slices * tiled.bytes * tiled.layers;
@@ -1292,7 +1303,7 @@ class Translator {
                 }
                 regions.push_back({.bufferOffset = at,
                                    .bufferRowLength = shape.columns * tiled.block,
-                                   .bufferImageHeight = shape.rows * tiled.block,
+                                   .bufferImageHeight = shape.rows * BlockDown(tiled),
                                    .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
                                                         .mipLevel = level,
                                                         .baseArrayLayer = layer,
@@ -1312,12 +1323,87 @@ class Translator {
         return {};
     }
 
+    // An ASTC texture's storage, each level of each layer untiled and decoded to RGBA8 (yuzu's
+    // decoder, third_party/yuzu/UPSTREAM.md) through the staging buffer.
+    Status UploadDecoded(const TextureDesc& desc, const BlockLinear& tiled, const Layout& layout,
+                         std::span<const std::byte> bytes, TextureBacking& image, std::uint64_t hash) {
+        constexpr std::uint64_t kBlockBytes = 16;
+        constexpr std::uint64_t kTexelBytes = 4;
+        // ASTC's 2D block sizes, across x down.
+        constexpr auto kBlocks = std::to_array<std::pair<std::uint32_t, std::uint32_t>>({{4, 4},
+                                                                                         {5, 4},
+                                                                                         {5, 5},
+                                                                                         {6, 5},
+                                                                                         {6, 6},
+                                                                                         {8, 5},
+                                                                                         {8, 6},
+                                                                                         {8, 8},
+                                                                                         {10, 5},
+                                                                                         {10, 6},
+                                                                                         {10, 8},
+                                                                                         {10, 10},
+                                                                                         {12, 10},
+                                                                                         {12, 12}});
+        const std::uint32_t across = tiled.block;
+        const std::uint32_t down = BlockDown(tiled);
+        if (desc.depth != 0 || tiled.bytes != kBlockBytes || !std::ranges::contains(kBlocks, std::pair{across, down})) {
+            return Fail(Errc::kUnsupported,
+                        std::format("an ASTC texture of {} slices, blocks of {} x {} texels and {} bytes", desc.depth,
+                                    across, down, tiled.bytes));
+        }
+        const auto extent = [&](std::uint32_t level) {
+            return std::pair{std::max(desc.width >> level, 1U), std::max(desc.height >> level, 1U)};
+        };
+        std::uint64_t total = 0;
+        for (std::uint32_t level = 0; level < tiled.levels; ++level) {
+            const auto [width, height] = extent(level);
+            total += std::uint64_t{width} * height * kTexelBytes * tiled.layers;
+        }
+        auto staging = std::make_shared<Pool>(total);
+        Result<PoolBacking*> buffer = BufferOf(impl_.core, *staging);
+        if (!buffer) {
+            return std::unexpected(std::move(buffer).error());
+        }
+        std::vector<VkBufferImageCopy> regions;
+        std::vector<std::byte> blocks;
+        std::uint64_t at = 0;
+        for (std::uint32_t layer = 0; layer < tiled.layers; ++layer) {
+            for (std::uint32_t level = 0; level < tiled.levels; ++level) {
+                const LevelLayout& shape = layout.levels[level];
+                blocks.assign(std::uint64_t{shape.columns} * shape.rows * kBlockBytes, std::byte{});
+                if (!Untile(tiled, layout, level, layer, bytes, blocks)) {
+                    return Fail(Errc::kInternal, "a texture's storage that does not untile");
+                }
+                const auto [width, height] = extent(level);
+                const std::uint64_t size = std::uint64_t{width} * height * kTexelBytes;
+                Tegra::Texture::ASTC::Decompress(
+                    std::span(reinterpret_cast<const std::uint8_t*>(blocks.data()), blocks.size()), width, height, 1,
+                    across, down, std::span(reinterpret_cast<std::uint8_t*>((*buffer)->mapped + at), size));
+                regions.push_back({.bufferOffset = at,
+                                   .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                                        .mipLevel = level,
+                                                        .baseArrayLayer = layer,
+                                                        .layerCount = 1},
+                                   .imageExtent = {width, height, 1}});
+                at += size;
+            }
+        }
+        EndRendering();
+        Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        vk_.vkCmdCopyBufferToImage(commands_, (*buffer)->buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   static_cast<std::uint32_t>(regions.size()), regions.data());
+        pending_.staging.push_back(std::move(staging));
+        Remember(image);
+        image.uploaded = hash;
+        return {};
+    }
+
     // A linear texture (one level, one layer): its rows of blocks `pitch` bytes apart, copied as they
     // are, the copy reading rows of the pitch's texels.
     Status UploadLinear(const TextureStorage& storage, TextureBacking& image) {
         const BlockLinear& tiled = storage.layout;
         const std::uint32_t columns = (tiled.width + tiled.block - 1) / tiled.block;
-        const std::uint32_t rows = (tiled.height + tiled.block - 1) / tiled.block;
+        const std::uint32_t rows = (tiled.height + BlockDown(tiled) - 1) / BlockDown(tiled);
         if (tiled.levels != 1 || tiled.layers != 1 || tiled.depth != 1 || storage.pitch % tiled.bytes != 0 ||
             storage.pitch < std::uint64_t{columns} * tiled.bytes) {
             return Fail(
@@ -1345,7 +1431,7 @@ class Translator {
         std::memcpy((*buffer)->mapped, bytes.data(), size);
         const VkBufferImageCopy region{.bufferOffset = 0,
                                        .bufferRowLength = storage.pitch / tiled.bytes * tiled.block,
-                                       .bufferImageHeight = rows * tiled.block,
+                                       .bufferImageHeight = rows * BlockDown(tiled),
                                        .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
                                        .imageExtent = {tiled.width, tiled.height, 1}};
         EndRendering();
@@ -1423,7 +1509,7 @@ class Translator {
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
             .image = image.image,
             .viewType = type,
-            .format = depth_stencil ? impl_.core->depth_stencil_format : VulkanFormat(texture.desc().format),
+            .format = image.format,
             .components = {component(view.swizzle[0]), component(view.swizzle[1]), component(view.swizzle[2]),
                            component(view.swizzle[3])},
             .subresourceRange = {.aspectMask = aspect,

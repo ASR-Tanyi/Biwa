@@ -32,7 +32,7 @@ Layout LayoutOf(const BlockLinear& texture) {
     std::uint64_t layer = 0;
     for (std::uint32_t level = 0; level < std::max(texture.levels, 1U); ++level) {
         const std::uint64_t columns = Blocks(std::max<std::uint64_t>(texture.width >> level, 1), texture.block);
-        const std::uint64_t rows = Blocks(std::max<std::uint64_t>(texture.height >> level, 1), texture.block);
+        const std::uint64_t rows = Blocks(std::max<std::uint64_t>(texture.height >> level, 1), BlockDown(texture));
         const std::uint64_t slices = std::max<std::uint64_t>(texture.depth >> level, 1);
         const std::uint8_t block_height =
             level == 0 ? texture.block_height : FitBlockHeight(texture.block_height, rows);

@@ -287,7 +287,10 @@ Confirmed against NVN:
   `RGB_DXT1`, `RGBA_DXT1`, `RGBA_DXT3`, `RGBA_DXT5` and their `_SRGB` forms (BC1, BC1, BC2, BC3),
   `RGTC1_UNORM`/`_SNORM` (BC4), `RGTC2_UNORM`/`_SNORM` (BC5), `BPTC_UNORM`/`_UNORM_SRGB` (BC7),
   `BPTC_SFLOAT`/`_UFLOAT` (BC6H): 8 bytes a 4 x 4 block for BC1 and BC4, 16 for the others (a retail
-  game loads BC5 and BC7 sRGB textures),
+  game loads BC5 and BC7 sRGB textures); the ASTC formats from `NVN_FORMAT_RGBA_ASTC_4x4` = 121 to `_12x12` = 134 and their
+  `_SRGB` forms from 135 to 148, in the order 4x4, 5x4, 5x5, 6x5, 6x6, 8x5, 8x6, 8x8, 10x5, 10x6,
+  10x8, 10x10, 12x10, 12x12: 16 bytes a block of those texels across and down (a retail game makes
+  textures in 4x4 and 10x10 sRGB),
   `NVN_TEXTURE_TARGET_2D` = 1,
   `NVN_DEPTH_FUNC_LESS` = 2 (a depth-stencil state's default).
 

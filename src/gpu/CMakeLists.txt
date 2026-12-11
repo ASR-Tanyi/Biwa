@@ -7,7 +7,7 @@
 biwa_add_module(gpu LAYER 3
     SOURCES src/block_linear.cpp src/device.cpp src/objects.cpp src/program.cpp src/submit.cpp
     DEPS core
-    LIBS biwa_volk)
+    LIBS biwa_volk biwa_yuzu_astc)
 # Vulkan's create-info structs are filled with designated initializers that name only what differs
 # from zero; the rest is zero by the language's rules.
 target_compile_options(biwa_gpu PRIVATE -Wno-missing-field-initializers)

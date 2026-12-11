@@ -817,6 +817,8 @@ TEST_F(NvnTest, SizesCompressedTexturesInRowsOfBlocks) {
     EXPECT_EQ(storage(70), 0x800U);                       // RGBA_DXT1_SRGB, 8 bytes a block
     EXPECT_EQ(storage(73), 0x800U);                       // RGTC1_UNORM, 8
     EXPECT_EQ(storage(76), 0x1000U);                      // RGTC2_SNORM, 16
+    EXPECT_EQ(storage(135), 0x1000U);                     // RGBA_ASTC_4x4_SRGB, 16
+    EXPECT_EQ(storage(122), 0x1000U);                     // RGBA_ASTC_5x4: 13 x 16 blocks of 16
     Call("nvnTextureBuilderSetSize2D", {builder, 6, 5});  // 2 x 2 blocks, still in blocks of 2 GOBs
     EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), 0x400U);
     Call("nvnTextureBuilderSetDefaults", {builder});

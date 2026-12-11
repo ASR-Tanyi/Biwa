@@ -45,7 +45,7 @@ set(biwa_runtime_lines "")
 foreach(flag IN LISTS biwa_runtime_flags)
     string(APPEND biwa_runtime_lines "${flag}\n")
 endforeach()
-foreach(library biwa_rt biwa_gpu biwa_shader biwa_yuzu_shader biwa_sirit fmt boost_container biwa_volk biwa_platform biwa_a64
+foreach(library biwa_rt biwa_gpu biwa_yuzu_astc biwa_shader biwa_yuzu_shader biwa_sirit fmt boost_container biwa_volk biwa_platform biwa_a64
                 biwa_core MbedTLS::mbedcrypto everest p256m)
     if(TARGET ${library})
         string(APPEND biwa_runtime_lines "\"$<TARGET_LINKER_FILE:${library}>\"\n")

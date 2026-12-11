@@ -75,6 +75,10 @@ struct TextureBacking final : Backing {
     VkImageView view = VK_NULL_HANDLE;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageAspectFlags aspects = VK_IMAGE_ASPECT_COLOR_BIT;
+    // The image's format: the texture's, but an ASTC texture's is its texels decoded, RGBA8 sRGB,
+    // as its storage is decoded when uploaded.
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    bool decoded = false;
     std::map<ViewDesc, VkImageView> views;  // shaders' views, made as draws need them
     bool storage = false;                   // has STORAGE usage: shaders use it in the GENERAL layout
     bool gpu_written = false;               // its texels are the GPU's, no longer its storage's
