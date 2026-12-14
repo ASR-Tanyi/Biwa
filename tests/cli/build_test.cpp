@@ -298,4 +298,36 @@ TEST_F(BuildTest, StopsBeforeLiftingWhenTheProfileDoesNotFit) {
     EXPECT_EQ(RunBiwa({"build", "--cc"}).code, biwa::cli::kExitUsage);
 }
 
+// `biwa port init`: a port.json naming the work folder's title, its version (the game's display
+// version) and each module's build ID, which biwa build then takes; an existing port is kept.
+TEST_F(BuildTest, StartsAPortFromTheWorkFolder) {
+    Write(work_ / "manifest.json",
+          R"({"format": 1, "title_id": "0100000000010000", "title": {"display_version": "1.2.3"},
+              "update": {"version": 131072}})");
+    const biwa::test::TempDir fresh;
+    const fs::path port = fresh / "game";
+    const auto r = RunBiwa({"port", "init", PathText(work_.path()), PathText(port)});
+    ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;
+    EXPECT_EQ(r.out, "wrote " + PathText(port / "port.json") + ": title 0100000000010000, version 1.2.3, 1 modules\n");
+    EXPECT_EQ(Read(port / "port.json"),
+              "{\n  \"title_id\": \"0100000000010000\",\n  \"versions\": [\n    {\n"
+              "      \"version\": \"1.2.3\",\n      \"modules\": {\n        \"main\": \"" +
+                  build_id_ + "\"\n      }\n    }\n  ]\n}\n");
+    EXPECT_EQ(RunBiwa({"build", "--no-ninja", "--runtime", "", PathText(port), PathText(work_.path())}).code,
+              biwa::cli::kExitOk);
+
+    // Kept: a second init changes nothing.
+    const auto again = RunBiwa({"port", "init", PathText(work_.path()), PathText(port)});
+    EXPECT_NE(again.code, biwa::cli::kExitOk);
+    EXPECT_EQ(again.err, "biwa port: " + PathText(port / "port.json") + " exists; a port is never written over\n");
+
+    // No display version: the update's number.
+    Write(work_ / "manifest.json", R"({"format": 1, "title_id": "0100000000010000", "update": {"version": 131072}})");
+    ASSERT_EQ(RunBiwa({"port", "init", PathText(work_.path()), PathText(fresh / "update")}).code, biwa::cli::kExitOk);
+    EXPECT_TRUE(Read(fresh / "update" / "port.json").contains("\"version\": \"v131072\""));
+
+    EXPECT_EQ(RunBiwa({"port", "start", PathText(work_.path()), PathText(port)}).code, biwa::cli::kExitUsage);
+    EXPECT_EQ(RunBiwa({"port", "init", PathText(work_.path())}).code, biwa::cli::kExitUsage);
+}
+
 }  // namespace

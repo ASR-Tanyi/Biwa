@@ -37,6 +37,8 @@ constexpr std::array kCommands = {
             "list what is inside an NSP; -k adds its NCAs, --verify checks their hashes", RunInfo},
     Command{"lift", "[--explain <module>:<offset>] <work>",
             "find the functions in a work folder's modules; --explain shows how one address was found", RunLift},
+    Command{"port", "init <work> <port>",
+            "start a port: a port.json for the work folder's game, version and modules' build IDs", RunPort},
     Command{"romfs", "ls|cat [-k <prod.keys>] [-u <update.nsp>] <file> [path]",
             "list or print RomFS files, from a work folder, an NSP or a RomFS image", RunRomfs},
     Command{"version", "", "print Biwa's version", RunVersion},

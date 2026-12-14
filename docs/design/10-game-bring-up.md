@@ -22,7 +22,7 @@ Ports live in their own repositories, since each names a game. This repository h
   notes.md    what was learned at each milestone
 ```
 
-`biwa build <port> <work>` lifts the work folder's modules with the profile and links the hooks, the runtime and the lifted code into the game executable ([01](01-build-and-toolchain.md)).
+`biwa port init <work> <port>` starts one: a `port.json` with the work folder's title ID, one version named by the game's display version (else the update's version number, else `base`) and each ExeFS module's build ID, which is all a game needs until it needs more; it never writes over an existing `port.json`. `biwa build <port> <work>` lifts the work folder's modules with the profile and links the hooks, the runtime and the lifted code into the game executable ([01](01-build-and-toolchain.md)).
 
 ## Profile
 
