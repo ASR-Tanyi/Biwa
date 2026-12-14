@@ -4,9 +4,12 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "biwa/core/error.h"
@@ -28,13 +31,47 @@ struct FloatControls {
     bool separate_rounding = false;       // roundingModeIndependence is not NONE
 };
 
+// A window's surface for the device to present to, made by whoever owns the window.
+struct Surface {
+    std::vector<std::string> instance_extensions;  // what making it needs of the Vulkan instance
+    // Makes the surface for `instance` (a VkInstance): the VkSurfaceKHR, as a number.
+    std::function<Result<std::uint64_t>(void* instance)> create;
+    // The window's size in pixels now (0 x 0 while it is minimized): frames are shown at it.
+    std::function<std::pair<std::uint32_t, std::uint32_t>()> size;
+};
+// A surface of no window (VK_EXT_headless_surface), of a fixed size: presenting without a display,
+// for tests.
+Surface HeadlessSurface(std::uint32_t width, std::uint32_t height);
+
+// How presentations reach the display: in turn at its refresh (FIFO, which every device has), the
+// newest at each refresh (mailbox), or at once (immediate). A mode the device lacks falls back to
+// FIFO.
+enum class PresentMode : std::uint8_t { kFifo, kMailbox, kImmediate };
+
+struct DeviceOptions {
+    std::optional<Surface> surface;  // none: frames are kept as the last frame (headless)
+    PresentMode present_mode = PresentMode::kFifo;
+};
+
+// Where a frame of `width` x `height` is shown in a window of `window_width` x `window_height`: as
+// large as fits with its aspect kept, centred (the rest is black).
+struct Placement {
+    std::uint32_t x = 0;
+    std::uint32_t y = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    friend bool operator==(const Placement&, const Placement&) = default;
+};
+Placement Letterbox(std::uint32_t width, std::uint32_t height, std::uint32_t window_width, std::uint32_t window_height);
+
 class Device {
    public:
     // A Vulkan 1.3 device with dynamic rendering, synchronization2, timeline semaphores and push
     // descriptors: a discrete GPU first, then an integrated one, then any other (a software
-    // renderer such as lavapipe). Errc::kUnsupported, beginning "no Vulkan 1.3 device", when the
-    // machine has no loader or no such device; Errc::kIo when Vulkan fails.
-    static Result<std::unique_ptr<Device>> Create();
+    // renderer such as lavapipe); with a surface, one that presents to it (VK_KHR_swapchain).
+    // Errc::kUnsupported, beginning "no Vulkan 1.3 device", when the machine has no loader or no
+    // such device; Errc::kIo when Vulkan fails.
+    static Result<std::unique_ptr<Device>> Create(DeviceOptions options = {});
     ~Device();
     Device(const Device&) = delete;
     Device& operator=(const Device&) = delete;
@@ -67,8 +104,9 @@ class Device {
     // Which of a presented texture's rows is shown at the top: its first (kUpperLeft) or its last
     // (kLowerLeft: the window origin of OpenGL, and NVN's default, where row 0 is the bottom).
     enum class Origin : std::uint8_t { kUpperLeft, kLowerLeft };
-    // Presents `texture`, after everything submitted before: for now headless, it becomes the
-    // device's last frame. The presentation's number, as a submission's.
+    // Presents `texture`, after everything submitted before: to the surface, letterboxed at the
+    // window's size (nothing while the window is minimized), or, headless, as the device's last
+    // frame. The presentation's number, as a submission's.
     Result<std::uint64_t> Present(const std::shared_ptr<Texture>& texture, Origin origin = Origin::kUpperLeft);
 
     struct Frame {
@@ -77,7 +115,8 @@ class Device {
         std::uint64_t presents = 0;     // how many presentations there were (0: none, and no texels)
         std::vector<std::byte> texels;  // RGBA8, rows packed, the row shown at the top first
     };
-    // The last frame presented, once its presentation is done.
+    // The last frame presented, once its presentation is done (headless; with a surface the count
+    // alone, and no texels).
     Result<Frame> LastFrame();
 
     struct Impl;  // in src/gpu/src/vulkan.h

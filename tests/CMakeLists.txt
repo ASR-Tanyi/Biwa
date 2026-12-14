@@ -106,7 +106,7 @@ target_compile_definitions(cli_test PRIVATE BIWA_TEST_AR="${CMAKE_AR}")  # for b
 # The GPU on whatever Vulkan device the machine has (lavapipe in CI); tests that need one skip
 # without it.
 biwa_add_test(gpu_test
-    SOURCES gpu/block_linear_test.cpp gpu/device_test.cpp gpu/draw_test.cpp gpu/submit_test.cpp
+    SOURCES gpu/block_linear_test.cpp gpu/device_test.cpp gpu/draw_test.cpp gpu/present_test.cpp gpu/submit_test.cpp
             gpu/compute_test.cpp gpu/texture_test.cpp gpu/translated_draw_test.cpp
     DEPS gpu shader platform
     ENVIRONMENT ${biwa_vulkan_test_environment})

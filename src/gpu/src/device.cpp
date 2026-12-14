@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <expected>
@@ -78,8 +79,8 @@ int Rank(VkPhysicalDeviceType type) {
     }
 }
 
-// The device as a candidate, or why it is not one.
-std::expected<Candidate, std::string> Examine(VkPhysicalDevice device) {
+// The device as a candidate, or why it is not one; with a surface, it must present to it.
+std::expected<Candidate, std::string> Examine(VkPhysicalDevice device, VkSurfaceKHR surface) {
     Candidate candidate{.device = device};
     vkGetPhysicalDeviceProperties(device, &candidate.properties);
     if (candidate.properties.apiVersion < VK_API_VERSION_1_3) {
@@ -96,6 +97,11 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device) {
             })) {
             return std::unexpected(std::format("no {}", needed));
         }
+    }
+    if (surface != VK_NULL_HANDLE && std::ranges::none_of(extensions, [](const VkExtensionProperties& extension) {
+            return std::strcmp(extension.extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0;
+        })) {
+        return std::unexpected(std::format("no {}", VK_KHR_SWAPCHAIN_EXTENSION_NAME));
     }
 
     VkPhysicalDeviceVulkan13Features features13{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
@@ -158,11 +164,19 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device) {
     vkGetPhysicalDeviceQueueFamilyProperties(device, &count, nullptr);
     std::vector<VkQueueFamilyProperties> families(count);
     vkGetPhysicalDeviceQueueFamilyProperties(device, &count, families.data());
-    const auto graphics = std::ranges::find_if(families, [](const VkQueueFamilyProperties& family) {
-        return (family.queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
+    // A graphics queue, which presents to the surface too.
+    const auto presents = [&](std::uint32_t family) {
+        VkBool32 supported = VK_FALSE;
+        return surface == VK_NULL_HANDLE ||
+               (vkGetPhysicalDeviceSurfaceSupportKHR(device, family, surface, &supported) == VK_SUCCESS &&
+                supported == VK_TRUE);
+    };
+    const auto graphics = std::ranges::find_if(families, [&](const VkQueueFamilyProperties& family) {
+        return (family.queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0 &&
+               presents(static_cast<std::uint32_t>(&family - families.data()));
     });
     if (graphics == families.end()) {
-        return std::unexpected("no graphics queue");
+        return std::unexpected(surface == VK_NULL_HANDLE ? "no graphics queue" : "no graphics queue that presents");
     }
     candidate.queue_family = static_cast<std::uint32_t>(graphics - families.begin());
     candidate.rank = Rank(candidate.properties.deviceType);
@@ -197,6 +211,12 @@ std::string_view ResultName(VkResult result) {
             return "VK_ERROR_INCOMPATIBLE_DRIVER";
         case VK_ERROR_FORMAT_NOT_SUPPORTED:
             return "VK_ERROR_FORMAT_NOT_SUPPORTED";
+        case VK_ERROR_SURFACE_LOST_KHR:
+            return "VK_ERROR_SURFACE_LOST_KHR";
+        case VK_ERROR_OUT_OF_DATE_KHR:
+            return "VK_ERROR_OUT_OF_DATE_KHR";
+        case VK_SUBOPTIMAL_KHR:
+            return "VK_SUBOPTIMAL_KHR";
         default:
             return "a VkResult";
     }
@@ -212,6 +232,9 @@ Core::~Core() {
     }
     if (device != VK_NULL_HANDLE) {
         vk.vkDestroyDevice(device, nullptr);
+    }
+    if (surface != VK_NULL_HANDLE) {
+        vkDestroySurfaceKHR(instance, surface, nullptr);
     }
     if (instance != VK_NULL_HANDLE) {
         vkDestroyInstance(instance, nullptr);
@@ -264,9 +287,46 @@ Device::Impl::~Impl() {
     if (timeline != VK_NULL_HANDLE) {
         vk.vkDestroySemaphore(core->device, timeline, nullptr);
     }
+    DropSwapchain();
 }
 
-Result<std::unique_ptr<Device>> Device::Create() {
+Surface HeadlessSurface(std::uint32_t width, std::uint32_t height) {
+    return {.instance_extensions = {VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME},
+            .create = [](void* instance) -> Result<std::uint64_t> {
+                const VkHeadlessSurfaceCreateInfoEXT info{.sType = VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT};
+                VkSurfaceKHR surface = VK_NULL_HANDLE;
+                if (const VkResult result =
+                        vkCreateHeadlessSurfaceEXT(static_cast<VkInstance>(instance), &info, nullptr, &surface);
+                    result != VK_SUCCESS) {
+                    return std::unexpected(VulkanError("vkCreateHeadlessSurfaceEXT", result));
+                }
+                return std::bit_cast<std::uint64_t>(surface);
+            },
+            .size = [width, height] { return std::pair{width, height}; }};
+}
+
+Placement Letterbox(std::uint32_t width, std::uint32_t height, std::uint32_t window_width,
+                    std::uint32_t window_height) {
+    if (width == 0 || height == 0 || window_width == 0 || window_height == 0) {
+        return {};
+    }
+    // The window's width, if the frame's height at that width fits; else the window's height.
+    const std::uint64_t fitted_height = std::uint64_t{window_width} * height / width;
+    Placement placement;
+    if (fitted_height <= window_height) {
+        placement.width = window_width;
+        placement.height = static_cast<std::uint32_t>(std::max<std::uint64_t>(fitted_height, 1));
+    } else {
+        placement.width =
+            static_cast<std::uint32_t>(std::max<std::uint64_t>(std::uint64_t{window_height} * width / height, 1));
+        placement.height = window_height;
+    }
+    placement.x = (window_width - placement.width) / 2;
+    placement.y = (window_height - placement.height) / 2;
+    return placement;
+}
+
+Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     if (OpenLoader() != VK_SUCCESS) {
         return Fail(Errc::kUnsupported, std::format("{}no Vulkan loader ({})", kNoDevice, kLoader));
     }
@@ -280,8 +340,17 @@ Result<std::unique_ptr<Device>> Device::Create() {
                                         .pApplicationName = "Biwa",
                                         .pEngineName = "Biwa",
                                         .apiVersion = VK_API_VERSION_1_3};
-    const VkInstanceCreateInfo instance_info{.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-                                             .pApplicationInfo = &application};
+    std::vector<const char*> instance_extensions;
+    if (options.surface) {
+        for (const std::string& extension : options.surface->instance_extensions) {
+            instance_extensions.push_back(extension.c_str());
+        }
+    }
+    const VkInstanceCreateInfo instance_info{
+        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        .pApplicationInfo = &application,
+        .enabledExtensionCount = static_cast<std::uint32_t>(instance_extensions.size()),
+        .ppEnabledExtensionNames = instance_extensions.data()};
     if (const VkResult result = vkCreateInstance(&instance_info, nullptr, &core->instance); result != VK_SUCCESS) {
         if (result == VK_ERROR_INCOMPATIBLE_DRIVER) {
             return Fail(Errc::kUnsupported, std::format("{}the Vulkan loader found no driver", kNoDevice));
@@ -289,6 +358,13 @@ Result<std::unique_ptr<Device>> Device::Create() {
         return std::unexpected(VulkanError("vkCreateInstance", result));
     }
     volkLoadInstanceOnly(core->instance);
+    if (options.surface) {
+        Result<std::uint64_t> surface = options.surface->create(core->instance);
+        if (!surface) {
+            return std::unexpected(std::move(surface).error());
+        }
+        core->surface = std::bit_cast<VkSurfaceKHR>(*surface);
+    }
 
     std::uint32_t count = 0;
     vkEnumeratePhysicalDevices(core->instance, &count, nullptr);
@@ -297,7 +373,7 @@ Result<std::unique_ptr<Device>> Device::Create() {
     std::optional<Candidate> best;
     std::string rejected;
     for (VkPhysicalDevice device : devices) {
-        std::expected<Candidate, std::string> candidate = Examine(device);
+        std::expected<Candidate, std::string> candidate = Examine(device, core->surface);
         if (!candidate) {
             VkPhysicalDeviceProperties properties{};
             vkGetPhysicalDeviceProperties(device, &properties);
@@ -341,12 +417,16 @@ Result<std::unique_ptr<Device>> Device::Create() {
                      .shaderImageGatherExtended = VK_TRUE,
                      .shaderStorageImageWriteWithoutFormat = best->storage_images ? VK_TRUE : VK_FALSE,
                      .shaderInt64 = VK_TRUE}};
+    std::vector<const char*> device_extensions(kExtensions.begin(), kExtensions.end());
+    if (core->surface != VK_NULL_HANDLE) {
+        device_extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    }
     const VkDeviceCreateInfo device_info{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                                          .pNext = &features,
                                          .queueCreateInfoCount = 1,
                                          .pQueueCreateInfos = &queue_info,
-                                         .enabledExtensionCount = static_cast<std::uint32_t>(kExtensions.size()),
-                                         .ppEnabledExtensionNames = kExtensions.data()};
+                                         .enabledExtensionCount = static_cast<std::uint32_t>(device_extensions.size()),
+                                         .ppEnabledExtensionNames = device_extensions.data()};
     if (const VkResult result = vkCreateDevice(best->device, &device_info, nullptr, &core->device);
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkCreateDevice", result));
@@ -388,6 +468,11 @@ Result<std::unique_ptr<Device>> Device::Create() {
     if (const VkResult result = core->vk.vkCreateSemaphore(core->device, &timeline_info, nullptr, &impl->timeline);
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkCreateSemaphore", result));
+    }
+    if (options.surface && core->surface != VK_NULL_HANDLE) {
+        impl->swapchain.emplace();
+        impl->swapchain->size = std::move(options.surface->size);
+        impl->swapchain->mode = PresentModeOf(*core, options.present_mode);
     }
     return std::unique_ptr<Device>(new Device(std::move(impl)));
 }

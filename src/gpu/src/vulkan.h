@@ -9,6 +9,7 @@
 #include <compare>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -37,6 +38,7 @@ Error VulkanError(std::string_view what, VkResult result);
 // it outlives them all.
 struct Core {
     VkInstance instance = VK_NULL_HANDLE;
+    VkSurfaceKHR surface = VK_NULL_HANDLE;  // the window's, presented to (VK_NULL_HANDLE: headless)
     VkPhysicalDevice physical = VK_NULL_HANDLE;
     VkDevice device = VK_NULL_HANDLE;
     VolkDeviceTable vk{};  // the device's functions
@@ -178,8 +180,9 @@ struct Pending {
     VkCommandBuffer commands = VK_NULL_HANDLE;
     std::vector<std::shared_ptr<const CommandList>> lists;
     std::vector<WriteBack> write_backs;
-    std::vector<std::shared_ptr<Pool>> staging;    // textures' texels on their way up
-    std::vector<std::shared_ptr<Texture>> copies;  // render targets copied for draws that sample them
+    std::vector<std::shared_ptr<Pool>> staging;  // textures' texels on their way up
+    // Textures it uses besides its lists' (copies of render targets draws sample, a texture presented)
+    std::vector<std::shared_ptr<Texture>> textures;
 };
 
 struct Device::Impl {
@@ -245,6 +248,24 @@ struct Device::Impl {
     std::uint64_t last_present = 0;
     std::uint64_t presents = 0;
 
+    // With a surface: its swapchain, made at the first presentation and again when the window's
+    // size or the texture's colour encoding changes, or the surface says it is out of date.
+    struct Swapchain {
+        std::function<std::pair<std::uint32_t, std::uint32_t>()> size;
+        VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;  // the device's, of the one wanted
+        VkSwapchainKHR handle = VK_NULL_HANDLE;
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        VkExtent2D extent{};
+        bool srgb = false;   // made for sRGB textures (an sRGB format, so their bytes reach the display as they are)
+        bool stale = false;  // to be made again before the next presentation
+        std::pair<std::uint32_t, std::uint32_t> made_for{};  // the window's size it was made at
+        std::vector<VkImage> images;
+        std::vector<VkSemaphore> rendered;  // per image: what the presentation waits for
+        std::vector<VkSemaphore> acquired;  // in turn: what the blit into an acquired image waits for
+        std::size_t next = 0;               // the next of `acquired`
+    };
+    std::optional<Swapchain> swapchain;
+
     Impl() = default;
     ~Impl();
     Impl(const Impl&) = delete;
@@ -254,6 +275,14 @@ struct Device::Impl {
 
     // Copies back what the submissions done by `completed` wrote, and frees them; under `mutex`.
     void Retire(std::uint64_t completed);
+    // Destroys the swapchain's handle, images' semaphores and all, once the device is idle.
+    void DropSwapchain();
 };
+
+// The present mode the device has of the one wanted: FIFO where it lacks it.
+VkPresentModeKHR PresentModeOf(const Core& core, PresentMode wanted);
+// (Re)makes the swapchain at the window's size now, for sRGB textures or others, once the device is
+// idle; the size is 0 x 0 (and no swapchain) while the window is minimized. Under the device's lock.
+Status MakeSwapchain(Device::Impl& impl, bool srgb);
 
 }  // namespace biwa::gpu

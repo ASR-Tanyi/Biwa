@@ -360,6 +360,68 @@ class Translator {
         }
     }
 
+    // Blits `texture` into an acquired swapchain image (which the submission waits for at transfers),
+    // letterboxed over black and the right way up for `origin`, and leaves the image to be presented.
+    Status BlitToSwapchain(const std::shared_ptr<Texture>& texture, Device::Origin origin, VkImage target,
+                           VkExtent2D extent) {
+        const TextureDesc& desc = texture->desc();
+        Result<TextureBacking*> image = ColorImageOf(impl_.core, *texture);
+        if (!image) {
+            return std::unexpected(std::move(image).error());
+        }
+        EndRendering();
+        Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        const VkImageSubresourceRange range{.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1};
+        const auto barrier = [&](VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access, VkImageLayout from,
+                                 VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access, VkImageLayout to) {
+            const VkImageMemoryBarrier2 one{.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                            .srcStageMask = src_stage,
+                                            .srcAccessMask = src_access,
+                                            .dstStageMask = dst_stage,
+                                            .dstAccessMask = dst_access,
+                                            .oldLayout = from,
+                                            .newLayout = to,
+                                            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                            .image = target,
+                                            .subresourceRange = range};
+            const VkDependencyInfo dependency{
+                .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &one};
+            vk_.vkCmdPipelineBarrier2(commands_, &dependency);
+        };
+        // From the acquire (waited for at transfers): its old texels are not needed.
+        barrier(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        const VkClearColorValue black{.float32 = {0.0F, 0.0F, 0.0F, 1.0F}};
+        vk_.vkCmdClearColorImage(commands_, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+        barrier(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        const Placement placement = Letterbox(desc.width, desc.height, extent.width, extent.height);
+        const auto width = static_cast<std::int32_t>(desc.width);
+        const auto height = static_cast<std::int32_t>(desc.height);
+        const bool lower_left = origin == Device::Origin::kLowerLeft;
+        const VkImageBlit region{
+            .srcSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
+            .srcOffsets = {{0, lower_left ? height : 0, 0}, {width, lower_left ? 0 : height, 1}},
+            .dstSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
+            .dstOffsets = {{static_cast<std::int32_t>(placement.x), static_cast<std::int32_t>(placement.y), 0},
+                           {static_cast<std::int32_t>(placement.x + placement.width),
+                            static_cast<std::int32_t>(placement.y + placement.height), 1}}};
+        // Filtered where the texture's format allows it, else the nearest texels.
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(impl_.core->physical, (*image)->format, &properties);
+        const bool linear = (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+        vk_.vkCmdBlitImage(commands_, (*image)->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
+                           linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        barrier(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, 0,
+                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);  // before `rendered` is signalled
+        return {};
+    }
+
     // Ends the command buffer's work so that the host may read what it wrote.
     void Finish() {
         EndRendering();
@@ -1209,7 +1271,7 @@ class Translator {
             .srcSubresource = layers, .dstSubresource = layers, .extent = {desc.width, desc.height, 1}};
         vk_.vkCmdCopyImage(commands_, (*source)->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (*destination)->image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-        pending_.copies.push_back(entry.copy);
+        pending_.textures.push_back(entry.copy);
         return entry.copy;
     }
 
@@ -1984,9 +2046,22 @@ void Device::Impl::Retire(std::uint64_t completed) {
     }
 }
 
-Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const CommandList>> lists) {
-    Impl& impl = *impl_;
-    const std::scoped_lock lock(impl.mutex);
+namespace {
+
+// A presentation to the swapchain that a submission ends with: the texture blitted into an acquired
+// image once the acquire is done (`acquired`), and `rendered` signalled for the presentation.
+struct ToSwapchain {
+    std::shared_ptr<Texture> texture;
+    Device::Origin origin = Device::Origin::kUpperLeft;
+    VkImage image = VK_NULL_HANDLE;
+    VkExtent2D extent{};
+    VkSemaphore acquired = VK_NULL_HANDLE;
+    VkSemaphore rendered = VK_NULL_HANDLE;
+};
+
+// Device::Submit under the device's lock, ending with a presentation to the swapchain if any.
+Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shared_ptr<const CommandList>> lists,
+                                   const ToSwapchain* present) {
     const VolkDeviceTable& vk = impl.core->vk;
     VkDevice device = impl.core->device;
 
@@ -2029,7 +2104,7 @@ Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const Comma
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkAllocateCommandBuffers", result));
     }
-    const Impl::State before = impl.state;
+    const Device::Impl::State before = impl.state;
     std::optional<Translator> translator;
     const auto drop = [&](Error error) -> Result<std::uint64_t> {
         vk.vkFreeCommandBuffers(device, impl.command_pool, 1, &submission.commands);
@@ -2050,6 +2125,14 @@ Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const Comma
             return drop(std::move(done).error());
         }
     }
+    if (present != nullptr) {
+        if (Status blitted =
+                translator->BlitToSwapchain(present->texture, present->origin, present->image, present->extent);
+            !blitted) {
+            return drop(std::move(blitted).error());
+        }
+        submission.textures.push_back(present->texture);
+    }
     translator->Finish();
     if (const VkResult result = vk.vkEndCommandBuffer(submission.commands); result != VK_SUCCESS) {
         return drop(VulkanError("vkEndCommandBuffer", result));
@@ -2057,15 +2140,24 @@ Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const Comma
 
     const VkCommandBufferSubmitInfo commands{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
                                              .commandBuffer = submission.commands};
-    const VkSemaphoreSubmitInfo signal{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-                                       .semaphore = impl.timeline,
-                                       .value = submission.number,
-                                       .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+    const std::array<VkSemaphoreSubmitInfo, 2> signal = {
+        VkSemaphoreSubmitInfo{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                              .semaphore = impl.timeline,
+                              .value = submission.number,
+                              .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
+        VkSemaphoreSubmitInfo{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                              .semaphore = present != nullptr ? present->rendered : VK_NULL_HANDLE,
+                              .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT}};
+    const VkSemaphoreSubmitInfo wait{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                                     .semaphore = present != nullptr ? present->acquired : VK_NULL_HANDLE,
+                                     .stageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT};
     const VkSubmitInfo2 submit{.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+                               .waitSemaphoreInfoCount = present != nullptr ? 1U : 0U,
+                               .pWaitSemaphoreInfos = &wait,
                                .commandBufferInfoCount = 1,
                                .pCommandBufferInfos = &commands,
-                               .signalSemaphoreInfoCount = 1,
-                               .pSignalSemaphoreInfos = &signal};
+                               .signalSemaphoreInfoCount = present != nullptr ? 2U : 1U,
+                               .pSignalSemaphoreInfos = signal.data()};
     if (const VkResult result = vk.vkQueueSubmit2(impl.core->queue, 1, &submit, VK_NULL_HANDLE); result != VK_SUCCESS) {
         return drop(VulkanError("vkQueueSubmit2", result));
     }
@@ -2074,7 +2166,84 @@ Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const Comma
     return impl.submitted;
 }
 
+// Presents `texture` through the swapchain, under the device's lock: made again first where the
+// window's size or the texture's encoding changed, or the surface said so; nothing while the
+// window is minimized (the last submission's number then).
+Result<std::uint64_t> PresentToSwapchain(Device::Impl& impl, const std::shared_ptr<Texture>& texture,
+                                         Device::Origin origin) {
+    if (!impl.swapchain) {
+        return Fail(Errc::kInvalidArgument, "a presentation to a swapchain without a surface");
+    }
+    Device::Impl::Swapchain& chain = *impl.swapchain;
+    const VolkDeviceTable& vk = impl.core->vk;
+    const bool srgb = texture->desc().format == Format::kRgba8Srgb;
+    const auto [width, height] = chain.size();
+    for (int attempt = 0;; ++attempt) {
+        if (chain.stale || chain.srgb != srgb || chain.made_for != std::pair{width, height}) {
+            if (Status made = MakeSwapchain(impl, srgb); !made) {
+                return std::unexpected(std::move(made).error());
+            }
+        }
+        if (chain.handle == VK_NULL_HANDLE) {
+            return impl.submitted;  // minimized
+        }
+        VkSemaphore acquired = chain.acquired[chain.next];
+        std::uint32_t index = 0;
+        const VkResult result =
+            vk.vkAcquireNextImageKHR(impl.core->device, chain.handle, std::numeric_limits<std::uint64_t>::max(),
+                                     acquired, VK_NULL_HANDLE, &index);
+        if (result == VK_ERROR_OUT_OF_DATE_KHR && attempt == 0) {
+            chain.stale = true;
+            continue;
+        }
+        if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+            return std::unexpected(VulkanError("vkAcquireNextImageKHR", result));
+        }
+        chain.next = (chain.next + 1) % chain.acquired.size();
+        chain.stale = result == VK_SUBOPTIMAL_KHR;
+        const ToSwapchain present{.texture = texture,
+                                  .origin = origin,
+                                  .image = chain.images[index],
+                                  .extent = chain.extent,
+                                  .acquired = acquired,
+                                  .rendered = chain.rendered[index]};
+        Result<std::uint64_t> number = SubmitLocked(impl, {}, &present);
+        if (!number) {
+            return number;  // the acquire's semaphore stays signalled: the swapchain is made again
+        }
+        const VkPresentInfoKHR info{.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+                                    .waitSemaphoreCount = 1,
+                                    .pWaitSemaphores = &present.rendered,
+                                    .swapchainCount = 1,
+                                    .pSwapchains = &chain.handle,
+                                    .pImageIndices = &index};
+        const VkResult presented = vk.vkQueuePresentKHR(impl.core->queue, &info);
+        if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR) {
+            chain.stale = true;
+        } else if (presented != VK_SUCCESS) {
+            return std::unexpected(VulkanError("vkQueuePresentKHR", presented));
+        }
+        return number;
+    }
+}
+
+}  // namespace
+
+Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const CommandList>> lists) {
+    const std::scoped_lock lock(impl_->mutex);
+    return SubmitLocked(*impl_, lists, nullptr);
+}
+
 Result<std::uint64_t> Device::Present(const std::shared_ptr<Texture>& texture, Origin origin) {
+    if (impl_->swapchain) {
+        const std::scoped_lock lock(impl_->mutex);
+        Result<std::uint64_t> number = PresentToSwapchain(*impl_, texture, origin);
+        if (number) {
+            impl_->last_present = *number;
+            ++impl_->presents;
+        }
+        return number;
+    }
     const TextureDesc& desc = texture->desc();
     const std::uint64_t size = std::uint64_t{desc.width} * desc.height * TexelBytes(desc.format);
     std::shared_ptr<Pool> frame;
@@ -2112,6 +2281,10 @@ Result<Device::Frame> Device::LastFrame() {
         const std::scoped_lock lock(impl_->mutex);
         if (impl_->presents == 0) {
             return frame;
+        }
+        frame.presents = impl_->presents;
+        if (impl_->swapchain) {
+            return frame;  // shown, not kept
         }
         pool = impl_->display;
         frame.width = static_cast<std::uint32_t>(impl_->display_width);
