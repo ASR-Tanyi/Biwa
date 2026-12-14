@@ -34,8 +34,8 @@ WASAPI shared mode, event-driven, 48 kHz; resampled when the device runs at anot
 - Npads: Pro Controller (full key) for each connected controller, and handheld. Each npad's ring buffer gets new entries at the console's sampling rate, with sampling numbers and timestamps as the SDK expects (rate checked against the references before implementing).
 - So far: the layout recent systems use (libnx's `HidSharedMemory`: touch screen at 0x400, keyboard at 0x3800, the npads at 0x9A00, 0x5000 each), every ring buffer of 17 entries with one sample at rest when the memory is made, and player 1 a wired Pro Controller (full key style, its colours, device type full key), as the console is docked. A sample goes in numbered after the newest, written whole at the entry after the tail, and only then the tail and count published with release stores, so that a reader starting from the tail never sees part of one. Each entry's first word is a sequence word, odd while the entry is written and twice its sample's number once it is: a retail game's SDK (`nn::hid::detail::GetNpadStates`) retries while it is odd and when it changed around its copy, and checks that the states' own sampling numbers follow one another, so a sample number written there as it is (odd every other sample) keeps that reader retrying for ever. Samples come only when something pushes them (for now `biwatest`, for the tests); nothing samples at the console's rate yet, and the input sources below are to come.
 - Sources:
-  - XInput controllers (up to four) → Pro Controllers.
-  - Keyboard (Raw Input) → player 1, with a mapping in the config.
+  - Keyboard and mouse → player 1 (`window::MapInput`, by key position): WASD the left stick (Z held: a slow walk, 0.4 of the way), the mouse the right stick (its speed, at the edge from 800 pixels a second, while the window has the mouse: a click gives it, Escape or leaving the window gives it back), E A, Shift B, Space X, left click Y, F and C the sticks' clicks, Q L, R R, middle click ZL, right click ZR, Tab +, T −, 1, 2, 3 and X the D-pad's left, up, right and down. A mapping in the config later.
+  - Controllers (XInput-style, through SDL's game controllers) → Pro Controllers, later.
   - GameCube controller adapters later.
 - Vibration (`SendVibrationValues`) → XInput rumble, approximated. Six-axis reports at rest. Touch from the mouse in handheld mode, later.
 - Applets: the controller support applet and software keyboard come when a game needs them.
@@ -55,10 +55,10 @@ The movies' audio format is found by the same trace.
 
 | Piece | Choice |
 |---|---|
-| Window | Win32, per-monitor DPI aware, resizable, borderless full screen (F11), message loop on the main host thread |
-| Graphics surface | `VK_KHR_win32_surface` |
+| Window | SDL 2 (`src/window`): resizable, high-DPI, borderless full screen (F11 or Alt+Enter), its events handled on a thread of its own that opens it; frames letterboxed into it ([06](06-gpu-nvn-vulkan.md)) |
+| Graphics surface | `VK_KHR_win32_surface`, through `SDL_Vulkan_CreateSurface` |
 | Timers | High-resolution waitable timers |
-| Input | XInput, Raw Input |
+| Input | SDL's keyboard and mouse (relative mouse mode while the window has the mouse); controllers later |
 | Audio | WASAPI |
 | Crash handling | Vectored exception handler: guest data aborts and host crashes become reports ([09](09-testing-and-debugging.md)) |
 | Config | `biwa.json` beside the executable: controllers, key mapping, window, audio device, language, user name |

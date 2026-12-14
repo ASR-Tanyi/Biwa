@@ -80,7 +80,7 @@ Every module is a static library `biwa::<module>` made with `biwa_add_module(<na
 |---|---|---|
 | 0 | `core` | Third-party libraries only |
 | 1 | `nx`, `a64`, `platform` | `core` |
-| 2 | `lift`, `shader`, `audio`, `media` | Layers 0–1 (`lift`: `a64`, `nx`; `shader`: the ported recompiler) |
+| 2 | `lift`, `shader`, `window`, `audio`, `media` | Layers 0–1 (`lift`: `a64`, `nx`; `shader`: the ported recompiler; `window`: SDL 2) |
 | 3 | `gpu` | Layers 0–2 (`shader`, `platform`) |
 | 4 | `rt` | Layers 0–3 |
 | 5 | `cli` (the `biwa` command) | Everything |
