@@ -5,9 +5,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <fstream>
+#include <sstream>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -50,6 +53,48 @@ TEST(CoverageTest, RecordsFromManyThreadsAtOnce) {
     EXPECT_EQ(starts.size(), 1000U);
     EXPECT_EQ(starts.front(), 0x10'0000'0000U);
     EXPECT_EQ(starts.back(), 0x10'0000'0000U + (std::uint64_t{4} * 999));
+    biwa::rt::ClearInterpreterStarts();
+}
+
+// As found: each first start is in the module's file at once (a run may end any way after it),
+// said once on the log; repeats change nothing; an address in no module is said but not kept; a
+// file that cannot be written is said once and the run goes on; nothing after StopWritingCoverage.
+TEST(CoverageTest, WritesEachStartAsItIsFound) {
+    biwa::rt::ClearInterpreterStarts();
+    const biwa::test::TempDir dir;
+    const std::array<BiwaModule, 2> modules = {
+        {{"main", 0x10'0000'0000, 0x3000, {}}, {"sdk", 0x10'0020'0000, 0x1000, {}}}};
+    std::ostringstream log;
+    biwa::rt::WriteCoverageAsFound(dir / "coverage", modules, &log);
+    biwa::rt::RecordInterpreterStart(0x10'0000'0040);
+    const std::string header =
+        "# Where the interpreter started in main, as offsets from its base. biwa build reads "
+        "them as entries.\n";
+    EXPECT_EQ(Read(dir / "coverage" / "main.tsv"), header + "0x40\n");
+    biwa::rt::RecordInterpreterStart(0x10'0000'0040);
+    biwa::rt::RecordInterpreterStart(0x10'0020'0010);
+    biwa::rt::RecordInterpreterStart(0x10'0000'0008);
+    biwa::rt::RecordInterpreterStart(0x20'0000'0000);
+    EXPECT_EQ(Read(dir / "coverage" / "main.tsv"), header + "0x8\n0x40\n");
+    EXPECT_TRUE(Read(dir / "coverage" / "sdk.tsv").ends_with("\n0x10\n"));
+    EXPECT_EQ(log.str(),
+              "biwa: the interpreter started at main+0x40; coverage/main.tsv has it for the next biwa build\n"
+              "biwa: the interpreter started at sdk+0x10; coverage/sdk.tsv has it for the next biwa build\n"
+              "biwa: the interpreter started at main+0x8; coverage/main.tsv has it for the next biwa build\n"
+              "biwa: the interpreter started at 0x2000000000, in no module\n");
+
+    // A file in the way of the folder: said once.
+    std::ofstream(dir / "blocked") << "a file";
+    std::ostringstream failed;
+    biwa::rt::WriteCoverageAsFound(dir / "blocked", modules, &failed);
+    biwa::rt::RecordInterpreterStart(0x10'0000'0100);
+    biwa::rt::RecordInterpreterStart(0x10'0000'0104);
+    EXPECT_EQ(std::ranges::count(failed.str(), '\n'), 3) << failed.str();
+    EXPECT_TRUE(failed.str().contains("biwa: coverage not written: ")) << failed.str();
+
+    biwa::rt::StopWritingCoverage();
+    biwa::rt::RecordInterpreterStart(0x10'0000'0200);
+    EXPECT_FALSE(Read(dir / "coverage" / "main.tsv").contains("0x200"));
     biwa::rt::ClearInterpreterStarts();
 }
 

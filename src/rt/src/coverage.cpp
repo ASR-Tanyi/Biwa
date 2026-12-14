@@ -9,11 +9,14 @@
 #include <format>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <ostream>
 #include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #include "biwa/core/file.h"
 
@@ -23,6 +26,16 @@ namespace {
 std::mutex g_mutex;
 std::set<std::uint64_t> g_starts;  // guarded by g_mutex
 
+// Where WriteCoverageAsFound writes; guarded by g_sink_mutex, which also keeps writes in turn.
+struct Sink {
+    std::filesystem::path dir;
+    std::vector<BiwaModule> modules;
+    std::ostream* log = nullptr;
+    bool failed = false;  // said once
+};
+std::mutex g_sink_mutex;
+std::optional<Sink> g_sink;
+
 std::string PathText(const std::filesystem::path& path) {
     const std::u8string text = path.u8string();
     return {text.begin(), text.end()};
@@ -31,8 +44,44 @@ std::string PathText(const std::filesystem::path& path) {
 }  // namespace
 
 void RecordInterpreterStart(std::uint64_t address) {
-    const std::scoped_lock lock(g_mutex);
-    g_starts.insert(address);
+    {
+        const std::scoped_lock lock(g_mutex);
+        if (!g_starts.insert(address).second) {
+            return;
+        }
+    }
+    const std::scoped_lock lock(g_sink_mutex);
+    if (!g_sink) {
+        return;
+    }
+    const auto module = std::ranges::find_if(
+        g_sink->modules, [&](const BiwaModule& m) { return address >= m.base && address - m.base < m.size; });
+    if (g_sink->log != nullptr) {
+        *g_sink->log << (module == g_sink->modules.end()
+                             ? std::format("biwa: the interpreter started at {:#x}, in no module\n", address)
+                             : std::format("biwa: the interpreter started at {}+{:#x}; coverage/{}.tsv has it for the "
+                                           "next biwa build\n",
+                                           module->name, address - module->base, module->name));
+    }
+    if (module == g_sink->modules.end()) {
+        return;
+    }
+    if (Status written = WriteCoverage(g_sink->dir, g_sink->modules); !written && !g_sink->failed) {
+        g_sink->failed = true;
+        if (g_sink->log != nullptr) {
+            *g_sink->log << std::format("biwa: coverage not written: {}\n", written.error().message());
+        }
+    }
+}
+
+void WriteCoverageAsFound(const std::filesystem::path& dir, std::span<const BiwaModule> modules, std::ostream* log) {
+    const std::scoped_lock lock(g_sink_mutex);
+    g_sink = Sink{.dir = dir, .modules = {modules.begin(), modules.end()}, .log = log};
+}
+
+void StopWritingCoverage() {
+    const std::scoped_lock lock(g_sink_mutex);
+    g_sink.reset();
 }
 
 std::vector<std::uint64_t> InterpreterStarts() {

@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <ostream>
 #include <span>
 #include <vector>
 
@@ -29,6 +30,13 @@ void ClearInterpreterStarts();
 // offsets the file already has (sorted, without repeats); a module with none gets no file.
 // Addresses in no module are left out.
 Status WriteCoverage(const std::filesystem::path& dir, std::span<const BiwaModule> modules);
+
+// From now on, an address recorded for the first time is added to <dir>/<module>.tsv at once
+// (WriteCoverage), so a run that ends in any way (a stop, svcExitProcess, a kill) leaves what it
+// found for the next `biwa build`, and `log` (if any) gets a line naming it. A write that fails is
+// said once on `log`, and the run goes on. Until StopWritingCoverage.
+void WriteCoverageAsFound(const std::filesystem::path& dir, std::span<const BiwaModule> modules, std::ostream* log);
+void StopWritingCoverage();
 
 // The offsets of a coverage file: one hex number ("0x1234") a line, trailing blanks and CRs aside;
 // empty lines and lines starting with '#' are skipped. Anything else is Errc::kCorrupt naming the line.

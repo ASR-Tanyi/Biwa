@@ -179,7 +179,7 @@ Calls into guest code from the runtime (a thread's entry, host callbacks into th
 
 - The interpreter runs guest instructions from guest memory with the same semantics. When it reaches an address with compiled code, it calls that code; compiled code that reaches an unknown address enters the interpreter.
 - Its loop (`biwa::a64::Run`) fetches and steps until an instruction does not complete (SVC, `BRK`, undefined, alignment fault), pc is not a multiple of 4 (PC alignment fault), pc reaches a given stop address, or a step limit runs out. It sets the guest's FP environment from `FPCR` on entry, and on exit folds the raised flags into `FPSR` and restores the host's.
-- Each address where the interpreter starts is recorded and added to `coverage/<module>.tsv` (`biwa/rt/coverage.h`: one offset from the module's base a line, in hex, merged with what the file already holds). The next `biwa build` treats them as entries, so the slow path shrinks with every run.
+- Each address where the interpreter starts is recorded and added to `coverage/<module>.tsv` (`biwa/rt/coverage.h`: one offset from the module's base a line, in hex, merged with what the file already holds). The next `biwa build` treats them as entries, so the slow path shrinks with every run. A game run writes each one into its work folder as it finds it (so a run that stops, exits or is killed keeps what it found) and says it on its output (`biwa: the interpreter started at main+0x1a0; coverage/main.tsv has it for the next biwa build`); a run with `--interp` writes nothing, since every function would be a start there.
 - The interpreter is also the reference for differential tests ([09](09-testing-and-debugging.md)).
 
 ## NROs (modules loaded at run time)

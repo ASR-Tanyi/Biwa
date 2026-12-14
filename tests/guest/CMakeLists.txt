@@ -37,20 +37,28 @@ else()
     set(guest_cflags "")
 endif()
 
-# biwa_lifted_runner(<runner> <port> <work> <depends...>): lifts the work folder with the port into
+# biwa_lifted_runner(<runner> <port> <work> [KEEP_COVERAGE] <depends...>): lifts the work folder with the port into
 # <work>/build/lifted.a and links runner.cpp with it into <runner>.
 # Builds a work folder with the test port as a player's build does: `target` runs biwa build and
 # Ninja, which make ${work}/build/lifted.a and the game executable, linked with this build's runtime.
 # (Ninja runs from here: under Wine, biwa.exe would look for a Windows Ninja.)
 set(guest_game 0100000000001000${CMAKE_EXECUTABLE_SUFFIX})  # the test port's title ID
+# The work folder's coverage/ is removed first: it holds what the tests' runs found, which would
+# change what is lifted; KEEP_COVERAGE keeps it, for a build that is to read it.
 function(biwa_lifted target port work)
+    cmake_parse_arguments(PARSE_ARGV 3 ARG "KEEP_COVERAGE" "" "")
     set(lifted ${work}/build/lifted.a)
+    set(clear ${CMAKE_COMMAND} -E rm -rf ${work}/coverage)
+    if(ARG_KEEP_COVERAGE)
+        set(clear ${CMAKE_COMMAND} -E true)
+    endif()
     add_custom_command(OUTPUT ${lifted} ${work}/build/${guest_game}
+        COMMAND ${clear}
         COMMAND ${run_built} $<TARGET_FILE:biwa> build --no-ninja --cc ${CMAKE_C_COMPILER} --cxx ${CMAKE_CXX_COMPILER}
                 --ar ${CMAKE_AR} --cflags "${guest_cflags}" ${port} ${work} > ${work}/build.log
         COMMAND ${CMAKE_MAKE_PROGRAM} -C ${work}/build >> ${work}/build.log
         COMMAND ${CMAKE_COMMAND} -E touch ${lifted}
-        DEPENDS biwa ${ARGN}
+        DEPENDS biwa ${ARG_UNPARSED_ARGUMENTS}
         COMMENT "Lifting ${target}"
         VERBATIM)
     add_custom_target(${target} ALL DEPENDS ${lifted} ${work}/build/${guest_game})
@@ -117,8 +125,8 @@ function(biwa_guest_program name)
             DEPENDS guest_${name}
             COMMENT "Running guest program ${name} for its coverage"
             VERBATIM)
-        biwa_lifted_runner(guest_${name}_relifted ${dir}/port ${relift} ${relift}/exefs/main ${relift}/coverage/main.tsv
-            ${dir}/port/port.json)
+        biwa_lifted_runner(guest_${name}_relifted ${dir}/port ${relift} KEEP_COVERAGE ${relift}/exefs/main
+            ${relift}/coverage/main.tsv ${dir}/port/port.json)
         add_test(NAME guest.${name}.relifted COMMAND guest_${name}_relifted --interpreted 0)
     endif()
 endfunction()
@@ -128,7 +136,7 @@ biwa_guest_program(hidden SOURCES hidden.c INTERPRETED 1)
 biwa_guest_program(longjmp SOURCES longjmp.c setjmp.S ARGS --most-guards 1)
 biwa_guest_program(exceptions SOURCES exceptions.cpp cxa.c unwind.c unwind_install.S ARGS --most-guards 2)
 
-# biwa_guest_game(<name> MAIN <source> [GPU] [EXPECT <file>] [ROMFS <bytes>] [STOPS <case>...]): a game
+# biwa_guest_game(<name> MAIN <source> [GPU] [COVERAGE <n>] [EXPECT <file>] [ROMFS <bytes>] [STOPS <case>...]): a game
 # of two modules, built into a game executable by biwa build and Ninja and run as the runtime runs
 # a game: the runtime maps them from the work folder and starts the main thread at rtld
 # (boot_rtld.c), which finds main (<source>) with svcQueryMemory, relocates both, binds main's
@@ -139,11 +147,14 @@ biwa_guest_program(exceptions SOURCES exceptions.cpp cxa.c unwind.c unwind_insta
 # and guest.<name>.<case> (and .interpreted) check the exit code and the report against
 # <name>_expect.cmake. With ROMFS, the work folder has a romfs.bin of that size (guest_pack's
 # pattern, which fs_main.c checks). With GPU, the game needs a Vulkan device: without one it stops
-# saying so, and the test is skipped.
+# saying so, and the test is skipped. With COVERAGE, the lifted game starts the interpreter at n
+# addresses: the build runs it once in a copy of the work folder (relift/), guest.<name>.coverage
+# checks the n offsets it wrote to coverage/main.tsv as it found them, and guest.<name>.relifted runs
+# the game built again from that folder, which must not start the interpreter at all.
 set(game_link_flags -shared -Bsymbolic --hash-style=sysv --eh-frame-hdr --build-id=sha1 -z max-page-size=0x1000
     -z norelro -T ${CMAKE_CURRENT_SOURCE_DIR}/link.ld)
 function(biwa_guest_game name)
-    cmake_parse_arguments(PARSE_ARGV 1 ARG "GPU" "MAIN;EXPECT;ROMFS" "STOPS")
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "GPU" "MAIN;EXPECT;ROMFS;COVERAGE" "STOPS")
     set(dir ${CMAKE_CURRENT_BINARY_DIR}/${name})
     set(modules "")
     foreach(module rtld main)
@@ -200,6 +211,26 @@ function(biwa_guest_game name)
             set_tests_properties(guest.${name} guest.${name}.interpreted PROPERTIES
                 SKIP_REGULAR_EXPRESSION "no Vulkan 1.3 device" ENVIRONMENT ${biwa_vulkan_test_environment})
         endif()
+        if(ARG_COVERAGE)
+            # A run in a copy of the work folder writes its coverage; the copy is built again with it.
+            set(relift ${dir}/relift)
+            add_custom_command(OUTPUT ${relift}/exefs/rtld ${relift}/exefs/main ${relift}/coverage/main.tsv
+                COMMAND ${CMAKE_COMMAND} -E rm -rf ${relift}
+                COMMAND ${CMAKE_COMMAND} -E copy_directory ${dir}/work/exefs ${relift}/exefs
+                COMMAND ${CMAKE_COMMAND} -E copy_directory ${dir}/work/modules ${relift}/modules
+                COMMAND ${CMAKE_COMMAND} -E copy ${dir}/work/manifest.json ${dir}/work/npdm.json ${relift}
+                COMMAND ${run_built} ${game} --headless ${relift} > ${dir}/coverage_run.log 2>&1
+                DEPENDS guest_${name}_lifted
+                COMMENT "Running guest game ${name} for its coverage"
+                VERBATIM)
+            biwa_lifted(guest_${name}_relifted ${dir}/port ${relift} KEEP_COVERAGE ${relift}/exefs/rtld
+                ${relift}/exefs/main ${relift}/coverage/main.tsv ${dir}/port/port.json)
+            add_test(NAME guest.${name}.coverage COMMAND ${CMAKE_COMMAND} -DFILE=${relift}/coverage/main.tsv
+                -DCOUNT=${ARG_COVERAGE} -DLOG=${dir}/coverage_run.log -P ${CMAKE_CURRENT_SOURCE_DIR}/check_coverage.cmake)
+            add_test(NAME guest.${name}.relifted COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR}
+                ${relift}/build/${guest_game} --headless ${relift})
+            set_tests_properties(guest.${name}.relifted PROPERTIES FAIL_REGULAR_EXPRESSION "the interpreter started")
+        endif()
         return()
     endif()
     set(number 0)
@@ -233,6 +264,7 @@ biwa_guest_game(ipc MAIN ipc_main.c EXPECT ipc_expect.cmake)
 biwa_guest_game(services MAIN services_main.c)
 biwa_guest_game(fs MAIN fs_main.c ROMFS 1572864)
 biwa_guest_game(hid MAIN hid_main.c)
+biwa_guest_game(coverage MAIN hidden_main.c COVERAGE 1)
 biwa_guest_game(nvn MAIN nvn_main.c)
 biwa_guest_game(vi MAIN vi_main.c)
 biwa_guest_game(gfx MAIN gfx_main.c GPU)

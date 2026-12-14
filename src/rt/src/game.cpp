@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "biwa/rt/address_space.h"
+#include "biwa/rt/coverage.h"
 #include "biwa/rt/kernel.h"
 #include "biwa/rt/loader.h"
 #include "biwa/rt/nvn.h"
@@ -181,6 +182,11 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
         code.resume_sites = {};
     }
     SetCode(code);
+    // Where the lifted code's run starts the interpreter, for the next biwa build (on the
+    // interpreter alone every function would be such a start).
+    if (!interpret) {
+        WriteCoverageAsFound(work / "coverage", tables.modules, &err);
+    }
     SetReportGame(tables.modules, tables.code.functions, tables.symbols);
     InstallFaultReports();
     BiwaCpu c{};
@@ -208,6 +214,7 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
         std::fflush(nullptr);
         std::_Exit(code_out);
     }
+    StopWritingCoverage();
     InstallKernel(nullptr);
     nvn::InstallNvn(nullptr);
     return code_out;
