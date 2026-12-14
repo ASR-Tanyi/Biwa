@@ -559,7 +559,11 @@ int RunBuild(Args args, std::ostream& out, std::ostream& err) {
             } else if (args[i] == "--ninja") {
                 options.ninja = std::string(value);
             } else if (args[i] == "--runtime") {
+                // Absolute: Ninja runs in <work>/build, not where biwa was started.
                 options.runtime = fs::path(std::u8string(value.begin(), value.end()));
+                if (!options.runtime.empty()) {
+                    options.runtime = fs::absolute(options.runtime);
+                }
             } else if (args[i] == "--ar") {
                 options.ar = std::string(value);
             } else if (args[i] == "--cflags") {
@@ -567,7 +571,7 @@ int RunBuild(Args args, std::ostream& out, std::ostream& err) {
             } else if (args[i] == "--arch-flags") {
                 options.arch_flags = std::string(value);
             } else {
-                options.include = fs::path(std::u8string(value.begin(), value.end()));
+                options.include = fs::absolute(fs::path(std::u8string(value.begin(), value.end())));
             }
             ++i;
         } else if (args[i].starts_with('-')) {

@@ -173,6 +173,16 @@ TEST_F(BuildTest, LinksTheGameExecutable) {
         rsp_input += std::string(ch == '$' || ch == ' ' || ch == ':' ? "$" : "") + ch;
     }
     EXPECT_TRUE(ninja.contains("runtime = @\"" + rsp + "\"\n")) << ninja;
+    // Given from where biwa runs, it is the same file to Ninja, which runs in <work>/build.
+    {
+        const fs::path cwd = fs::current_path();
+        fs::current_path(work_.path());
+        const auto relative = RunBiwa({"build", "--no-ninja", "--runtime", "runtime.rsp", "--debug-lifted",
+                                       PathText(port_.path()), PathText(work_.path())});
+        fs::current_path(cwd);
+        ASSERT_EQ(relative.code, biwa::cli::kExitOk) << relative.err;
+        EXPECT_EQ(Read(work_ / "build" / "build.ninja"), ninja);
+    }
     EXPECT_TRUE(ninja.contains("  command = $cxx $link_flags -o $out @$out.rsp $runtime\n")) << ninja;
     EXPECT_TRUE(
         ninja.contains("build obj/main.o: hook_c ../gen/main.c\n"
