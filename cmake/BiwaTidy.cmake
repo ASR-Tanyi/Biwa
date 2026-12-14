@@ -4,7 +4,8 @@
 # biwa_tidy (the lint preset, where BIWA_CLANG_TIDY is set): clang-tidy on every Biwa source in the
 # compile database, src/ and tests/, with .clang-tidy's checks and warnings as errors. LLVM's
 # run-clang-tidy runs it in parallel, from the commands configure wrote: nothing is built, and the
-# headers Biwa generates are written at configure time.
+# headers Biwa generates are written at configure time. SDL copies its public headers at build time
+# (sdl_headers_copy), so that step runs first.
 # biwa_tidy_full: the same with the top .clang-tidy alone, without what directories below relax
 # (the a64 tests' mains in bugprone-exception-escape): some minutes more, for a change that
 # touches what they leave out. Not part of the lint preset.
@@ -32,3 +33,7 @@ add_custom_target(biwa_tidy_full
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
     COMMENT "clang-tidy on Biwa's sources, with the top .clang-tidy alone"
     VERBATIM)
+# The sources that include SDL's headers need them copied first (a copy, nothing compiled; the
+# target comes with SDL in Dependencies.cmake, after this file).
+add_dependencies(biwa_tidy sdl_headers_copy)
+add_dependencies(biwa_tidy_full sdl_headers_copy)
