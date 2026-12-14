@@ -388,7 +388,8 @@ struct UpdateBuffer {
     std::vector<std::byte> data{};
 };
 // Copies a rectangle of a texture into a pool, rows packed one after another (4 bytes a texel for
-// RGBA8); the GPU's bytes reach the game's memory once the submission is done.
+// RGBA8), from its first row or, `bottom_up`, from its last; the GPU's bytes reach the game's
+// memory once the submission is done.
 struct CopyTextureToBuffer {
     std::shared_ptr<Texture> texture{};
     std::uint32_t x = 0;
@@ -397,6 +398,7 @@ struct CopyTextureToBuffer {
     std::uint32_t height = 0;
     std::shared_ptr<Pool> pool{};
     std::uint64_t offset = 0;
+    bool bottom_up = false;
 };
 // Sets every texel of a texture to a colour, whatever the render targets are.
 struct ClearTexture {

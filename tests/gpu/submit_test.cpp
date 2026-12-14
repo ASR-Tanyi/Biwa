@@ -315,6 +315,51 @@ TEST_F(SubmitTest, PresentsFrames) {
     EXPECT_EQ(texel(15), kRedTexel);
 }
 
+// A texture presented with the lower-left origin is shown from its last row (row 0 is the bottom),
+// one with the upper-left origin from its first; so are copies made bottom up.
+TEST_F(SubmitTest, PresentsLowerLeftFramesFromTheirLastRow) {
+    auto red = std::make_shared<Texture>(biwa::gpu::TextureDesc{.width = 4, .height = 1});
+    Finish(Submit({List({SetRenderTargets{.colors = {red}}, ClearColor{.color = kRed, .mask = 0xF},
+                         SetRenderTargets{.colors = {texture_}}, ClearColor{.color = kBlue, .mask = 0xF},
+                         BlitTexture{.source = red,
+                                     .from = {.width = 4, .height = 1},
+                                     .destination = texture_,
+                                     .to = {.width = 4, .height = 1}}})}));
+    const auto row = [](const Device::Frame& frame, std::size_t y) {
+        std::array<std::uint32_t, 4> texels{};
+        std::memcpy(texels.data(), frame.texels.data() + (16 * y), sizeof texels);
+        return texels;
+    };
+    constexpr std::array<std::uint32_t, 4> kRedRow = {kRedTexel, kRedTexel, kRedTexel, kRedTexel};
+    constexpr std::array<std::uint32_t, 4> kBlueRow = {kBlueTexel, kBlueTexel, kBlueTexel, kBlueTexel};
+
+    ASSERT_TRUE(device_->Present(texture_, Device::Origin::kLowerLeft));
+    biwa::Result<Device::Frame> frame = device_->LastFrame();
+    ASSERT_TRUE(frame) << frame.error();
+    EXPECT_EQ(row(*frame, 0), kBlueRow);
+    EXPECT_EQ(row(*frame, 3), kRedRow);
+
+    ASSERT_TRUE(device_->Present(texture_, Device::Origin::kUpperLeft));
+    frame = device_->LastFrame();
+    ASSERT_TRUE(frame) << frame.error();
+    EXPECT_EQ(row(*frame, 0), kRedRow);
+    EXPECT_EQ(row(*frame, 3), kBlueRow);
+
+    // Rows 0 to 1 of columns 1 to 2, bottom up: row 1 (blue), then row 0 (red).
+    Finish(Submit({List({CopyTextureToBuffer{.texture = texture_,
+                                             .x = 1,
+                                             .width = 2,
+                                             .height = 2,
+                                             .pool = pool_,
+                                             .offset = kReadback,
+                                             .bottom_up = true}})}));
+    EXPECT_EQ(Texel(kReadback), kBlueTexel);
+    EXPECT_EQ(Texel(kReadback + 4), kBlueTexel);
+    EXPECT_EQ(Texel(kReadback + 8), kRedTexel);
+    EXPECT_EQ(Texel(kReadback + 12), kRedTexel);
+    EXPECT_EQ(Texel(kReadback + 16), 0U);
+}
+
 TEST_F(SubmitTest, RefusesWhatItCannotRunYet) {
     const auto refused = [&](std::vector<biwa::gpu::Command> commands) {
         const std::vector<std::shared_ptr<const CommandList>> lists = {List(std::move(commands))};

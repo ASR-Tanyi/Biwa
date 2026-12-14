@@ -561,9 +561,11 @@ static int Frames(void) {
         const Reply reply = CallCmif(test, &r, 17, 0, 0, 16);
         CHECK(58, reply.result == 0 && Get32(reply.out) == 16 && Get32(reply.out + 4) == 16 &&
                       Get32(reply.out + 8) == (uint32_t)frame + 1);
+        // The frame as shown, from the texture's last row: row 0 is the bottom in NVN's default
+        // (lower-left) window origin.
         for (uint32_t y = 0; y < 16; ++y) {
             for (uint32_t x = 0; x < 16; ++x) {
-                const uint32_t texel = FrameTexel(x, y);
+                const uint32_t texel = FrameTexel(x, 15 - y);
                 if (frame == 1) {
                     CHECK(59, texel == kMagenta);
                 } else if (x + y < 15) {

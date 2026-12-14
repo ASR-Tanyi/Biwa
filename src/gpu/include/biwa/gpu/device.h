@@ -64,15 +64,18 @@ class Device {
     // submissions before it wrote into pools has been copied back to the game's memory.
     Result<Wait> WaitFor(std::uint64_t number, std::uint64_t timeout_ns);
 
+    // Which of a presented texture's rows is shown at the top: its first (kUpperLeft) or its last
+    // (kLowerLeft: the window origin of OpenGL, and NVN's default, where row 0 is the bottom).
+    enum class Origin : std::uint8_t { kUpperLeft, kLowerLeft };
     // Presents `texture`, after everything submitted before: for now headless, it becomes the
     // device's last frame. The presentation's number, as a submission's.
-    Result<std::uint64_t> Present(const std::shared_ptr<Texture>& texture);
+    Result<std::uint64_t> Present(const std::shared_ptr<Texture>& texture, Origin origin = Origin::kUpperLeft);
 
     struct Frame {
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         std::uint64_t presents = 0;     // how many presentations there were (0: none, and no texels)
-        std::vector<std::byte> texels;  // RGBA8, rows packed
+        std::vector<std::byte> texels;  // RGBA8, rows packed, the row shown at the top first
     };
     // The last frame presented, once its presentation is done.
     Result<Frame> LastFrame();

@@ -427,6 +427,17 @@ TEST_F(NvnTest, KeepsTheDevicesDepthMode) {
               "[nvn] nvnDeviceSetDepthMode: depth mode 2 is not one NVN has");
 }
 
+TEST_F(NvnTest, KeepsTheDevicesLowerLeftWindowOrigin) {
+    const std::uint64_t device = Device();
+    EXPECT_EQ(Call("nvnDeviceGetWindowOriginMode", {device}), 0U);  // LOWER_LEFT
+    Call("nvnDeviceSetWindowOriginMode", {device, 0});
+    EXPECT_EQ(Call("nvnDeviceGetWindowOriginMode", {device}), 0U);
+    EXPECT_EQ(Stops("nvnDeviceSetWindowOriginMode", {device, 1}),
+              "[nvn] nvnDeviceSetWindowOriginMode: the upper-left window origin, which is not drawn yet");
+    EXPECT_EQ(Stops("nvnDeviceSetWindowOriginMode", {device, 2}),
+              "[nvn] nvnDeviceSetWindowOriginMode: window origin mode 2 is not one NVN has");
+}
+
 TEST_F(NvnTest, KeepsAQueueBuildersMemorySettingsAndDefaultsClearThem) {
     const std::uint64_t device = Device();
     const std::uint64_t builder = At(0x800);

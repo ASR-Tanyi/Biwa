@@ -669,13 +669,19 @@ class Translator {
         MemoryBarrier(
             {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT},
             {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT});
-        const VkBufferImageCopy region{
-            .bufferOffset = copy.offset,
-            .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
-            .imageOffset = {static_cast<std::int32_t>(copy.x), static_cast<std::int32_t>(copy.y), 0},
-            .imageExtent = {copy.width, copy.height, 1}};
+        // Bottom up: a region for each row, the last row first.
+        std::vector<VkBufferImageCopy> regions;
+        const std::uint32_t rows = copy.bottom_up ? copy.height : 1;
+        regions.reserve(rows);
+        for (std::uint32_t row = 0; row < rows; ++row) {
+            const std::uint32_t y = copy.bottom_up ? copy.y + copy.height - 1 - row : copy.y;
+            regions.push_back({.bufferOffset = copy.offset + (std::uint64_t{row} * copy.width * texel),
+                               .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
+                               .imageOffset = {static_cast<std::int32_t>(copy.x), static_cast<std::int32_t>(y), 0},
+                               .imageExtent = {copy.width, copy.bottom_up ? 1 : copy.height, 1}});
+        }
         vk_.vkCmdCopyImageToBuffer(commands_, (*image)->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (*buffer)->buffer,
-                                   1, &region);
+                                   static_cast<std::uint32_t>(regions.size()), regions.data());
         MemoryBarrier(
             {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT},
             {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT});
@@ -2068,7 +2074,7 @@ Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const Comma
     return impl.submitted;
 }
 
-Result<std::uint64_t> Device::Present(const std::shared_ptr<Texture>& texture) {
+Result<std::uint64_t> Device::Present(const std::shared_ptr<Texture>& texture, Origin origin) {
     const TextureDesc& desc = texture->desc();
     const std::uint64_t size = std::uint64_t{desc.width} * desc.height * TexelBytes(desc.format);
     std::shared_ptr<Pool> frame;
@@ -2083,6 +2089,7 @@ Result<std::uint64_t> Device::Present(const std::shared_ptr<Texture>& texture) {
                                                             .width = desc.width,
                                                             .height = desc.height,
                                                             .pool = frame,
+                                                            .bottom_up = origin == Origin::kLowerLeft,
                                                         }}})};
     Result<std::uint64_t> number = Submit(lists);
     if (!number) {

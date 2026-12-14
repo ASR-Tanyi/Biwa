@@ -126,6 +126,27 @@ std::int32_t DeviceGetDepthMode(Nvn& nvn, Address device) {
         StateOf(nvn).Get<Device>(Kind::kDevice, device, "nvnDeviceGetDepthMode").depth_mode);
 }
 
+// Where window coordinates start: the bottom left (LOWER_LEFT, 0, OpenGL's and the default) or the
+// top left (UPPER_LEFT, 1). Biwa draws as LOWER_LEFT, so texture row 0 is the bottom of what is
+// drawn, and a lower-left window's frames are shown from their last row (QueuePresentTexture).
+void DeviceSetWindowOriginMode(Nvn& nvn, Address device, std::int32_t mode) {
+    constexpr std::string_view kFunction = "nvnDeviceSetWindowOriginMode";
+    const Lock lock(StateOf(nvn).mutex);
+    Device& found = StateOf(nvn).Get<Device>(Kind::kDevice, device, kFunction);
+    if (mode == 1) {
+        Stop(std::format("{}: the upper-left window origin, which is not drawn yet", kFunction));
+    }
+    if (mode != 0) {
+        Stop(std::format("{}: window origin mode {} is not one NVN has", kFunction, mode));
+    }
+    found.window_origin = static_cast<std::uint32_t>(mode);
+}
+std::int32_t DeviceGetWindowOriginMode(Nvn& nvn, Address device) {
+    const Lock lock(StateOf(nvn).mutex);
+    return static_cast<std::int32_t>(
+        StateOf(nvn).Get<Device>(Kind::kDevice, device, "nvnDeviceGetWindowOriginMode").window_origin);
+}
+
 Address DeviceGetProcAddress(Nvn& nvn, Address /*device*/, Address name) { return nvn.ProcAddress(LoadString(name)); }
 
 // NVNdeviceInfo: what a retail console answers (docs/notes/nvn-abi.md); the API version is Biwa's
@@ -1377,8 +1398,8 @@ void WindowBuilderSetDefaults(Nvn& nvn, Address builder) {
 std::int32_t WindowInitialize(Nvn& nvn, Address window, Address builder) {
     constexpr std::string_view kFunction = "nvnWindowInitialize";
     const Lock lock(StateOf(nvn).mutex);
-    BuilderDevice(StateOf(nvn), builder, kFunction);
     Window settings{.native_window = Load<Address>(builder + 0x18),
+                    .device = BuilderDevice(StateOf(nvn), builder, kFunction),
                     .present_interval = Load<std::int32_t>(builder + 0x20)};
     const auto count = Load<std::int32_t>(builder + 0x8);
     if (count < 1 || count > kMostWindowTextures) {
@@ -1436,7 +1457,10 @@ void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t i
         if (index < 0 || static_cast<std::size_t>(index) >= shown.presented.size()) {
             Stop(std::format("{}: texture {} of a window of {}", kFunction, index, shown.presented.size()));
         }
-        Result<std::uint64_t> number = state.Gpu(kFunction).Present(shown.presented[static_cast<std::size_t>(index)]);
+        const bool lower_left = state.Get<Device>(Kind::kDevice, shown.device, kFunction).window_origin == 0;
+        Result<std::uint64_t> number = state.Gpu(kFunction).Present(
+            shown.presented[static_cast<std::size_t>(index)],
+            lower_left ? gpu::Device::Origin::kLowerLeft : gpu::Device::Origin::kUpperLeft);
         if (!number) {
             Stop(std::format("{}: {}", kFunction, number.error().message()));
         }
@@ -3296,6 +3320,8 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnDeviceGetProcAddress", DeviceGetProcAddress),
     BIWA_NVN("nvnDeviceGetInteger", DeviceGetInteger),
     BIWA_NVN("nvnDeviceSetDepthMode", DeviceSetDepthMode),
+    BIWA_NVN("nvnDeviceSetWindowOriginMode", DeviceSetWindowOriginMode),
+    BIWA_NVN("nvnDeviceGetWindowOriginMode", DeviceGetWindowOriginMode),
     BIWA_NVN("nvnDeviceGetDepthMode", DeviceGetDepthMode),
     BIWA_NVN("nvnDeviceGetTextureHandle", DeviceGetTextureHandle),
     BIWA_NVN("nvnDeviceGetImageHandle", DeviceGetImageHandle),

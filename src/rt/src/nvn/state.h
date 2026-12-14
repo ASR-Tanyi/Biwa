@@ -92,7 +92,8 @@ struct SamplerSettings {  // its enums in a byte each: a retail game's builder i
 
 struct Device {
     std::uint32_t flags = 0;
-    std::uint32_t depth_mode = 0;  // NVNdepthMode: NEAR_IS_MINUS_W (0) or NEAR_IS_ZERO (1)
+    std::uint32_t depth_mode = 0;     // NVNdepthMode: NEAR_IS_MINUS_W (0) or NEAR_IS_ZERO (1)
+    std::uint32_t window_origin = 0;  // NVNwindowOriginMode: LOWER_LEFT (0) or UPPER_LEFT (1)
 };
 struct Queue {
     std::uint64_t device = 0;
@@ -134,6 +135,7 @@ struct Window {
     std::vector<std::uint64_t> textures{};                   // the NVNtextures, as the game gave them
     std::vector<std::shared_ptr<gpu::Texture>> presented{};  // what each of them is
     std::uint64_t native_window = 0;                         // vi's, which Biwa does not need
+    std::uint64_t device = 0;
     std::int32_t present_interval = 1;
     std::size_t next = 0;  // the texture the next nvnWindowAcquireTexture gives
 };
