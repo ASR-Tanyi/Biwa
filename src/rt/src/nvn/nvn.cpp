@@ -160,9 +160,18 @@ std::shared_ptr<gpu::Pool> State::DriverPool(gpu::Stage stage) {
     return pool;
 }
 
+std::chrono::steady_clock::time_point NextVsync(std::chrono::steady_clock::time_point last,
+                                                std::chrono::steady_clock::time_point now, std::int32_t interval) {
+    if (interval <= 0) {
+        return now;
+    }
+    const std::chrono::steady_clock::time_point due = last + (interval * kVsyncPeriod);
+    return due + kVsyncPeriod < now ? now : due;
+}
+
 gpu::Device* State::GpuIfAny() {
     if (!gpu && gpu_error.empty()) {
-        Result<std::unique_ptr<gpu::Device>> made = gpu::Device::Create();
+        Result<std::unique_ptr<gpu::Device>> made = gpu::Device::Create(gpu_options);
         if (made) {
             gpu = std::move(*made);
             platform::WriteError(std::format("biwa: gpu: {}\n", gpu->description()));

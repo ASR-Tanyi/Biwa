@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -21,6 +22,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1447,26 +1449,33 @@ void QueueWaitSync(Nvn& nvn, Address queue, Address sync) {
     }
 }
 
+// The texture is shown at the window's next vsync on the host's clock (NextVsync): the call
+// returns then, and the display's vsync event is signalled, which paces the game at the console's
+// rate whatever the host display's (a swapchain in FIFO mode may wait for that too).
 void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t index) {
     constexpr std::string_view kFunction = "nvnQueuePresentTexture";
+    std::chrono::steady_clock::time_point shown;
     {
         const Lock lock(StateOf(nvn).mutex);
         State& state = StateOf(nvn);
         Queue& presenting = state.Get<Queue>(Kind::kQueue, queue, kFunction);
-        const Window& shown = state.Get<Window>(Kind::kWindow, window, kFunction);
-        if (index < 0 || static_cast<std::size_t>(index) >= shown.presented.size()) {
-            Stop(std::format("{}: texture {} of a window of {}", kFunction, index, shown.presented.size()));
+        const Window& presented_to = state.Get<Window>(Kind::kWindow, window, kFunction);
+        if (index < 0 || static_cast<std::size_t>(index) >= presented_to.presented.size()) {
+            Stop(std::format("{}: texture {} of a window of {}", kFunction, index, presented_to.presented.size()));
         }
-        const bool lower_left = state.Get<Device>(Kind::kDevice, shown.device, kFunction).window_origin == 0;
+        const bool lower_left = state.Get<Device>(Kind::kDevice, presented_to.device, kFunction).window_origin == 0;
         Result<std::uint64_t> number = state.Gpu(kFunction).Present(
-            shown.presented[static_cast<std::size_t>(index)],
+            presented_to.presented[static_cast<std::size_t>(index)],
             lower_left ? gpu::Device::Origin::kLowerLeft : gpu::Device::Origin::kUpperLeft);
         if (!number) {
             Stop(std::format("{}: {}", kFunction, number.error().message()));
         }
         presenting.submitted = *number;
+        state.vsync = NextVsync(state.vsync, std::chrono::steady_clock::now(), presented_to.present_interval);
+        shown = state.vsync;
     }
-    services::SignalVsync(nvn.kernel());  // after the lock: the kernel's comes after NVN's
+    std::this_thread::sleep_until(shown);  // without the lock: other threads go on
+    services::SignalVsync(nvn.kernel());   // after the lock: the kernel's comes after NVN's
 }
 
 // ---- Programs: the game's shaders, translated (docs/design/07-shaders.md), or Biwa's own for its

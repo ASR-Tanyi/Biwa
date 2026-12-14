@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -249,11 +250,24 @@ class State {
     gpu::Device* GpuIfAny();
     std::unique_ptr<gpu::Device> gpu;  // once made, kept until the run ends
     std::string gpu_error;             // why none could be made
+    gpu::DeviceOptions gpu_options;    // what the device is made with: the window's surface, if any
+
+    // The vsync the last presentation was shown at, on the host's clock (NextVsync).
+    std::chrono::steady_clock::time_point vsync{};
 
    private:
     template <class T>
     Table<T>& TableOf(Kind kind);
 };
+
+// The console's display refreshes 60 times a second.
+inline constexpr std::chrono::nanoseconds kVsyncPeriod{16'666'667};
+// The vsync a presentation is shown at, `interval` vsyncs after the last one (`last`), on the
+// host's clock: the console shows a window's frames so, whatever the host display's rate, and the
+// game is paced by it. A presentation more than a vsync late is shown at once (`now`), and the
+// count goes on from there; interval 0 is at once.
+std::chrono::steady_clock::time_point NextVsync(std::chrono::steady_clock::time_point last,
+                                                std::chrono::steady_clock::time_point now, std::int32_t interval);
 
 // An object's header: "BNV" and its kind, then its entry's index.
 inline constexpr std::uint32_t kHeaderTag = 0x00564E42;  // "BNV" in its low bytes
