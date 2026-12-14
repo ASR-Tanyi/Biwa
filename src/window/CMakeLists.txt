@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Biwa contributors
 
 # The game's window on the host, and the keyboard and mouse as a controller (SDL 2;
-# docs/design/05-runtime-os.md, "Window and input").
+# docs/design/08-audio-input-media.md).
 biwa_add_module(window LAYER 2
     SOURCES src/input.cpp src/window.cpp
     DEPS core

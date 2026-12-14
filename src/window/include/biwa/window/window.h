@@ -13,7 +13,7 @@
 #include "biwa/core/error.h"
 
 // The game's window on the host (SDL 2): what the GPU presents to, and the keyboard and mouse the
-// runtime reads as player 1's controller (docs/design/05-runtime-os.md, "Window and input").
+// runtime reads as player 1's controller (docs/design/08-audio-input-media.md).
 
 namespace biwa::window {
 

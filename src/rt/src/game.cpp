@@ -3,13 +3,17 @@
 
 #include "biwa/rt/game.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "biwa/rt/address_space.h"
@@ -17,6 +21,9 @@
 #include "biwa/rt/loader.h"
 #include "biwa/rt/nvn.h"
 #include "biwa/rt/report.h"
+#include "biwa/window/window.h"
+#include "nvn/state.h"
+#include "services/services.h"
 
 namespace biwa::rt {
 namespace {
@@ -24,24 +31,88 @@ namespace {
 constexpr int kExitStart = 2;
 constexpr int kExitStopped = 3;
 constexpr std::uint64_t kReturn = 0xFFFF'FFFF'FFFF'F000;  // where the first module's entry returns to
+constexpr std::string_view kUsage =
+    "usage: <game> [--interp] [--headless] [--present-mode fifo|mailbox|immediate] <work>\n";
+
+std::optional<gpu::PresentMode> PresentModeNamed(std::string_view name) {
+    if (name == "fifo") {
+        return gpu::PresentMode::kFifo;
+    }
+    if (name == "mailbox") {
+        return gpu::PresentMode::kMailbox;
+    }
+    if (name == "immediate") {
+        return gpu::PresentMode::kImmediate;
+    }
+    return std::nullopt;
+}
+
+// Player 1's controller from the window's keyboard and mouse, pushed into hid at the window's rate
+// while the game runs; closing the window ends the process.
+class WindowInput {
+   public:
+    WindowInput(Kernel& kernel, const window::Window& shown, std::ostream& err)
+        : thread_([this, &kernel, &shown, &err] {
+              constexpr std::chrono::microseconds kPeriod{8'333};
+              auto next = std::chrono::steady_clock::now();
+              while (!stop_.load()) {
+                  if (shown.closed()) {
+                      err << "biwa: the window was closed\n";
+                      err.flush();
+                      std::fflush(nullptr);
+                      std::_Exit(0);
+                  }
+                  const window::Pad pad = shown.pad();
+                  services::PushNpadInput(kernel, {.buttons = pad.buttons,
+                                                   .stick_l_x = pad.stick_l_x,
+                                                   .stick_l_y = pad.stick_l_y,
+                                                   .stick_r_x = pad.stick_r_x,
+                                                   .stick_r_y = pad.stick_r_y});
+                  next += kPeriod;
+                  std::this_thread::sleep_until(next);
+              }
+          }) {}
+    ~WindowInput() {
+        stop_ = true;
+        thread_.join();
+    }
+    WindowInput(const WindowInput&) = delete;
+    WindowInput& operator=(const WindowInput&) = delete;
+    WindowInput(WindowInput&&) = delete;
+    WindowInput& operator=(WindowInput&&) = delete;
+
+   private:
+    std::atomic<bool> stop_ = false;
+    std::thread thread_;
+};
 
 }  // namespace
 
 int RunGame(const GameTables& tables, std::span<const std::string_view> args, std::ostream& err) {
     bool interpret = false;
+    bool headless = false;
+    gpu::PresentMode present_mode = gpu::PresentMode::kFifo;
     std::filesystem::path work;
-    for (const std::string_view arg : args) {
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string_view arg = args[i];
         if (arg == "--interp") {
             interpret = true;
+        } else if (arg == "--headless") {
+            headless = true;
+        } else if (const std::optional<gpu::PresentMode> mode =
+                       arg == "--present-mode" && i + 1 < args.size() ? PresentModeNamed(args[i + 1]) : std::nullopt;
+                   mode) {
+            present_mode = *mode;
+            ++i;
         } else if (work.empty() && !arg.starts_with('-')) {
             work = std::filesystem::path(std::u8string(arg.begin(), arg.end()));
         } else {
-            err << std::format("biwa: unexpected argument '{}'\nusage: <game> [--interp] <work>\n", arg);
+            err << std::format("biwa: unexpected argument '{}'\n{}", arg, kUsage);
             return kExitStart;
         }
     }
     if (work.empty() || tables.modules.empty()) {
-        err << "usage: <game> [--interp] <work>\n";
+        err << kUsage;
         return kExitStart;
     }
     const auto fail = [&](const Error& error) {
@@ -75,11 +146,35 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
     if (Status loaded = LoadModules(kernel, tables.modules, files, tables.patches); !loaded) {
         return fail(loaded.error());
     }
+    // The window, unless the run is headless or the host has no display (frames are then kept as
+    // the GPU's last frame, as tests read them).
+    std::unique_ptr<window::Window> shown;
+    if (!headless) {
+        Result<std::unique_ptr<window::Window>> opened = window::Window::Open({.title = "Biwa"});
+        if (opened) {
+            shown = std::move(*opened);
+        } else {
+            err << std::format("biwa: {}; running without one\n", opened.error().message());
+        }
+    }
     Result<std::unique_ptr<nvn::Nvn>> graphics = nvn::Nvn::Create(kernel);
     if (!graphics) {
         return fail(graphics.error());
     }
     nvn::InstallNvn(graphics->get());
+    if (shown) {
+        window::Window* const surface_of = shown.get();
+        (*graphics)->state().gpu_options = {
+            .surface =
+                gpu::Surface{.instance_extensions = shown->vulkan_instance_extensions(),
+                             .create = [surface_of](void* instance) { return surface_of->CreateSurface(instance); },
+                             .size = [surface_of] { return surface_of->size(); }},
+            .present_mode = present_mode};
+    }
+    std::optional<WindowInput> input;
+    if (shown) {
+        input.emplace(kernel, *shown, err);
+    }
     Code code = tables.code;
     if (interpret) {
         code.functions = tables.takeovers;

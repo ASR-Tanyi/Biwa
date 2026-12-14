@@ -115,9 +115,25 @@ void PushSample(std::span<std::byte> memory, std::size_t lifo, std::span<std::by
 }
 
 // NpadCommonState of player 1's Pro Controller.
+// The buttons hid adds for a stick held towards a side (HidNpadButton's StickLLeft, Up, Right,
+// Down from bit 16, then the right stick's), as a game's menus read them: past half the stick's
+// range (Biwa's threshold).
+std::uint64_t StickButtons(const NpadInput& input) {
+    constexpr std::int32_t kHalf = 0x4000;
+    const auto sides = [](std::int32_t x, std::int32_t y, unsigned first) {
+        std::uint64_t bits = 0;
+        bits |= x <= -kHalf ? std::uint64_t{1} << first : 0;
+        bits |= y >= kHalf ? std::uint64_t{1} << (first + 1) : 0;
+        bits |= x >= kHalf ? std::uint64_t{1} << (first + 2) : 0;
+        bits |= y <= -kHalf ? std::uint64_t{1} << (first + 3) : 0;
+        return bits;
+    };
+    return sides(input.stick_l_x, input.stick_l_y, 16) | sides(input.stick_r_x, input.stick_r_y, 20);
+}
+
 std::array<std::byte, kNpadStateSize> NpadState(const NpadInput& input) {
     std::array<std::byte, kNpadStateSize> state{};
-    Put(std::span(state), 0x08, input.buttons);
+    Put(std::span(state), 0x08, input.buttons | StickButtons(input));
     Put(std::span(state), 0x10, input.stick_l_x);
     Put(std::span(state), 0x14, input.stick_l_y);
     Put(std::span(state), 0x18, input.stick_r_x);

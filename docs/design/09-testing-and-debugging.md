@@ -66,6 +66,8 @@ Unit tests for the HIPC / CMIF parser and builder, each service's commands with 
 | `biwa lift --explain <module>:<offset> <work>` | How an address was found, its functions, their blocks, and the code of its block |
 | `--interp=<module or range>` | Run chosen code on the interpreter instead of its compiled version, to bisect lifter bugs |
 | `--compare=<range>` | Run a function both ways from the same state and report the first difference |
+| `--headless` | No window: frames are kept as the GPU's last frame (tests read it back) and nothing reads the keyboard or mouse. A run whose host has no display, or whose window cannot be opened, goes on this way and says so |
+| `--present-mode fifo\|mailbox\|immediate` | How the window's frames reach the display (FIFO, the default, at its refresh); the game's own pace is the console's 60 Hz whatever the mode ([06](06-gpu-nvn-vulkan.md)) |
 | RenderDoc | GPU captures (F12 starts a capture through RenderDoc's in-app API when RenderDoc is attached) |
 | PDBs | WinDbg, Visual Studio, PIX and Superluminal |
 

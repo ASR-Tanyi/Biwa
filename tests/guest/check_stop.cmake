@@ -9,7 +9,7 @@
 #   cmake -DGAME=<executable> -DWORK=<the case's work> -DCASE=<case> -DEXPECT=<patterns file>
 #         [-DEXIT_CODE=<code>] [-DINTERP=--interp] [-DEMULATOR=<wine>] -P check_stop.cmake
 include(${EXPECT})
-execute_process(COMMAND ${EMULATOR} ${GAME} ${INTERP} ${WORK}
+execute_process(COMMAND ${EMULATOR} ${GAME} ${INTERP} --headless ${WORK}
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE report)
 message("${output}${report}")
 if(NOT DEFINED EXIT_CODE)

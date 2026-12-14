@@ -191,8 +191,9 @@ function(biwa_guest_game name)
         return()
     endif()
     if(NOT ARG_STOPS)
-        add_test(NAME guest.${name} COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${game} ${dir}/work)
-        add_test(NAME guest.${name}.interpreted COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${game} --interp ${dir}/work)
+        add_test(NAME guest.${name} COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${game} --headless ${dir}/work)
+        add_test(NAME guest.${name}.interpreted COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${game} --interp --headless
+                 ${dir}/work)
         # Both runs share the work folder, and what the game keeps there (save/).
         set_tests_properties(guest.${name} guest.${name}.interpreted PROPERTIES RESOURCE_LOCK guest_${name}_work)
         if(ARG_GPU)

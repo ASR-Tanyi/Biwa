@@ -119,12 +119,16 @@ int main(void) {
     CHECK(38, CallCmif(hid, &with_pid, 120, horizontal, sizeof horizontal, 0).result == kSuccess &&
                   Load32(kAt + 0x3E208) == 1 && (Load32(kAt + 0x3E20C) & 0xFF) == 1);
 
-    // A sample with buttons and both sticks, read back from the newest entry.
+    // A sample with buttons and both sticks, read back from the newest entry, with the buttons hid
+    // adds for the right stick held right and down (StickRRight, StickRDown); the left one is
+    // too near the middle for any.
     CHECK(40, Push(test, kButtonA | kButtonB, 1000, -2000, 0x7FFF, -0x7FFF) == kSuccess);
     const uint64_t tail = Load64(kFullKey + 0x10);
     CHECK(41, tail == 3 && Load64(kFullKey + 0x18) == 3);
     const uint64_t newest = Npad(tail);
-    CHECK(42, Load64(newest) == 6 && Load64(newest + 8) == 3 && Load64(newest + 16) == (kButtonA | kButtonB));
+    const uint64_t stick_r_right_down = (1ULL << 22) | (1ULL << 23);
+    CHECK(42, Load64(newest) == 6 && Load64(newest + 8) == 3 &&
+                  Load64(newest + 16) == (kButtonA | kButtonB | stick_r_right_down));
     CHECK(43, LoadS32(newest + 24) == 1000 && LoadS32(newest + 28) == -2000);
     CHECK(44, LoadS32(newest + 32) == 0x7FFF && LoadS32(newest + 36) == -0x7FFF);
     CHECK(45, Load32(newest + 40) == kConnectedWired);
