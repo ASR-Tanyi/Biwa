@@ -2,7 +2,7 @@
 /* SPDX-FileCopyrightText: 2026 Biwa contributors */
 
 /* The FP fast path's slow paths (biwa/a64/a64_fast.h): each exact core, out of line and compiled
-   once, with MXCSR's DAZ and FTZ off around it, the state the exact cores are verified in. */
+   once; on x86 with MXCSR's DAZ and FTZ off around it, the state the exact cores are verified in. */
 
 #include "biwa/a64/a64_fast.h"
 
@@ -30,6 +30,12 @@ static void sem_fast_exact_end(unsigned csr) {
         sem_fast_exact_end(csr);                       \
         return r;                                      \
     }
+SEM_FAST_SLOW_CORES(SEM_FAST_DEFINE_SLOW)
+
+#else
+
+#define SEM_FAST_DEFINE_SLOW(type, name, params, args) \
+    type sem_fast_slow_##name params { return sem_##name args; }
 SEM_FAST_SLOW_CORES(SEM_FAST_DEFINE_SLOW)
 
 #endif

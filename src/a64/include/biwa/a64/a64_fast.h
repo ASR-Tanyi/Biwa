@@ -27,6 +27,40 @@ extern "C" {
 #pragma clang diagnostic ignored "-Wold-style-cast"
 #endif
 
+/* The slow paths, sem_fast_slow_X for each core here: the exact core, out of line in fast.c,
+   compiled once and never inlined into lifted code (on x86 with DAZ and FTZ off around it; the
+   flags it raises stay). Hosts without the SSE paths call them for everything: inlined at every
+   instruction, the exact cores' lanes and cases multiply lifted code's size and compile time.
+   X(type, name, parameters, arguments). */
+#define SEM_FAST_SLOW_CORES(X)                                                                                    \
+    X(uint64_t, fp_binary, (BiwaCpu * cpu, bool dbl, unsigned op, uint64_t a, uint64_t b), (cpu, dbl, op, a, b))  \
+    X(uint64_t, fp_sqrt, (BiwaCpu * cpu, bool dbl, uint64_t a), (cpu, dbl, a))                                    \
+    X(uint64_t, fp_muladd, (BiwaCpu * cpu, bool dbl, uint64_t addend, uint64_t a, uint64_t b),                    \
+      (cpu, dbl, addend, a, b))                                                                                   \
+    X(uint64_t, fp_convert, (BiwaCpu * cpu, bool from_dbl, uint64_t x), (cpu, from_dbl, x))                       \
+    X(uint64_t, fp_to_int,                                                                                        \
+      (BiwaCpu * cpu, bool dbl, uint64_t x, unsigned fbits, unsigned rounding, unsigned bits, bool is_unsigned),  \
+      (cpu, dbl, x, fbits, rounding, bits, is_unsigned))                                                          \
+    X(uint64_t, fp_round_int, (BiwaCpu * cpu, bool dbl, uint64_t x, unsigned rounding, bool exact),               \
+      (cpu, dbl, x, rounding, exact))                                                                             \
+    X(SemVec, simd_fp3,                                                                                           \
+      (BiwaCpu * cpu, unsigned op, bool q, bool scalar, bool pairwise, bool dbl, SemVec a, SemVec b, SemVec acc), \
+      (cpu, op, q, scalar, pairwise, dbl, a, b, acc))                                                             \
+    X(SemVec, simd_fp_reduce, (BiwaCpu * cpu, unsigned op, bool dbl, unsigned lanes, SemVec a),                   \
+      (cpu, op, dbl, lanes, a))                                                                                   \
+    X(SemVec, simd_fp1,                                                                                           \
+      (BiwaCpu * cpu, unsigned op, bool q, bool scalar, bool dbl, SemVec a, unsigned rounding, bool is_unsigned,  \
+       unsigned fbits, bool exact),                                                                               \
+      (cpu, op, q, scalar, dbl, a, rounding, is_unsigned, fbits, exact))                                          \
+    X(SemVec, simd_fcvtl, (BiwaCpu * cpu, bool q, bool dbl, SemVec a), (cpu, q, dbl, a))                          \
+    X(SemVec, simd_fcvtn, (BiwaCpu * cpu, bool q, bool scalar, bool dbl, bool odd, SemVec a, SemVec old),         \
+      (cpu, q, scalar, dbl, odd, a, old))
+
+#define SEM_FAST_DECLARE_SLOW(type, name, params, args) \
+    __attribute__((cold, noinline)) type sem_fast_slow_##name params;
+SEM_FAST_SLOW_CORES(SEM_FAST_DECLARE_SLOW)
+#undef SEM_FAST_DECLARE_SLOW
+
 #if defined(__x86_64__)
 
 #define SEM_MXCSR_DAZ 0x0040u
@@ -56,38 +90,6 @@ static inline bool sem_fast_ok(const BiwaCpu* cpu, bool dbl, uint64_t r) {
     }
     return (cpu->fpcr & SEM_FPCR_FZ) == 0 || magnitude != sem_fp_min_normal(dbl);
 }
-
-/* The slow paths, sem_fast_slow_X for each core here: the exact core with DAZ and FTZ off around it
-   (the flags it raises stay), out of line in fast.c, compiled once and never inlined into lifted
-   code. X(type, name, parameters, arguments). */
-#define SEM_FAST_SLOW_CORES(X)                                                                                    \
-    X(uint64_t, fp_binary, (BiwaCpu * cpu, bool dbl, unsigned op, uint64_t a, uint64_t b), (cpu, dbl, op, a, b))  \
-    X(uint64_t, fp_sqrt, (BiwaCpu * cpu, bool dbl, uint64_t a), (cpu, dbl, a))                                    \
-    X(uint64_t, fp_muladd, (BiwaCpu * cpu, bool dbl, uint64_t addend, uint64_t a, uint64_t b),                    \
-      (cpu, dbl, addend, a, b))                                                                                   \
-    X(uint64_t, fp_convert, (BiwaCpu * cpu, bool from_dbl, uint64_t x), (cpu, from_dbl, x))                       \
-    X(uint64_t, fp_to_int,                                                                                        \
-      (BiwaCpu * cpu, bool dbl, uint64_t x, unsigned fbits, unsigned rounding, unsigned bits, bool is_unsigned),  \
-      (cpu, dbl, x, fbits, rounding, bits, is_unsigned))                                                          \
-    X(uint64_t, fp_round_int, (BiwaCpu * cpu, bool dbl, uint64_t x, unsigned rounding, bool exact),               \
-      (cpu, dbl, x, rounding, exact))                                                                             \
-    X(SemVec, simd_fp3,                                                                                           \
-      (BiwaCpu * cpu, unsigned op, bool q, bool scalar, bool pairwise, bool dbl, SemVec a, SemVec b, SemVec acc), \
-      (cpu, op, q, scalar, pairwise, dbl, a, b, acc))                                                             \
-    X(SemVec, simd_fp_reduce, (BiwaCpu * cpu, unsigned op, bool dbl, unsigned lanes, SemVec a),                   \
-      (cpu, op, dbl, lanes, a))                                                                                   \
-    X(SemVec, simd_fp1,                                                                                           \
-      (BiwaCpu * cpu, unsigned op, bool q, bool scalar, bool dbl, SemVec a, unsigned rounding, bool is_unsigned,  \
-       unsigned fbits, bool exact),                                                                               \
-      (cpu, op, q, scalar, dbl, a, rounding, is_unsigned, fbits, exact))                                          \
-    X(SemVec, simd_fcvtl, (BiwaCpu * cpu, bool q, bool dbl, SemVec a), (cpu, q, dbl, a))                          \
-    X(SemVec, simd_fcvtn, (BiwaCpu * cpu, bool q, bool scalar, bool dbl, bool odd, SemVec a, SemVec old),         \
-      (cpu, q, scalar, dbl, odd, a, old))
-
-#define SEM_FAST_DECLARE_SLOW(type, name, params, args) \
-    __attribute__((cold, noinline)) type sem_fast_slow_##name params;
-SEM_FAST_SLOW_CORES(SEM_FAST_DECLARE_SLOW)
-#undef SEM_FAST_DECLARE_SLOW
 
 /* FADD, FSUB, FMUL, FDIV. */
 static inline uint64_t sem_fast_fp_binary(BiwaCpu* cpu, bool dbl, unsigned op, uint64_t a, uint64_t b) {
@@ -720,7 +722,7 @@ static inline SemVec sem_fast_simd_fcvtn(BiwaCpu* cpu, bool q, bool scalar, bool
     return sem_fast_slow_simd_fcvtn(cpu, q, scalar, dbl, odd, a, old);
 }
 
-#else /* no SSE: the exact cores */
+#else /* no SSE: the exact cores, out of line */
 
 static inline bool sem_fast_try_simd_fp3(const BiwaCpu* cpu, unsigned op, bool q, bool scalar, bool pairwise, bool dbl,
                                          SemVec a, SemVec b, SemVec acc, SemVec* out) {
@@ -737,41 +739,43 @@ static inline bool sem_fast_try_simd_fp1(BiwaCpu* cpu, unsigned op, bool q, bool
 static inline void sem_fast_fp_enter(const BiwaCpu* cpu) { sem_fp_enter(cpu); }
 static inline void sem_fast_set_fpcr(BiwaCpu* cpu, uint64_t value) { sem_set_fpcr(cpu, value); }
 static inline uint64_t sem_fast_fp_binary(BiwaCpu* cpu, bool dbl, unsigned op, uint64_t a, uint64_t b) {
-    return sem_fp_binary(cpu, dbl, op, a, b);
+    return sem_fast_slow_fp_binary(cpu, dbl, op, a, b);
 }
-static inline uint64_t sem_fast_fp_sqrt(BiwaCpu* cpu, bool dbl, uint64_t a) { return sem_fp_sqrt(cpu, dbl, a); }
+static inline uint64_t sem_fast_fp_sqrt(BiwaCpu* cpu, bool dbl, uint64_t a) {
+    return sem_fast_slow_fp_sqrt(cpu, dbl, a);
+}
 static inline uint64_t sem_fast_fp_muladd(BiwaCpu* cpu, bool dbl, uint64_t addend, uint64_t a, uint64_t b) {
-    return sem_fp_muladd(cpu, dbl, addend, a, b);
+    return sem_fast_slow_fp_muladd(cpu, dbl, addend, a, b);
 }
 static inline uint64_t sem_fast_fp_convert(BiwaCpu* cpu, bool from_dbl, uint64_t x) {
-    return sem_fp_convert(cpu, from_dbl, x);
+    return sem_fast_slow_fp_convert(cpu, from_dbl, x);
 }
 static inline uint64_t sem_fast_fp_round_int(BiwaCpu* cpu, bool dbl, uint64_t x, unsigned rounding, bool exact) {
-    return sem_fp_round_int(cpu, dbl, x, rounding, exact);
+    return sem_fast_slow_fp_round_int(cpu, dbl, x, rounding, exact);
 }
 static inline uint64_t sem_fast_fp_to_int(BiwaCpu* cpu, bool dbl, uint64_t x, unsigned fbits, unsigned rounding,
                                           unsigned bits, bool is_unsigned) {
-    return sem_fp_to_int(cpu, dbl, x, fbits, rounding, bits, is_unsigned);
+    return sem_fast_slow_fp_to_int(cpu, dbl, x, fbits, rounding, bits, is_unsigned);
 }
 static inline uint64_t sem_fast_int_to_fp(bool dbl, uint64_t value, unsigned bits, bool is_unsigned, unsigned fbits) {
     return sem_int_to_fp(dbl, value, bits, is_unsigned, fbits);
 }
 static inline SemVec sem_fast_simd_fp3(BiwaCpu* cpu, unsigned op, bool q, bool scalar, bool pairwise, bool dbl,
                                        SemVec a, SemVec b, SemVec acc) {
-    return sem_simd_fp3(cpu, op, q, scalar, pairwise, dbl, a, b, acc);
+    return sem_fast_slow_simd_fp3(cpu, op, q, scalar, pairwise, dbl, a, b, acc);
 }
 static inline SemVec sem_fast_simd_fp_reduce(BiwaCpu* cpu, unsigned op, bool dbl, unsigned lanes, SemVec a) {
-    return sem_simd_fp_reduce(cpu, op, dbl, lanes, a);
+    return sem_fast_slow_simd_fp_reduce(cpu, op, dbl, lanes, a);
 }
 static inline SemVec sem_fast_simd_fp1(BiwaCpu* cpu, unsigned op, bool q, bool scalar, bool dbl, SemVec a,
                                        unsigned rounding, bool is_unsigned, unsigned fbits, bool exact) {
-    return sem_simd_fp1(cpu, op, q, scalar, dbl, a, rounding, is_unsigned, fbits, exact);
+    return sem_fast_slow_simd_fp1(cpu, op, q, scalar, dbl, a, rounding, is_unsigned, fbits, exact);
 }
 static inline SemVec sem_fast_simd_fcvtl(BiwaCpu* cpu, bool q, bool dbl, SemVec a) {
-    return sem_simd_fcvtl(cpu, q, dbl, a);
+    return sem_fast_slow_simd_fcvtl(cpu, q, dbl, a);
 }
 static inline SemVec sem_fast_simd_fcvtn(BiwaCpu* cpu, bool q, bool scalar, bool dbl, bool odd, SemVec a, SemVec old) {
-    return sem_simd_fcvtn(cpu, q, scalar, dbl, odd, a, old);
+    return sem_fast_slow_simd_fcvtn(cpu, q, scalar, dbl, odd, a, old);
 }
 
 #endif
