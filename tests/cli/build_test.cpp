@@ -125,11 +125,13 @@ TEST_F(BuildTest, WritesTheCAndTheNinjaFile) {
     EXPECT_TRUE(table.contains("    {0x1000000048ull, port_hook},\n")) << table;
     EXPECT_TRUE(table.contains("const int biwa_strict_fp = 0;\n")) << table;
     const std::string ninja = Read(work_ / "build" / "build.ninja");
+    EXPECT_TRUE(ninja.contains("arch_flags = -march=x86-64-v3\n")) << ninja;
     EXPECT_TRUE(
-        ninja.contains("lifted_flags = -std=gnu17 -O2 -march=x86-64-v3 -fno-strict-aliasing -fexceptions "
+        ninja.contains("lifted_flags = -std=gnu17 -O2 -fno-strict-aliasing -fexceptions "
                        "-Werror=implicit-function-declaration -Werror=incompatible-pointer-types"))
         << ninja;
-    EXPECT_TRUE(ninja.contains("hook_flags = -O2 -march=x86-64-v3 -fno-strict-aliasing -fexceptions -Wall -Wextra"));
+    EXPECT_TRUE(ninja.contains("hook_flags = -O2 -fno-strict-aliasing -fexceptions -Wall -Wextra"));
+    EXPECT_TRUE(ninja.contains("command = $cc $lifted_flags $arch_flags ")) << ninja;
     EXPECT_TRUE(
         ninja.contains("build obj/main/00000000.o: lifted ../gen/main/00000000.c\n"
                        "build obj/functions.o: lifted ../gen/functions.c\n"))
@@ -181,7 +183,14 @@ TEST_F(BuildTest, LinksTheGameExecutable) {
                        std::string(kExe) + "\n"))
         << ninja;
     EXPECT_TRUE(ninja.contains("lifted_debug_flags = " + std::string(kLineFlags) + "\n")) << ninja;
-    EXPECT_TRUE(ninja.contains("$cc -std=gnu17 $hook_flags $debug_flags")) << ninja;
+    EXPECT_TRUE(ninja.contains("$cc -std=gnu17 $hook_flags $arch_flags $debug_flags")) << ninja;
+
+    // Another CPU's flags in place of the runtime's (a test host of another architecture).
+    ASSERT_EQ(RunBiwa({"build", "--no-ninja", "--arch-flags", "-mcpu=cortex_a76", PathText(port_.path()),
+                       PathText(work_.path())})
+                  .code,
+              0);
+    EXPECT_TRUE(Read(work_ / "build" / "build.ninja").contains("arch_flags = -mcpu=cortex_a76\n"));
 
     EXPECT_EQ(
         RunBiwa({"build", "--runtime", PathText(work_ / "none.rsp"), PathText(port_.path()), PathText(work_.path())})
