@@ -98,6 +98,12 @@ class Emitter final : public a64::Terminators {
         writer.fast_fp = options_.fast_fp;
         writer.text = std::format("BIWA_LIFTED_CODE void {}(BiwaCpu* restrict c, uint64_t ret) {{\n",
                                   FunctionName(base + function.entry, options_));
+        // Blocks go in address order, so code an entry inside other code branches back to comes
+        // before the entry's own block (an entry from coverage, such as a jump table's target).
+        if (!function.blocks.empty() && function.blocks.front().begin != function.entry) {
+            labels_.insert(base + function.entry);
+            writer.text += std::format("goto {};\n", Label(base + function.entry));
+        }
         for (std::size_t i = 0; i < function.blocks.size(); ++i) {
             const Block& block = function.blocks[i];
             block_ = &block;
