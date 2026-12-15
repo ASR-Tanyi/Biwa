@@ -339,6 +339,16 @@ TEST_F(EmitEndToEndTest, SwitchesOverAJumpTable) {
     entry = 4;
 }
 
+// An entry from coverage inside other code, which branches back to the code before it: lifted,
+// it runs from itself, as the interpreter does.
+TEST_F(EmitEndToEndTest, RunsAnEntryInsideOtherCodeFromItself) {
+    for (const std::uint64_t x0 : {0u, 5u}) {
+        const Outcome run = Compare(biwa::test::kFromCoverage, x0);
+        EXPECT_EQ(run.cpu.x[0], x0 + 12);
+        EXPECT_EQ(run.counts.interpreted, 0u);
+    }
+}
+
 // A tail call to a takeover, imports through PLT stubs (resolved: a tail call; not, or bound to
 // something the slot does not hold: dispatch through the GOT slot), BLR.
 TEST_F(EmitEndToEndTest, CallsTakeoversImportsAndPointers) {

@@ -84,6 +84,18 @@ TEST(EmitTest, NeverRunsOnIntoTheNextLabel) {
                     .ends_with("{ c->pc = 0x70000d44ull; rt_trap(c, BIWA_TRAP_UNDEFINED); return; }\n}\n"));
 }
 
+// An entry inside other code (from coverage) that branches back to code before it: its blocks
+// still go in address order, so the function starts by going to the entry.
+TEST(EmitTest, StartsAtTheEntryBeforeCodeItBranchesBackTo) {
+    const std::string from = Function(Code(), biwa::test::kFromCoverage);
+    EXPECT_TRUE(
+        from.starts_with("void strict_f_0000000070000e0c(BiwaCpu* restrict c, uint64_t ret) {\n"
+                         "goto L_0000000070000e0c;\nL_0000000070000e04:;\n"))
+        << from;
+    EXPECT_NE(from.find("L_0000000070000e0c:;\n"), std::string::npos) << from;
+    EXPECT_EQ(Function(Code(), biwa::test::kAddsThree).find("goto"), std::string::npos);
+}
+
 TEST(EmitTest, WritesPortHooksTakeoversAndImports) {
     const std::string code = Code();
     // The takeover replaces the lifted function, in calls, tail calls and the table, through its

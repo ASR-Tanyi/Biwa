@@ -97,6 +97,11 @@ lift::Module Program() {
         {0xD04, 0xD42000E0},  // brk #7
         {0xD40, 0x91000400},  // undefined: add x0, x0, #1
         {0xD44, 0x00000000},  // udf #0
+        {0xE00, 0x91000400},  // adds_three: add x0, x0, #1
+        {0xE04, 0x91000800},  // add x0, x0, #2
+        {0xE08, 0xD65F03C0},  // ret
+        {0xE0C, 0x91002800},  // from_coverage: add x0, x0, #10
+        {0xE10, 0x17FFFFFD},  // b 0xE04 (back, inside the FDE, no entry)
     };
     lift::Module module;
     module.image.resize(kProgramSize);
@@ -117,7 +122,8 @@ lift::Module Program() {
                    {kJumper, 0x18, 0},        {kTaken, 8, 0},     {kHooked, 0xC, 0},
                    {kFpcr, 0x20, 0},          {kTail, 8, 0},      {kOutOfRange, 8, 0},
                    {kAfter, 0xC, 0},          {kTailTaken, 8, 0}, {kCallsImports, 0x18, 0},
-                   {kCallsIndirect, 0x14, 0}, {kBreaks, 8, 0},    {kUndefined, 8, 0}};
+                   {kCallsIndirect, 0x14, 0}, {kBreaks, 8, 0},    {kUndefined, 8, 0},
+                   {kAddsThree, 0x14, 0}};
     return module;
 }
 
@@ -128,6 +134,8 @@ std::vector<lift::Entry> ProgramSeeds() {
     for (std::size_t i = 0; i < module.fdes.size(); ++i) {
         seeds.push_back({module.fdes[i].begin, lift::EntrySource::kFde, i});
     }
+    // Where a run started the interpreter: the code it branches to comes before it.
+    seeds.push_back({kFromCoverage, lift::EntrySource::kCoverage, 0});
     return seeds;
 }
 
