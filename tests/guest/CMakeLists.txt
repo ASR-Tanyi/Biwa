@@ -154,7 +154,7 @@ biwa_guest_program(exceptions SOURCES exceptions.cpp cxa.c unwind.c unwind_insta
 set(game_link_flags -shared -Bsymbolic --hash-style=sysv --eh-frame-hdr --build-id=sha1 -z max-page-size=0x1000
     -z norelro -T ${CMAKE_CURRENT_SOURCE_DIR}/link.ld)
 function(biwa_guest_game name)
-    cmake_parse_arguments(PARSE_ARGV 1 ARG "GPU" "MAIN;EXPECT;ROMFS;COVERAGE" "STOPS")
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "GPU;AUDIO" "MAIN;EXPECT;ROMFS;COVERAGE" "STOPS")
     set(dir ${CMAKE_CURRENT_BINARY_DIR}/${name})
     set(modules "")
     foreach(module rtld main)
@@ -199,6 +199,15 @@ function(biwa_guest_game name)
         add_test(NAME guest.${name} COMMAND ${check} -P ${CMAKE_CURRENT_SOURCE_DIR}/check_stop.cmake)
         add_test(NAME guest.${name}.interpreted
             COMMAND ${check} -DINTERP=--interp -P ${CMAKE_CURRENT_SOURCE_DIR}/check_stop.cmake)
+        return()
+    endif()
+    if(ARG_AUDIO)  # the run's audio output, checked by check_audio.cmake
+        set(check ${CMAKE_COMMAND} -DGAME=${game} -DWORK=${dir}/work "-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}")
+        add_test(NAME guest.${name}
+                 COMMAND ${check} -DWAV=${dir}/audio.wav -P ${CMAKE_CURRENT_SOURCE_DIR}/check_audio.cmake)
+        add_test(NAME guest.${name}.interpreted COMMAND ${check} -DWAV=${dir}/audio-interpreted.wav -DINTERP=--interp
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/check_audio.cmake)
+        set_tests_properties(guest.${name} guest.${name}.interpreted PROPERTIES RESOURCE_LOCK guest_${name}_work)
         return()
     endif()
     if(NOT ARG_STOPS)
@@ -261,7 +270,7 @@ biwa_guest_game(locks MAIN locks_main.c)
 biwa_guest_game(arbiter MAIN arbiter_main.c)
 biwa_guest_game(memory MAIN memory_main.c)
 biwa_guest_game(ipc MAIN ipc_main.c EXPECT ipc_expect.cmake)
-biwa_guest_game(services MAIN services_main.c)
+biwa_guest_game(services AUDIO MAIN services_main.c)
 biwa_guest_game(fs MAIN fs_main.c ROMFS 1572864)
 biwa_guest_game(hid MAIN hid_main.c)
 biwa_guest_game(coverage MAIN hidden_main.c COVERAGE 1)
