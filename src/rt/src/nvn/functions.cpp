@@ -2866,30 +2866,103 @@ void CommandBufferCopyTextureToTexture(Nvn& nvn, Address buffer, Address source,
                                                 .to = RegionRect(to.settings, destination_region, kFunction),
                                                 .linear = (flags & kLinearFilter) != 0});
 }
+// The command buffer's copy strides: the buffer side of the copies between buffers and textures
+// recorded after, rows (and images) that many bytes apart; 0 packs them.
+void CommandBufferSetCopyRowStride(Nvn& nvn, Address buffer, std::int64_t stride) {
+    constexpr std::string_view kFunction = "nvnCommandBufferSetCopyRowStride";
+    const Lock lock(StateOf(nvn).mutex);
+    if (stride < 0) {
+        Stop(std::format("{}: a stride of {}", kFunction, stride));
+    }
+    StateOf(nvn).Get<CommandBuffer>(Kind::kCommandBuffer, buffer, kFunction).copy_row_stride = stride;
+}
+void CommandBufferSetCopyImageStride(Nvn& nvn, Address buffer, std::int64_t stride) {
+    constexpr std::string_view kFunction = "nvnCommandBufferSetCopyImageStride";
+    const Lock lock(StateOf(nvn).mutex);
+    if (stride < 0) {
+        Stop(std::format("{}: a stride of {}", kFunction, stride));
+    }
+    StateOf(nvn).Get<CommandBuffer>(Kind::kCommandBuffer, buffer, kFunction).copy_image_stride = stride;
+}
+std::int64_t CommandBufferGetCopyRowStride(Nvn& nvn, Address buffer) {
+    const Lock lock(StateOf(nvn).mutex);
+    return StateOf(nvn)
+        .Get<CommandBuffer>(Kind::kCommandBuffer, buffer, "nvnCommandBufferGetCopyRowStride")
+        .copy_row_stride;
+}
+std::int64_t CommandBufferGetCopyImageStride(Nvn& nvn, Address buffer) {
+    const Lock lock(StateOf(nvn).mutex);
+    return StateOf(nvn)
+        .Get<CommandBuffer>(Kind::kCommandBuffer, buffer, "nvnCommandBufferGetCopyImageStride")
+        .copy_image_stride;
+}
+
+// A copy between a buffer and a region of a texture (one image, whole texels): the texture, the
+// rectangle, and the buffer's rows as texels apart (0: packed), from the command buffer's row
+// stride, which must hold whole texels and at least a row.
+struct BufferCopy {
+    const Texture* texture = nullptr;
+    gpu::Rect rect{};
+    std::uint32_t row_length = 0;
+    State::PoolOffset buffer{};
+};
+BufferCopy BufferCopyOf(State& state, Address commands, Address texture, Address view, Address region, Address address,
+                        std::int32_t flags, std::string_view function) {
+    const CommandBuffer& recording = state.Get<CommandBuffer>(Kind::kCommandBuffer, commands, function);
+    if (view != 0 || flags != 0) {
+        Stop(std::format("{}: texture views and copy flags ({:#x}) are not handled yet", function, flags));
+    }
+    BufferCopy copy;
+    copy.texture = &state.Get<Texture>(Kind::kTexture, texture, function);
+    const FormatInfo& format = FormatOf(copy.texture->settings.format, function);
+    if (format.block != 1) {
+        Stop(std::format("{}: copies of compressed textures are not handled yet", function));
+    }
+    copy.rect = RegionRect(copy.texture->settings, region, function);
+    const std::uint64_t row_bytes = std::uint64_t{format.bytes} * copy.rect.width;
+    const auto stride = static_cast<std::uint64_t>(recording.copy_row_stride);
+    if (stride != 0 && (stride % format.bytes != 0 || stride < row_bytes || stride / format.bytes > 0xFFFF'FFFFU)) {
+        Stop(std::format("{}: rows of {:#x} bytes {:#x} bytes apart, in texels of {} bytes", function, row_bytes,
+                         stride, format.bytes));
+    }
+    copy.row_length = static_cast<std::uint32_t>(stride / format.bytes);
+    const std::uint64_t pitch = stride != 0 ? stride : row_bytes;
+    const std::uint64_t size = (pitch * (copy.rect.height - 1)) + row_bytes;
+    copy.buffer = state.PoolAt(address, size, function);
+    return copy;
+}
+
 void CommandBufferCopyTextureToBuffer(Nvn& nvn, Address buffer, Address texture, Address view, Address region,
                                       Address destination, std::int32_t flags) {
     constexpr std::string_view kFunction = "nvnCommandBufferCopyTextureToBuffer";
     const Lock lock(StateOf(nvn).mutex);
     State& state = StateOf(nvn);
     gpu::CommandList& list = Recording(state, buffer, kFunction);
-    if (view != 0 || flags != 0) {
-        Stop(std::format("{}: texture views and copy flags ({:#x}) are not handled yet", kFunction, flags));
-    }
-    const Texture& source = state.Get<Texture>(Kind::kTexture, texture, kFunction);
-    const FormatInfo& format = FormatOf(source.settings.format, kFunction);
-    if (format.block != 1) {
-        Stop(std::format("{}: copies of compressed textures are not handled yet", kFunction));
-    }
-    const gpu::Rect rect = RegionRect(source.settings, region, kFunction);
-    const std::uint64_t size = std::uint64_t{format.bytes} * rect.width * rect.height;  // rows packed
-    State::PoolOffset target = state.PoolAt(destination, size, kFunction);
-    list.commands.emplace_back(gpu::CopyTextureToBuffer{.texture = source.gpu,
-                                                        .x = rect.x,
-                                                        .y = rect.y,
-                                                        .width = rect.width,
-                                                        .height = rect.height,
-                                                        .pool = std::move(target.pool),
-                                                        .offset = target.offset});
+    BufferCopy copy = BufferCopyOf(state, buffer, texture, view, region, destination, flags, kFunction);
+    list.commands.emplace_back(gpu::CopyTextureToBuffer{.texture = copy.texture->gpu,
+                                                        .x = copy.rect.x,
+                                                        .y = copy.rect.y,
+                                                        .width = copy.rect.width,
+                                                        .height = copy.rect.height,
+                                                        .pool = std::move(copy.buffer.pool),
+                                                        .offset = copy.buffer.offset,
+                                                        .row_length = copy.row_length});
+}
+void CommandBufferCopyBufferToTexture(Nvn& nvn, Address buffer, Address source, Address texture, Address view,
+                                      Address region, std::int32_t flags) {
+    constexpr std::string_view kFunction = "nvnCommandBufferCopyBufferToTexture";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    gpu::CommandList& list = Recording(state, buffer, kFunction);
+    BufferCopy copy = BufferCopyOf(state, buffer, texture, view, region, source, flags, kFunction);
+    list.commands.emplace_back(gpu::CopyBufferToTexture{.pool = std::move(copy.buffer.pool),
+                                                        .offset = copy.buffer.offset,
+                                                        .row_length = copy.row_length,
+                                                        .texture = copy.texture->gpu,
+                                                        .x = copy.rect.x,
+                                                        .y = copy.rect.y,
+                                                        .width = copy.rect.width,
+                                                        .height = copy.rect.height});
 }
 void CommandBufferBarrier(Nvn& nvn, Address buffer, std::int32_t /*barriers*/) {
     const Lock lock(StateOf(nvn).mutex);
@@ -3537,6 +3610,11 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnCommandBufferUpdateUniformBuffer", CommandBufferUpdateUniformBuffer),
     BIWA_NVN("nvnCommandBufferCallCommands", CommandBufferCallCommands),
     BIWA_NVN("nvnCommandBufferCopyTextureToBuffer", CommandBufferCopyTextureToBuffer),
+    BIWA_NVN("nvnCommandBufferCopyBufferToTexture", CommandBufferCopyBufferToTexture),
+    BIWA_NVN("nvnCommandBufferSetCopyRowStride", CommandBufferSetCopyRowStride),
+    BIWA_NVN("nvnCommandBufferSetCopyImageStride", CommandBufferSetCopyImageStride),
+    BIWA_NVN("nvnCommandBufferGetCopyRowStride", CommandBufferGetCopyRowStride),
+    BIWA_NVN("nvnCommandBufferGetCopyImageStride", CommandBufferGetCopyImageStride),
     BIWA_NVN("nvnCommandBufferBarrier", CommandBufferBarrier),
     BIWA_NVN("nvnCommandBufferBindProgram", CommandBufferBindProgram),
     BIWA_NVN("nvnCommandBufferSetShaderScratchMemory", CommandBufferSetShaderScratchMemory),

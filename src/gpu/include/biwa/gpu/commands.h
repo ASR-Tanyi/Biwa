@@ -386,9 +386,10 @@ struct UpdateBuffer {
     std::uint64_t offset = 0;
     std::vector<std::byte> data{};
 };
-// Copies a rectangle of a texture into a pool, rows packed one after another (4 bytes a texel for
-// RGBA8), from its first row or, `bottom_up`, from its last; the GPU's bytes reach the game's
-// memory once the submission is done.
+// Copies a rectangle of a texture into a pool, its rows `row_length` texels apart (0: packed one
+// after another; 4 bytes a texel for RGBA8), from its first row or, `bottom_up`, from its last; the
+// GPU's bytes (the rows', not what lies between them) reach the game's memory once the submission
+// is done.
 struct CopyTextureToBuffer {
     std::shared_ptr<Texture> texture{};
     std::uint32_t x = 0;
@@ -398,6 +399,19 @@ struct CopyTextureToBuffer {
     std::shared_ptr<Pool> pool{};
     std::uint64_t offset = 0;
     bool bottom_up = false;
+    std::uint32_t row_length = 0;
+};
+// Copies texels from a pool, its rows `row_length` texels apart (0: packed), into a rectangle of a
+// texture, whose texels are the GPU's from then on.
+struct CopyBufferToTexture {
+    std::shared_ptr<Pool> pool{};
+    std::uint64_t offset = 0;
+    std::uint32_t row_length = 0;
+    std::shared_ptr<Texture> texture{};
+    std::uint32_t x = 0;
+    std::uint32_t y = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
 };
 // Sets every texel of a texture to a colour, whatever the render targets are.
 struct ClearTexture {
@@ -697,12 +711,12 @@ struct Call {
     std::shared_ptr<const CommandList> list{};
 };
 
-using Command =
-    std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer, ClearTexture,
-                 BlitTexture, Barrier, BindProgram, BindUniformBuffer, BindStorageBuffer, BindTexture, BindImage,
-                 SetViewport, SetDepthRange, SetDepthState, SetStencilState, SetStencilValue, SetCullState,
-                 SetDepthBias, SetDepthClamp, SetBlendEnables, SetBlendFunction, SetBlendColor, SetScissor,
-                 SetVertexAttributes, SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
+using Command = std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer,
+                             CopyBufferToTexture, ClearTexture, BlitTexture, Barrier, BindProgram, BindUniformBuffer,
+                             BindStorageBuffer, BindTexture, BindImage, SetViewport, SetDepthRange, SetDepthState,
+                             SetStencilState, SetStencilValue, SetCullState, SetDepthBias, SetDepthClamp,
+                             SetBlendEnables, SetBlendFunction, SetBlendColor, SetScissor, SetVertexAttributes,
+                             SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};
