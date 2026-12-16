@@ -554,6 +554,9 @@ std::uint64_t BufferGetSize(Nvn& nvn, Address buffer) {
 
 // ---- Textures: builder settings are a TextureSettings at 0x8
 
+constexpr std::array<std::uint8_t, 4> kIdentitySwizzle = {2, 3, 4, 5};  // NVNtextureSwizzle R, G, B, A
+constexpr std::uint8_t kLastSwizzle = 5;                                // NVN_TEXTURE_SWIZZLE_A, after ZERO, ONE
+
 TextureSettings LoadTexture(Address builder) { return Load<TextureSettings>(builder + kBuilderSettings); }
 void StoreTexture(Address builder, const TextureSettings& settings) { Store(builder + kBuilderSettings, settings); }
 
@@ -630,6 +633,33 @@ void TextureBuilderSetFlags(Nvn& /*nvn*/, Address builder, std::int32_t flags) {
     TextureSettings settings = LoadTexture(builder);
     settings.flags = static_cast<std::uint32_t>(flags);
     StoreTexture(builder, settings);
+}
+// A texture's own swizzle, which shaders see through a view that sets none (a view's own replaces
+// it, as a view's other settings replace the texture's); rendering into it ignores it.
+void TextureBuilderSetSwizzle(Nvn& /*nvn*/, Address builder, std::int32_t r, std::int32_t g, std::int32_t b,
+                              std::int32_t a) {
+    TextureSettings settings = LoadTexture(builder);
+    const std::array<std::int32_t, 4> components = {r, g, b, a};
+    for (std::size_t i = 0; i < components.size(); ++i) {
+        if (components.at(i) < 0 || components.at(i) > kLastSwizzle) {
+            Stop(std::format("nvnTextureBuilderSetSwizzle: swizzle {}", components.at(i)));
+        }
+        settings.swizzle.at(i) = static_cast<std::uint8_t>(components.at(i));
+    }
+    settings.swizzled = 1;
+    StoreTexture(builder, settings);
+}
+std::array<std::uint8_t, 4> SwizzleOf(const TextureSettings& settings) {
+    return settings.swizzled != 0 ? settings.swizzle : kIdentitySwizzle;
+}
+void StoreSwizzle(const std::array<std::uint8_t, 4>& swizzle, Address r, Address g, Address b, Address a) {
+    Store(r, std::int32_t{swizzle[0]});
+    Store(g, std::int32_t{swizzle[1]});
+    Store(b, std::int32_t{swizzle[2]});
+    Store(a, std::int32_t{swizzle[3]});
+}
+void TextureBuilderGetSwizzle(Nvn& /*nvn*/, Address builder, Address r, Address g, Address b, Address a) {
+    StoreSwizzle(SwizzleOf(LoadTexture(builder)), r, g, b, a);
 }
 // A linear texture's stride: its bytes from row to row.
 void TextureBuilderSetStride(Nvn& /*nvn*/, Address builder, std::int64_t stride) {
@@ -849,6 +879,11 @@ std::int32_t TextureGetFormat(Nvn& nvn, Address texture) {
     const Lock lock(StateOf(nvn).mutex);
     return static_cast<std::int32_t>(
         StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnTextureGetFormat").settings.format);
+}
+void TextureGetSwizzle(Nvn& nvn, Address texture, Address r, Address g, Address b, Address a) {
+    const Lock lock(StateOf(nvn).mutex);
+    StoreSwizzle(SwizzleOf(StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnTextureGetSwizzle").settings), r, g,
+                 b, a);
 }
 
 // ---- Samplers: builder settings are a SamplerSettings at 0x8
@@ -1070,10 +1105,7 @@ std::int32_t TextureViewGetSwizzle(Nvn& /*nvn*/, Address view, Address r, Addres
     if ((settings.set & kViewSwizzle) == 0) {
         return 0;
     }
-    Store(r, std::int32_t{settings.swizzle[0]});
-    Store(g, std::int32_t{settings.swizzle[1]});
-    Store(b, std::int32_t{settings.swizzle[2]});
-    Store(a, std::int32_t{settings.swizzle[3]});
+    StoreSwizzle(settings.swizzle, r, g, b, a);
     return 1;
 }
 std::int32_t TextureViewGetDepthStencilMode(Nvn& /*nvn*/, Address view, Address mode) {
@@ -1131,8 +1163,6 @@ std::string DescribeView(Address view) {
     }
     return text;
 }
-constexpr std::array<std::uint8_t, 4> kIdentitySwizzle = {2, 3, 4, 5};  // NVNtextureSwizzle R, G, B, A
-
 // A view's swizzle: its own, or the identity.
 std::array<std::uint8_t, 4> ViewSwizzle(Address view) {
     return view != 0 && ViewHas(view, kViewSwizzle) ? LoadView(view).swizzle : kIdentitySwizzle;
@@ -1205,8 +1235,8 @@ void Register(State& state, Kind kind, Address pool, std::int32_t id, Kind objec
     descriptors.registered[static_cast<std::uint32_t>(id)] = descriptor;
 }
 // What a shader sees of a texture through a view (none: all of it, as its target): its levels and
-// layers, its target as a view type, its swizzle. Stops at targets Biwa does not sample yet and at
-// views that see a texture's texels in another format.
+// layers, its target as a view type, its swizzle (the view's, else the texture's own). Stops at targets Biwa does not
+// sample yet and at views that see a texture's texels in another format.
 gpu::ViewDesc ViewDescOf(const TextureSettings& texture, Address view, std::string_view function) {
     const ViewSettings settings = view != 0 ? LoadView(view) : ViewSettings{};
     const auto has = [&](ViewSet bit) { return (settings.set & bit) != 0; };
@@ -1266,13 +1296,12 @@ gpu::ViewDesc ViewDescOf(const TextureSettings& texture, Address view, std::stri
         }
         desc.stencil = true;
     }
-    if (has(kViewSwizzle)) {
-        for (std::size_t i = 0; i < 4; ++i) {
-            if (settings.swizzle.at(i) > 5) {
-                Stop(std::format("{}: texture swizzle {}", function, settings.swizzle.at(i)));
-            }
-            desc.swizzle.at(i) = static_cast<gpu::Swizzle>(settings.swizzle.at(i));  // NVN's order, from ZERO
+    const std::array<std::uint8_t, 4> swizzle = has(kViewSwizzle) ? settings.swizzle : SwizzleOf(texture);
+    for (std::size_t i = 0; i < swizzle.size(); ++i) {
+        if (swizzle.at(i) > kLastSwizzle) {
+            Stop(std::format("{}: texture swizzle {}", function, swizzle.at(i)));
         }
+        desc.swizzle.at(i) = static_cast<gpu::Swizzle>(swizzle.at(i));  // NVN's order, from ZERO
     }
     return desc;
 }
@@ -3426,6 +3455,8 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnTextureBuilderSetStorage", TextureBuilderSetStorage),
     BIWA_NVN("nvnTextureBuilderSetStride", TextureBuilderSetStride),
     BIWA_NVN("nvnTextureBuilderGetStride", TextureBuilderGetStride),
+    BIWA_NVN("nvnTextureBuilderSetSwizzle", TextureBuilderSetSwizzle),
+    BIWA_NVN("nvnTextureBuilderGetSwizzle", TextureBuilderGetSwizzle),
     BIWA_NVN("nvnTextureBuilderGetStorageSize", TextureBuilderGetStorageSize),
     BIWA_NVN("nvnTextureBuilderGetStorageAlignment", TextureBuilderGetStorageAlignment),
     BIWA_NVN("nvnTextureInitialize", TextureInitialize),
@@ -3437,6 +3468,7 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnTextureWriteTexelsStrided", TextureWriteTexelsStrided),
     BIWA_NVN("nvnTextureGetHeight", TextureGetHeight),
     BIWA_NVN("nvnTextureGetFormat", TextureGetFormat),
+    BIWA_NVN("nvnTextureGetSwizzle", TextureGetSwizzle),
     BIWA_NVN("nvnTextureGetDepth", TextureGetDepth),
     BIWA_NVN("nvnTextureGetTarget", TextureGetTarget),
     BIWA_NVN("nvnSamplerBuilderSetDevice", BuilderSetDevice),

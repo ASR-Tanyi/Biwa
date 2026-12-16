@@ -1076,6 +1076,36 @@ TEST_F(NvnTest, RegistersAndBindsTexturesThroughTheirViews) {
     EXPECT_EQ(registered.at(258).view, (biwa::gpu::ViewDesc{.type = ViewType::kCube, .levels = 2, .layers = 6}));
     EXPECT_EQ(registered.at(259).view,
               (biwa::gpu::ViewDesc{.type = ViewType::k2D, .base_level = 1, .levels = 1, .base_layer = 4}));
+    // A texture's own swizzle: what a view that sets none sees (a view's own replaces it).
+    Call("nvnTextureBuilderSetTarget", {builder, 1});
+    Call("nvnTextureBuilderSetLevels", {builder, 1});
+    Call("nvnTextureBuilderSetSize2D", {builder, 16, 16});
+    Call("nvnTextureBuilderSetSwizzle", {builder, 1, 1, 1, 2});  // ONE, ONE, ONE, R: a font atlas
+    const std::uint64_t got = At(0xF00);
+    const auto swizzles = [](std::uint64_t at) { return nvn::Load<std::array<std::int32_t, 4>>(at); };
+    Call("nvnTextureBuilderGetSwizzle", {builder, got, got + 4, got + 8, got + 12});
+    EXPECT_EQ(swizzles(got), (std::array<std::int32_t, 4>{1, 1, 1, 2}));
+    const std::uint64_t atlas = At(0xC00);
+    ASSERT_EQ(Call("nvnTextureInitialize", {atlas, builder}), 1U);
+    Call("nvnTextureGetSwizzle", {atlas, got, got + 4, got + 8, got + 12});
+    EXPECT_EQ(swizzles(got), (std::array<std::int32_t, 4>{1, 1, 1, 2}));
+    Call("nvnTextureGetSwizzle", {texture, got, got + 4, got + 8, got + 12});  // never set: the identity
+    EXPECT_EQ(swizzles(got), (std::array<std::int32_t, 4>{2, 3, 4, 5}));
+    Call("nvnTexturePoolRegisterTexture", {textures, 264, atlas, 0});
+    Call("nvnTextureViewSetDefaults", {view});
+    Call("nvnTexturePoolRegisterTexture", {textures, 265, atlas, view});
+    Call("nvnTextureViewSetSwizzle", {view, 2, 3, 4, 5});
+    Call("nvnTexturePoolRegisterTexture", {textures, 266, atlas, view});
+    const std::array kAtlas = {Swizzle::kOne, Swizzle::kOne, Swizzle::kOne, Swizzle::kR};
+    EXPECT_EQ(registered.at(264).view.swizzle, kAtlas);
+    EXPECT_EQ(registered.at(265).view.swizzle, kAtlas);
+    EXPECT_EQ(registered.at(266).view.swizzle, (biwa::gpu::ViewDesc{}.swizzle));
+    EXPECT_EQ(Stops("nvnTextureBuilderSetSwizzle", {builder, 2, 3, 4, 6}),
+              "[nvn] nvnTextureBuilderSetSwizzle: swizzle 6");
+    Call("nvnTextureBuilderSetTarget", {builder, 4});
+    Call("nvnTextureBuilderSetLevels", {builder, 2});
+    Call("nvnTextureBuilderSetSize3D", {builder, 16, 16, 6});
+    Call("nvnTextureViewSetDefaults", {view});
     // Levels and layers past the texture's end are the texture's last.
     Call("nvnTextureViewSetLevels", {view, 1, 7});
     Call("nvnTextureViewSetLayers", {view, 4, 6});
