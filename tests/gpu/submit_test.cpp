@@ -163,14 +163,14 @@ TEST_F(SubmitTest, ClearsATwoByteTexture) {
     EXPECT_EQ(std::to_integer<int>(storage_[kReadback + 32]), 0);  // past the copy
 }
 
-// RGB565: R, G and B in 5, 6 and 5 bits of a 16-bit word, R at the top (0.5 rounds to 16 of 31 and
-// 32 of 63).
+// B5G6R5: R, G and B in 5, 6 and 5 bits of a 16-bit word, R at the bottom (0.5 rounds to 16 of 31
+// and 32 of 63).
 TEST_F(SubmitTest, ClearsAPackedSixteenBitTexture) {
     auto packed = std::make_shared<Texture>(
-        biwa::gpu::TextureDesc{.width = 4, .height = 4, .format = biwa::gpu::Format::kR5G6B5Unorm});
+        biwa::gpu::TextureDesc{.width = 4, .height = 4, .format = biwa::gpu::Format::kB5G6R5Unorm});
     Finish(Submit({List({SetRenderTargets{.colors = {packed}},
                          ClearColor{.color = {1.0F, 0.5F, 0.0F, 1.0F}, .mask = 0xF}, ReadBack(packed)})}));
-    constexpr std::uint16_t kExpected = (31U << 11) | (32U << 5);
+    constexpr std::uint16_t kExpected = 31U | (32U << 5);
     for (std::uint64_t i = 0; i < 16; ++i) {
         std::uint16_t texel = 0;
         std::memcpy(&texel, storage_.data() + kReadback + (2 * i), sizeof texel);

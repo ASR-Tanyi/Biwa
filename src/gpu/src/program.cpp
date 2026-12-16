@@ -353,8 +353,8 @@ VkFormat VulkanFormat(Format format) {
             return VK_FORMAT_R8_UNORM;
         case Format::kRg8Unorm:
             return VK_FORMAT_R8G8_UNORM;
-        case Format::kR5G6B5Unorm:
-            return VK_FORMAT_R5G6B5_UNORM_PACK16;  // Vulkan names the bits from the top
+        case Format::kB5G6R5Unorm:
+            return VK_FORMAT_R5G6B5_UNORM_PACK16;  // R and B swapped in and out (submit.cpp)
         case Format::kAstcUnorm:
         case Format::kAstcSrgb:
             return VK_FORMAT_UNDEFINED;  // of no one block size: an image of its texels decoded (submit.cpp)
