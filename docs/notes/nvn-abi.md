@@ -93,8 +93,12 @@ overwrites its stack.
   sampler ID above, as compiled shaders decode it; `nvnDeviceGetTextureHandle` gives it.
 - A texture registered in a texture pool is what shaders see of it through its view, as registered:
   the view's levels and layers, its target (2D, 2D array, cube, cube array; others stop) and its
-  swizzle (`NVNtextureSwizzle` `ZERO` = 0, `ONE` = 1, `R` to `A` = 2 to 5). A view in another format
-  stops, as do render targets with a view that selects part of a texture or swizzles. A sampler
+  swizzle (`NVNtextureSwizzle` `ZERO` = 0, `ONE` = 1, `R` to `A` = 2 to 5): the view's, else the
+  texture's own (`nvnTextureBuilderSetSwizzle`, read back by `nvnTextureBuilderGetSwizzle` and
+  `nvnTextureGetSwizzle`; the identity if never set), as a view's other settings replace the
+  texture's (Biwa's reading). A font atlas of one channel is sampled as (1, 1, 1, R) that way. A
+  view in another format stops, as do render targets with a view that selects part of a texture or
+  swizzles; rendering into a texture ignores its own swizzle. A sampler
   registered is its settings as registered: `NVNminFilter` `NEAREST` 0, `LINEAR` 1, then
   `{NEAREST,LINEAR}_MIPMAP_NEAREST` 2–3 and `_MIPMAP_LINEAR` 4–5; `NVNmagFilter` 0–1; `NVNwrapMode`
   `REPEAT` 1, `CLAMP_TO_BORDER` 5, `MIRRORED_REPEAT` 6, `CLAMP_TO_EDGE` 7 (GL's `CLAMP` 0 and the
