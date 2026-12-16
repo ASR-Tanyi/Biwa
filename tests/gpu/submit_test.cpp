@@ -28,6 +28,7 @@ using biwa::gpu::Call;
 using biwa::gpu::ClearColor;
 using biwa::gpu::ClearTexture;
 using biwa::gpu::CommandList;
+using biwa::gpu::CopyBufferToTexture;
 using biwa::gpu::CopyTextureToBuffer;
 using biwa::gpu::Device;
 using biwa::gpu::Pool;
@@ -360,6 +361,54 @@ TEST_F(SubmitTest, PresentsLowerLeftFramesFromTheirLastRow) {
     EXPECT_EQ(Texel(kReadback + 16), 0U);
 }
 
+// Texels copied from a pool into a texture, the pool's rows further apart than they are wide, then
+// back out to rows as far apart: the texture's texels outside the rectangle keep their clear, and
+// the bytes between the rows read back stay the game's.
+TEST_F(SubmitTest, CopiesBetweenPoolsAndTexturesWithRowsApart) {
+    constexpr std::uint64_t kSource = 0x400;
+    constexpr std::uint32_t kRowLength = 5;  // texels; the rectangle is 2 x 3
+    constexpr std::uint32_t kGap = 0xCCCC'CCCC;
+    for (std::uint32_t row = 0; row < 3; ++row) {
+        for (std::uint32_t x = 0; x < kRowLength; ++x) {
+            const std::uint32_t value = x < 2 ? 0xFF00'0000U | (row << 8) | x : kGap;
+            std::memcpy(storage_.data() + kSource + (std::size_t{4} * ((row * kRowLength) + x)), &value, sizeof value);
+            std::memcpy(storage_.data() + kReadback + (std::size_t{4} * ((row * kRowLength) + x)), &kGap, sizeof kGap);
+        }
+    }
+    Finish(Submit(
+        {List({SetRenderTargets{.colors = {texture_}}, ClearColor{.color = kBlue, .mask = 0xF},
+               CopyBufferToTexture{.pool = pool_,
+                                   .offset = kSource,
+                                   .row_length = kRowLength,
+                                   .texture = texture_,
+                                   .x = 1,
+                                   .y = 1,
+                                   .width = 2,
+                                   .height = 3},
+               CopyTextureToBuffer{.texture = texture_,
+                                   .x = 1,
+                                   .y = 1,
+                                   .width = 2,
+                                   .height = 3,
+                                   .pool = pool_,
+                                   .offset = kReadback,
+                                   .row_length = kRowLength},
+               CopyTextureToBuffer{.texture = texture_, .width = 4, .height = 4, .pool = pool_, .offset = 0x800}})}));
+    for (std::uint32_t row = 0; row < 3; ++row) {
+        for (std::uint32_t x = 0; x < kRowLength; ++x) {
+            const std::uint32_t expected = x < 2 ? 0xFF00'0000U | (row << 8) | x : kGap;
+            EXPECT_EQ(Texel(kReadback + (std::uint64_t{4} * ((row * kRowLength) + x))), expected) << row << ", " << x;
+        }
+    }
+    for (std::uint32_t y = 0; y < 4; ++y) {
+        for (std::uint32_t x = 0; x < 4; ++x) {
+            const bool copied = x >= 1 && x <= 2 && y >= 1;
+            const std::uint32_t expected = copied ? 0xFF00'0000U | ((y - 1) << 8) | (x - 1) : kBlueTexel;
+            EXPECT_EQ(Texel(0x800 + (std::uint64_t{4} * ((y * 4) + x))), expected) << x << ", " << y;
+        }
+    }
+}
+
 TEST_F(SubmitTest, RefusesWhatItCannotRunYet) {
     const auto refused = [&](std::vector<biwa::gpu::Command> commands) {
         const std::vector<std::shared_ptr<const CommandList>> lists = {List(std::move(commands))};
@@ -378,6 +427,12 @@ TEST_F(SubmitTest, RefusesWhatItCannotRunYet) {
         refused({CopyTextureToBuffer{.texture = texture_, .width = 4, .height = 4, .pool = pool_, .offset = 0xFC4}})
             .code(),
         Errc::kInvalidArgument);
+    EXPECT_EQ(
+        refused({CopyBufferToTexture{.pool = pool_, .row_length = 2, .texture = texture_, .width = 3, .height = 1}}),
+        biwa::Error(Errc::kInvalidArgument, "a copy of rows of 3 texels 2 texels apart"));
+    EXPECT_EQ(
+        refused({CopyBufferToTexture{.pool = pool_, .offset = 0xFF8, .texture = texture_, .width = 4, .height = 1}}),
+        biwa::Error(Errc::kInvalidArgument, "a copy of 0x10 bytes at 0xff8 of a pool of 0x1000"));
     EXPECT_EQ(device_->submitted(), 0U);
 
     // Nothing of them ran; the device goes on.

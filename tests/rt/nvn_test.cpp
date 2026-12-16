@@ -1645,6 +1645,63 @@ TEST_F(NvnTest, StopsAtCopiesItDoesNotHandle) {
     EXPECT_TRUE(std::holds_alternative<biwa::gpu::Barrier>(list[1]));
 }
 
+// The command buffer's copy strides place the buffer side's rows of the copies recorded after.
+TEST_F(NvnTest, RecordsCopiesWithTheCommandBuffersRowStride) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t texture = Texture(device, pool, At(0xA00), 0);  // 16 x 8, RGBA8
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    EXPECT_EQ(Call("nvnCommandBufferGetCopyRowStride", {commands}), 0U);
+    EXPECT_EQ(Call("nvnCommandBufferGetCopyImageStride", {commands}), 0U);
+    Call("nvnCommandBufferSetCopyRowStride", {commands, 0x100});
+    Call("nvnCommandBufferSetCopyImageStride", {commands, 0x1000});
+    EXPECT_EQ(Call("nvnCommandBufferGetCopyRowStride", {commands}), 0x100U);
+    EXPECT_EQ(Call("nvnCommandBufferGetCopyImageStride", {commands}), 0x1000U);
+    const std::uint64_t region = At(0x300);
+    const std::array<std::int32_t, 6> rectangle = {2, 1, 0, 8, 4, 1};
+    std::memcpy(sem_host(region), rectangle.data(), sizeof rectangle);
+    const std::uint64_t buffer = kPoolStorage + 0x1000;
+    Call("nvnCommandBufferCopyBufferToTexture", {commands, buffer, texture, 0, region, 0});
+    Call("nvnCommandBufferCopyTextureToBuffer", {commands, texture, 0, region, buffer + 0x800, 0});
+    // Rows packed again; then strides that are not whole texels or are shorter than a row.
+    Call("nvnCommandBufferSetCopyRowStride", {commands, 0});
+    Call("nvnCommandBufferCopyTextureToBuffer", {commands, texture, 0, region, buffer, 0});
+    Call("nvnCommandBufferSetCopyRowStride", {commands, 0x22});
+    EXPECT_EQ(Stops("nvnCommandBufferCopyBufferToTexture", {commands, buffer, texture, 0, region, 0}),
+              "[nvn] nvnCommandBufferCopyBufferToTexture: rows of 0x20 bytes 0x22 bytes apart, in texels of 4 bytes");
+    Call("nvnCommandBufferSetCopyRowStride", {commands, 0x1C});
+    EXPECT_EQ(Stops("nvnCommandBufferCopyTextureToBuffer", {commands, texture, 0, region, buffer, 0}),
+              "[nvn] nvnCommandBufferCopyTextureToBuffer: rows of 0x20 bytes 0x1c bytes apart, in texels of 4 bytes");
+    EXPECT_EQ(Stops("nvnCommandBufferSetCopyRowStride", {commands, static_cast<std::uint64_t>(-4)}),
+              "[nvn] nvnCommandBufferSetCopyRowStride: a stride of -4");
+    // The last row ends inside the pool: 3 rows of 0x100 and one of 0x20.
+    Call("nvnCommandBufferSetCopyRowStride", {commands, 0x100});
+    EXPECT_EQ(Stops("nvnCommandBufferCopyBufferToTexture",
+                    {commands, kPoolStorage + kPoolSize - 0x31F, texture, 0, region, 0}),
+              std::format("[nvn] nvnCommandBufferCopyBufferToTexture: 0x320 bytes at GPU address {:#x}, which no "
+                          "memory pool holds",
+                          kPoolStorage + kPoolSize - 0x31F));
+    Call("nvnCommandBufferCopyBufferToTexture", {commands, kPoolStorage + kPoolSize - 0x320, texture, 0, region, 0});
+    const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
+    const std::vector<biwa::gpu::Command>& list = nvn_->state().lists.at(handle)->commands;
+    ASSERT_EQ(list.size(), 4U);
+    const auto& in = std::get<biwa::gpu::CopyBufferToTexture>(list[0]);
+    EXPECT_EQ(in.texture, GpuTexture(texture));
+    EXPECT_EQ(in.offset, 0x1000U);
+    EXPECT_EQ(in.row_length, 0x40U);  // texels
+    EXPECT_EQ(in.x, 2U);
+    EXPECT_EQ(in.y, 1U);
+    EXPECT_EQ(in.width, 8U);
+    EXPECT_EQ(in.height, 4U);
+    const auto& out = std::get<biwa::gpu::CopyTextureToBuffer>(list[1]);
+    EXPECT_EQ(out.offset, 0x1800U);
+    EXPECT_EQ(out.row_length, 0x40U);
+    EXPECT_EQ(std::get<biwa::gpu::CopyTextureToBuffer>(list[2]).row_length, 0U);
+    EXPECT_EQ(std::get<biwa::gpu::CopyBufferToTexture>(list[3]).offset, kPoolSize - 0x320);
+}
+
 // Programs name Biwa's own shaders by control data; anything else stops, as do draws Biwa cannot
 // make yet.
 TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {

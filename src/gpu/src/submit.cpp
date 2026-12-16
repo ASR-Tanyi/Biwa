@@ -330,6 +330,8 @@ void CollectPools(const CommandList& list, std::set<const CommandList*>& seen, s
             pools.insert(update->pool.get());
         } else if (const auto* copy = std::get_if<CopyTextureToBuffer>(&command)) {
             pools.insert(copy->pool.get());
+        } else if (const auto* copy_in = std::get_if<CopyBufferToTexture>(&command)) {
+            pools.insert(copy_in->pool.get());
         } else if (const auto* uniforms = std::get_if<BindUniformBuffer>(&command)) {
             pools.insert(uniforms->pool.get());
         } else if (const auto* storage = std::get_if<BindStorageBuffer>(&command)) {
@@ -713,24 +715,45 @@ class Translator {
         return {};
     }
 
-    Status Do(const CopyTextureToBuffer& copy, int /*depth*/) {
-        const TextureDesc& desc = copy.texture->desc();
-        if (copy.width == 0 || copy.height == 0 || copy.x > desc.width || copy.width > desc.width - copy.x ||
-            copy.y > desc.height || copy.height > desc.height - copy.y) {
+    // A copy's rectangle of a texture and its rows in a pool, row_length texels apart: checked, and
+    // the bytes from the first row's start to the last row's end.
+    static Result<std::uint64_t> CopySpan(const TextureDesc& desc, std::uint32_t x, std::uint32_t y,
+                                          std::uint32_t width, std::uint32_t height, std::uint32_t row_length,
+                                          const Pool& pool, std::uint64_t offset) {
+        if (width == 0 || height == 0 || x > desc.width || width > desc.width - x || y > desc.height ||
+            height > desc.height - y) {
             return Fail(Errc::kInvalidArgument,
-                        std::format("a copy of {} x {} texels at ({}, {}) of a texture of {} x {}", copy.width,
-                                    copy.height, copy.x, copy.y, desc.width, desc.height));
+                        std::format("a copy of {} x {} texels at ({}, {}) of a texture of {} x {}", width, height, x, y,
+                                    desc.width, desc.height));
         }
         const std::uint64_t texel = TexelBytes(desc.format);
         if (texel == 0) {
             return Fail(Errc::kUnsupported, "compressed textures are not handled yet");
         }
-        const std::uint64_t size = std::uint64_t{copy.width} * copy.height * texel;
-        const std::uint64_t pool_size = copy.pool->storage().size();
-        if (copy.offset % texel != 0 || copy.offset > pool_size || size > pool_size - copy.offset) {
+        if (row_length != 0 && row_length < width) {
             return Fail(Errc::kInvalidArgument,
-                        std::format("a copy of {:#x} bytes to {:#x} of a pool of {:#x}", size, copy.offset, pool_size));
+                        std::format("a copy of rows of {} texels {} texels apart", width, row_length));
         }
+        const std::uint64_t pitch = std::uint64_t{row_length != 0 ? row_length : width} * texel;
+        const std::uint64_t size = (pitch * (height - 1)) + (std::uint64_t{width} * texel);
+        const std::uint64_t pool_size = pool.storage().size();
+        if (offset % texel != 0 || offset > pool_size || size > pool_size - offset) {
+            return Fail(Errc::kInvalidArgument,
+                        std::format("a copy of {:#x} bytes at {:#x} of a pool of {:#x}", size, offset, pool_size));
+        }
+        return size;
+    }
+
+    Status Do(const CopyTextureToBuffer& copy, int /*depth*/) {
+        const TextureDesc& desc = copy.texture->desc();
+        Result<std::uint64_t> size =
+            CopySpan(desc, copy.x, copy.y, copy.width, copy.height, copy.row_length, *copy.pool, copy.offset);
+        if (!size) {
+            return std::unexpected(std::move(size).error());
+        }
+        const std::uint64_t texel = TexelBytes(desc.format);
+        const std::uint64_t row_bytes = std::uint64_t{copy.width} * texel;
+        const std::uint64_t pitch = copy.row_length != 0 ? std::uint64_t{copy.row_length} * texel : row_bytes;
         Result<TextureBacking*> image = ColorImageOf(impl_.core, *copy.texture);
         if (!image) {
             return std::unexpected(std::move(image).error());
@@ -750,7 +773,8 @@ class Translator {
         regions.reserve(rows);
         for (std::uint32_t row = 0; row < rows; ++row) {
             const std::uint32_t y = copy.bottom_up ? copy.y + copy.height - 1 - row : copy.y;
-            regions.push_back({.bufferOffset = copy.offset + (std::uint64_t{row} * copy.width * texel),
+            regions.push_back({.bufferOffset = copy.offset + (std::uint64_t{row} * pitch),
+                               .bufferRowLength = copy.row_length,
                                .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
                                .imageOffset = {static_cast<std::int32_t>(copy.x), static_cast<std::int32_t>(y), 0},
                                .imageExtent = {copy.width, copy.bottom_up ? 1 : copy.height, 1}});
@@ -760,10 +784,53 @@ class Translator {
         MemoryBarrier(
             {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT},
             {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT});
-        pending_.write_backs.push_back({.pool = copy.pool,
-                                        .offset = copy.offset,
-                                        .size = size,
-                                        .red_and_blue_swapped = (*image)->red_and_blue_swapped});
+        // What reaches the game's memory: the rows, not the bytes between them (the game's own).
+        const std::uint32_t pieces = pitch == row_bytes ? 1 : copy.height;
+        for (std::uint32_t row = 0; row < pieces; ++row) {
+            pending_.write_backs.push_back({.pool = copy.pool,
+                                            .offset = copy.offset + (std::uint64_t{row} * pitch),
+                                            .size = pieces == 1 ? *size : row_bytes,
+                                            .red_and_blue_swapped = (*image)->red_and_blue_swapped});
+        }
+        return {};
+    }
+
+    Status Do(const CopyBufferToTexture& copy, int /*depth*/) {
+        const TextureDesc& desc = copy.texture->desc();
+        if (Result<std::uint64_t> size =
+                CopySpan(desc, copy.x, copy.y, copy.width, copy.height, copy.row_length, *copy.pool, copy.offset);
+            !size) {
+            return std::unexpected(std::move(size).error());
+        }
+        Result<TextureBacking*> image = ColorImageOf(impl_.core, *copy.texture);
+        if (!image) {
+            return std::unexpected(std::move(image).error());
+        }
+        if ((*image)->red_and_blue_swapped) {
+            return Fail(Errc::kUnsupported,
+                        "copies into textures stored with red and blue swapped are not handled yet");
+        }
+        Result<PoolBacking*> buffer = BufferOf(impl_.core, *copy.pool);
+        if (!buffer) {
+            return std::unexpected(std::move(buffer).error());
+        }
+        // Whatever the copy leaves of the texture is the game's texels: upload them before.
+        if (Status uploaded = Upload(*copy.texture, **image); !uploaded) {
+            return uploaded;
+        }
+        EndRendering();
+        MemoryBarrier({VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT},
+                      {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT});
+        Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        Written(**image);
+        const VkBufferImageCopy region{
+            .bufferOffset = copy.offset,
+            .bufferRowLength = copy.row_length,
+            .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
+            .imageOffset = {static_cast<std::int32_t>(copy.x), static_cast<std::int32_t>(copy.y), 0},
+            .imageExtent = {copy.width, copy.height, 1}};
+        vk_.vkCmdCopyBufferToImage(commands_, (*buffer)->buffer, (*image)->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   1, &region);
         return {};
     }
 

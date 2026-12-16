@@ -157,6 +157,10 @@ struct CommandBuffer {
     // The texture and sampler pools the draws recorded next read their descriptors from.
     std::uint64_t texture_pool = 0;
     std::uint64_t sampler_pool = 0;
+    // The bytes between rows, and between images, of the buffer side of the copies recorded next
+    // between buffers and textures (0: packed).
+    std::int64_t copy_row_stride = 0;
+    std::int64_t copy_image_stride = 0;
 };
 struct Program {
     std::uint64_t device = 0;             // whose depth mode the game's shaders are translated for
