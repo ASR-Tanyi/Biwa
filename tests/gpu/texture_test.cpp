@@ -530,6 +530,18 @@ TEST_F(TextureTest, SamplesZerosWhereNoTextureIsBound) {
     EXPECT_EQ(Pixel(15, 0), 0U);
 }
 
+// A texture the shader's type cannot see, a 3D texture sampled as 2D, reads zeros, as the console's
+// GPU reads a descriptor of an incompatible type.
+TEST_F(TextureTest, SamplesZerosFromATextureOfAnIncompatibleType) {
+    ASSERT_TRUE(Draw(Nearest(PatternTexture(kSize, kSize, 1))));
+    EXPECT_NE(Pixel(3, 5), 0U);
+    const auto volume = std::make_shared<Texture>(TextureDesc{.width = kSize, .height = kSize, .depth = 2});
+    const biwa::Result<std::uint64_t> number = Draw(Nearest(volume, {.type = ViewType::k3D}));
+    ASSERT_TRUE(number) << number.error();
+    EXPECT_EQ(Pixel(3, 5), 0U);
+    EXPECT_EQ(Pixel(15, 0), 0U);
+}
+
 // A texture bound as another type than the shader samples it as is sampled as the shader's type:
 // a 2D array view (of layer 2 of three; of four of a cube's six, from layer 2) or a cube view sampled
 // as 2D reads its first layer.
@@ -549,9 +561,6 @@ TEST_F(TextureTest, RefusesDrawsSamplingTexturesAsTheyAreNot) {
         return number ? std::string("submitted") : number.error().message();
     };
     const std::shared_ptr<Texture> texture = PatternTexture(kSize, kSize, 1);
-    const auto volume = std::make_shared<Texture>(TextureDesc{.width = kSize, .height = kSize, .depth = 2});
-    EXPECT_EQ(refused(Nearest(volume, {.type = ViewType::k3D})),
-              "a draw sampling texture 0 of stage 1 as type 0, bound as type 2");
     EXPECT_EQ(refused(Nearest(texture, {.base_layer = 1})),
               "a view of levels 0+1, layers 1+1 as type 0 of a texture of 1 levels and 1 layers");
 }
