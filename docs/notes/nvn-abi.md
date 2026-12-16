@@ -296,8 +296,10 @@ Confirmed against NVN:
 - `nvnDeviceGetInteger`: descriptor sizes (32 bytes each), reserved texture and sampler
   descriptors (256 each).
 - `NVN_FORMAT_R8` = 1, `NVN_FORMAT_R32F` = 10, `NVN_FORMAT_RG8` = 13 (2 bytes a texel), `NVN_FORMAT_RGBA8` = 37,
-  `NVN_FORMAT_RGBA32F` = 46 (16 bytes a texel), `NVN_FORMAT_RGBA8_SRGB` = 56, `NVN_FORMAT_RGB565` = 60 (2 bytes a texel; Biwa takes
-  GL's packing, R in the top 5 bits, to be confirmed against a game's textures),
+  `NVN_FORMAT_RGBA32F` = 46 (16 bytes a texel), `NVN_FORMAT_RGBA8_SRGB` = 56, `NVN_FORMAT_RGB565` = 60 (2 bytes a texel: R in
+  the low 5 bits, G in the next 6, B in the top 5, Vulkan's B5G6R5; Metal's B5G6R5, packed from
+  the low bits up, needs R and B swapped to sample a retail game's RGB565 textures in place, by
+  another runtime's finding with the game's heart icons; not yet seen on screen in Biwa's runs),
   `NVN_FORMAT_R11G11B10F` = 63, `NVN_FORMAT_DEPTH24_STENCIL8` = 53,
   `NVN_FORMAT_RGBA_DXT1_SRGB` = 70,
   `NVN_FORMAT_RGTC1_UNORM` = 73, `NVN_FORMAT_RGTC2_SNORM` = 76 (their sizes match a retail game's

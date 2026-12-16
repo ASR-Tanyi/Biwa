@@ -259,6 +259,50 @@ TEST_F(TextureTest, SamplesALinearTexture) {
     EXPECT_EQ(number.error().code(), Errc::kUnsupported);
 }
 
+// B5G6R5: R in the low 5 bits of each 16-bit texel, B in the top 5, as a game's RGB565 textures
+// hold them. Block-linear and linear, red (left), blue (top right) and green (bottom right) each
+// land where they belong.
+TEST_F(TextureTest, SamplesB5G6R5Textures) {
+    const auto word = [](std::uint32_t x, std::uint32_t y) -> std::uint16_t {
+        return x < kSize / 2 ? 0x001F : (y < kSize / 2 ? 0xF800 : 0x07E0);
+    };
+    const auto expected = [](std::uint32_t x, std::uint32_t y) -> std::uint32_t {
+        return x < kSize / 2 ? 0xFF00'00FF : (y < kSize / 2 ? 0xFFFF'0000 : 0xFF00'FF00);
+    };
+    const BlockLinear layout{.width = kSize, .height = kSize, .bytes = 2};
+    Tile(layout, [&](std::uint32_t x, std::uint32_t y, std::uint32_t /*layer*/) {
+        std::array<std::uint8_t, 4> bytes{};
+        const std::uint16_t texel = word(x, y);
+        std::memcpy(bytes.data(), &texel, sizeof texel);
+        return bytes;
+    });
+    const TextureDesc desc{.width = kSize, .height = kSize, .format = Format::kB5G6R5Unorm};
+    biwa::Result<std::uint64_t> number = Draw(Nearest(std::make_shared<Texture>(
+        desc, biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout})));
+    ASSERT_TRUE(number) << number.error();
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            EXPECT_EQ(Pixel(x, y), expected(x, y)) << "block-linear " << x << ", " << y;
+        }
+    }
+
+    constexpr std::uint32_t kPitch = kSize * 2;
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            const std::uint16_t texel = word(x, y);
+            std::memcpy(&storage_.at(kTextures + (std::uint64_t{y} * kPitch) + (std::uint64_t{x} * 2)), &texel, 2);
+        }
+    }
+    number = Draw(Nearest(std::make_shared<Texture>(
+        desc, biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout, .pitch = kPitch})));
+    ASSERT_TRUE(number) << number.error();
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            EXPECT_EQ(Pixel(x, y), expected(x, y)) << "linear " << x << ", " << y;
+        }
+    }
+}
+
 // Mirror-clamp-to-edge wrap: u from -1 to 1 across the target samples the texture mirrored left
 // of 0, texel 15 - 2x for pixel x, then as it is (where the device samples with it).
 TEST_F(TextureTest, SamplesMirroredAndClampedToTheEdge) {

@@ -28,6 +28,18 @@
 namespace biwa::gpu {
 namespace {
 
+// B5G6R5 texels (R in the low 5 bits) are held in images of Vulkan's R5G6B5 (R in the top 5), which
+// every device samples and draws to, unlike B5G6R5: R and B trade places in each 16-bit word as
+// texels go from a pool into an image and back.
+void SwapRedAndBlue(std::span<std::byte> texels) {
+    for (std::size_t i = 0; i + 1 < texels.size(); i += 2) {
+        std::uint16_t texel = 0;
+        std::memcpy(&texel, &texels[i], sizeof texel);
+        texel = static_cast<std::uint16_t>((texel & 0x07E0U) | (texel >> 11) | ((texel & 0x1FU) << 11));
+        std::memcpy(&texels[i], &texel, sizeof texel);
+    }
+}
+
 constexpr std::uint64_t kLargestUpdate = 65536;  // vkCmdUpdateBuffer's limit
 constexpr int kDeepestCall = 64;
 // What every Vulkan device allows: maxVertexInputAttributeOffset and maxVertexInputBindingStride.
@@ -118,7 +130,7 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
         case Format::kR11G11B10Float:
         case Format::kR8Unorm:
         case Format::kRg8Unorm:
-        case Format::kR5G6B5Unorm:
+        case Format::kB5G6R5Unorm:
         case Format::kR32Float:
         case Format::kRgba32Float:
         case Format::kDepth24Stencil8:
@@ -128,6 +140,7 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     auto backing = std::make_unique<TextureBacking>();
     backing->core = core;
     backing->decoded = desc.format == Format::kAstcUnorm || desc.format == Format::kAstcSrgb;
+    backing->red_and_blue_swapped = desc.format == Format::kB5G6R5Unorm;
     const VkFormat format = depth_stencil                       ? core->depth_stencil_format
                             : desc.format == Format::kAstcUnorm ? VK_FORMAT_R8G8B8A8_UNORM
                             : desc.format == Format::kAstcSrgb  ? VK_FORMAT_R8G8B8A8_SRGB
@@ -747,7 +760,10 @@ class Translator {
         MemoryBarrier(
             {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT},
             {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT});
-        pending_.write_backs.push_back({.pool = copy.pool, .offset = copy.offset, .size = size});
+        pending_.write_backs.push_back({.pool = copy.pool,
+                                        .offset = copy.offset,
+                                        .size = size,
+                                        .red_and_blue_swapped = (*image)->red_and_blue_swapped});
         return {};
     }
 
@@ -1573,8 +1589,12 @@ class Translator {
             for (std::uint32_t level = 0; level < tiled.levels; ++level) {
                 const LevelLayout& shape = layout.levels[level];
                 const std::uint64_t size = std::uint64_t{shape.columns} * shape.rows * shape.slices * tiled.bytes;
-                if (!Untile(tiled, layout, level, layer, bytes, std::span((*buffer)->mapped + at, size))) {
+                const std::span<std::byte> untiled((*buffer)->mapped + at, size);
+                if (!Untile(tiled, layout, level, layer, bytes, untiled)) {
                     return Fail(Errc::kInternal, "a texture's storage that does not untile");
+                }
+                if (image.red_and_blue_swapped) {
+                    SwapRedAndBlue(untiled);
                 }
                 regions.push_back({.bufferOffset = at,
                                    .bufferRowLength = shape.columns * tiled.block,
@@ -1704,6 +1724,9 @@ class Translator {
             return std::unexpected(std::move(buffer).error());
         }
         std::memcpy((*buffer)->mapped, bytes.data(), size);
+        if (image.red_and_blue_swapped) {
+            SwapRedAndBlue(std::span((*buffer)->mapped, size));
+        }
         const VkBufferImageCopy region{.bufferOffset = 0,
                                        .bufferRowLength = storage.pitch / tiled.bytes * tiled.block,
                                        .bufferImageHeight = rows * BlockDown(tiled),
@@ -2038,6 +2061,9 @@ void Device::Impl::Retire(std::uint64_t completed) {
         Pending& done = pending.front();
         for (const WriteBack& write : done.write_backs) {
             const auto& buffer = static_cast<const PoolBacking&>(*write.pool->backing);
+            if (write.red_and_blue_swapped) {
+                SwapRedAndBlue(std::span(buffer.mapped + write.offset, write.size));
+            }
             std::memcpy(write.pool->storage().data() + write.offset, buffer.mapped + write.offset, write.size);
         }
         core->vk.vkFreeCommandBuffers(core->device, command_pool, 1, &done.commands);
