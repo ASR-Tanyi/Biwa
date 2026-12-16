@@ -14,6 +14,7 @@
 #include "biwa/core/hex.h"
 #include "biwa/nx/nso.h"
 #include "biwa/nx/storage.h"
+#include "biwa/platform/process.h"
 #include "cli/test_module.h"
 #include "support/cli_runner.h"
 #include "support/temp_dir.h"
@@ -23,9 +24,17 @@ namespace {
 #ifdef _WIN32
 constexpr std::string_view kExe = ".exe";
 constexpr std::string_view kLineFlags = "-gcodeview -gline-tables-only";
+// The other system, for a game built for it: Clang's target, the executable's name, the flags.
+constexpr std::string_view kOtherTarget = "--target=x86_64-linux-gnu";
+constexpr std::string_view kOtherExe;
+constexpr std::string_view kOtherFlags = "debug_flags = -g\nlink_flags = \n";
 #else
 constexpr std::string_view kExe;
 constexpr std::string_view kLineFlags = "-gline-tables-only";
+constexpr std::string_view kOtherTarget = "--target=x86_64-w64-windows-gnu";
+constexpr std::string_view kOtherExe = ".exe";
+constexpr std::string_view kOtherFlags =
+    "debug_flags = -gcodeview -g\nlink_flags = -Wl,--pdb= -Wl,-Xlink=/pdbpagesize:8192\n";
 #endif
 
 namespace fs = std::filesystem;
@@ -206,6 +215,37 @@ TEST_F(BuildTest, LinksTheGameExecutable) {
         RunBiwa({"build", "--runtime", PathText(work_ / "none.rsp"), PathText(port_.path()), PathText(work_.path())})
             .code,
         biwa::cli::kExitUsage);
+}
+
+// A game is built for the system its compiler builds for, which need not be the one biwa runs on
+// (a Windows executable built on Linux with llvm-mingw): its name and debug and link flags follow
+// it. Built for another system, it needs that system's runtime: this biwa's own is refused.
+TEST_F(BuildTest, BuildsForTheCompilersSystem) {
+    const std::vector<std::string> version = {"clang", "-dumpversion"};
+    if (const biwa::Result<int> ran = biwa::platform::RunProgram(version); !ran || *ran != 0) {
+        GTEST_SKIP() << "no clang to ask";
+    }
+    Write(work_ / "runtime.rsp", "\"/lib/one.a\"\n");
+    const auto r = RunBiwa({"build", "--no-ninja", "--cflags", kOtherTarget, "--runtime",
+                            PathText(work_ / "runtime.rsp"), PathText(port_.path()), PathText(work_.path())});
+    ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;
+    EXPECT_TRUE(r.out.ends_with("; build 0100000000010000" + std::string(kOtherExe) + " with: ninja -C " +
+                                PathText(work_ / "build") + "\n"))
+        << r.out;
+    const std::string ninja = Read(work_ / "build" / "build.ninja");
+    EXPECT_TRUE(ninja.contains(kOtherFlags)) << ninja;
+    EXPECT_TRUE(ninja.contains("default 0100000000010000" + std::string(kOtherExe) + "\n")) << ninja;
+    EXPECT_FALSE(fs::exists(work_ / "build" / "target.c"));
+    EXPECT_FALSE(fs::exists(work_ / "build" / "target.txt"));
+
+    const auto own =
+        RunBiwa({"build", "--no-ninja", "--cflags", kOtherTarget, PathText(port_.path()), PathText(work_.path())});
+    EXPECT_EQ(own.code, biwa::cli::kExitUsage);
+    EXPECT_TRUE(own.err.contains("this biwa's runtime is for")) << own.err;
+    EXPECT_EQ(RunBiwa({"build", "--no-ninja", "--cflags", kOtherTarget, "--runtime", "", PathText(port_.path()),
+                       PathText(work_.path())})
+                  .code,
+              biwa::cli::kExitOk);
 }
 
 // biwa build runs Ninja, which compiles the C with the flags of lifted code (they turn wrong C into
