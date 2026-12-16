@@ -112,14 +112,18 @@ static uint32_t Interface(uint32_t proxy, uint32_t command) {
     return reply.svc == kSuccess && reply.result == kSuccess && reply.nmoves == 1 ? reply.moves[0] : 0;
 }
 
-// audren:u, silent: its work buffer's size, a renderer opened on a transfer memory of it, and
-// updates of revision 15 as the SDK lays them out: a memory pool attached then detached (one with
-// no memory left as it is), a new effect in use, and a voice playing 480 then 240 samples of
-// wave buffers. Once the renderer has rendered three frames (240 samples each, its event
-// signalled after each), the voice has played all 720 samples and consumed both buffers.
+// audren:u: its work buffer's size, a renderer opened on a transfer memory of it, and updates of
+// revision 15 as the SDK lays them out: a memory pool attached then detached (one with no memory
+// left as it is), a new effect in use, a final mix of two buffers output by a device sink, and two
+// voices into it: a PCM16 one playing 480 then 240 samples of 4096 into the left buffer, and an
+// ADPCM one playing 280 samples of 2048 into the right (a third voice not in use, its channel
+// resource all zeros as the SDK leaves it). Once the renderer has rendered three frames
+// (240 samples each, its event signalled after each), the voices have played all their samples and
+// consumed their buffers, no sooner than the frames' pace allows. The output, a sample behind, is
+// checked by check_audio.cmake.
 enum {
     kRevision15 = 0x3F564552,  // "REV?": '0' + 15
-    kVoices = 2,
+    kVoices = 3,               // the last not in use, its channel resource all zeros
     kEffects = 1,
     kPools = kEffects + (kVoices * 4),
     kVoiceSize = 0x188,
@@ -129,11 +133,13 @@ enum {
     kUpdateOut = 0x40 + (kPools * 0x10) + (kVoices * 0x10) + (kEffects * 0x90) + 0x20 + 0x10 + 0xB0 + 0x10,
 };
 static uint8_t work[0x1000] __attribute__((aligned(0x1000)));
-static uint8_t samples[0x1000] __attribute__((aligned(0x1000)));
+static uint8_t samples[0x1000] __attribute__((aligned(0x1000)));  // PCM16, then ADPCM and its coefficients
+enum { kAdpcmAt = 0x400, kAdpcmSamples = 280, kAdpcmCoefficientsAt = 0x500 };
 static uint8_t update_in[kUpdateIn] __attribute__((aligned(8)));
 static uint8_t update_out[kUpdateOut] __attribute__((aligned(8)));
 static uint8_t performance[0x100];
 
+static void Put16(uint8_t* at, uint16_t value) { __builtin_memcpy(at, &value, 2); }
 static void Put64(uint8_t* at, uint64_t value) { __builtin_memcpy(at, &value, 8); }
 
 static uint32_t WaitFor(uint32_t handle, int64_t timeout) {
@@ -239,23 +245,63 @@ static uint32_t Renderer(uint32_t sm) {
     update_in[kAtEffects] = 1;                     // a buffer mixer
     update_in[kAtEffects + 1] = 1;                 // new
     update_in[kAtEffects + 2] = 1;                 // enabled
+    for (uint32_t i = 0; i < 480; ++i) {
+        Put16(samples + (i * 2), 4096);
+    }
+    for (uint32_t i = 0; i < kAdpcmSamples / 14; ++i) {  // frames of predictor 0, scale 2^11, nibbles 1: 2048
+        samples[kAdpcmAt + (i * 8)] = 0x0B;
+        __builtin_memset(samples + kAdpcmAt + (i * 8) + 1, 0x11, 7);
+    }
+    for (uint32_t i = 0; i < 2; ++i) {  // channel resource i, its volume 1 into mix buffer i
+        uint8_t* const resource = update_in + kAtResources + (i * 0x70);
+        Put32(resource, i);
+        Put32(resource + 4 + (i * 4), 0x3F800000);
+        resource[0x64] = 1;
+    }
+    uint8_t* const mix = update_in + kAtMixes + 0x20;  // the final mix: volume 1, two buffers
+    Put32(mix, 0x3F800000);
+    Put32(mix + 4, 48000);
+    Put32(mix + 8, 2);
+    mix[0xC] = 1;
+    Put32(mix + 0x924, 0x7FFFFFFF);  // no mix after it
+    Put32(mix + 0x928, 0xFFFFFFFF);  // nor splitter
+    update_in[kAtSinks + 1] = 1;     // the sink in use, its two inputs the mix's buffers 0 and 1
+    Put32(update_in + kAtSinks + 0x120, 2);
+    update_in[kAtSinks + 0x125] = 1;
     uint8_t* const voice = update_in + kAtVoices;
-    voice[8] = 1;                       // new
-    voice[9] = 1;                       // in use
-    voice[0xA] = 0;                     // started
-    voice[0xB] = 2;                     // PCM16
-    Put32(voice + 0xC, 48000);          // its sample rate
-    Put32(voice + 0x18, 1);             // one channel
-    Put32(voice + 0x1C, 0x3F800000);    // pitch 1
-    Put32(voice + 0x54, 2);             // two wave buffers
-    for (uint32_t i = 0; i < 4; ++i) {  // each sent already but the first two
+    uint8_t* const adpcm = voice + kVoiceSize;
+    for (uint32_t v = 0; v < 2; ++v) {
+        uint8_t* const at = voice + (v * kVoiceSize);
+        Put32(at, v);
+        at[8] = 1;                          // new
+        at[9] = 1;                          // in use
+        at[0xA] = 0;                        // started
+        at[0xB] = v == 0 ? 2 : 6;           // PCM16, ADPCM
+        Put32(at + 0xC, 48000);             // its sample rate
+        Put32(at + 0x18, 1);                // one channel
+        Put32(at + 0x1C, 0x3F800000);       // pitch 1
+        Put32(at + 0x20, 0x3F800000);       // volume 1
+        Put32(at + 0x54, v == 0 ? 2 : 1);   // its wave buffers
+        Put32(at + 0x70, 0);                // into the final mix
+        Put32(at + 0x74, 0xFFFFFFFF);       // no splitter
+        Put32(at + 0x158, v);               // its channel's resource
+        for (uint32_t i = 0; i < 4; ++i) {  // each sent already but those given
+            at[0x78 + (i * 0x38) + 0x1A] = 1;
+        }
+    }
+    for (uint32_t i = 0; i < 2; ++i) {
         uint8_t* const buffer = voice + 0x78 + (i * 0x38);
         Put64(buffer, (uint64_t)samples);
         Put64(buffer + 8, sizeof samples);
         Put32(buffer + 0x14, i == 0 ? 480 : 240);
-        buffer[0x1A] = i >= 2;
+        buffer[0x1A] = 0;
     }
-    Put32(voice + 0x158, 0);  // its channel's resource
+    Put64(adpcm + 0x60, (uint64_t)samples + kAdpcmCoefficientsAt);  // its coefficients: all 0
+    Put64(adpcm + 0x68, 32);
+    Put64(adpcm + 0x78, (uint64_t)samples + kAdpcmAt);
+    Put64(adpcm + 0x78 + 8, kAdpcmSamples / 14 * 8);
+    Put32(adpcm + 0x78 + 0x14, kAdpcmSamples);
+    adpcm[0x78 + 0x1A] = 0;
     reply = Update(renderer);
     CHECK(210, reply.result == kSuccess && Get32(update_out) == kRevision15 && Get32(update_out + 0x3C) == kUpdateOut);
     CHECK(211, Get32(update_out + kOutPools) == 5 && Get32(update_out + kOutPools + 0x10) == 0);  // Attached; as it was
@@ -268,12 +314,16 @@ static uint32_t Renderer(uint32_t sm) {
     CHECK(214, frames == 0);
 
     // Started: three frames render it all; the next update shows it, the wave buffers sent now.
+    // The frames come every 5 ms, so the third comes 10 ms after the first at least.
+    const uint64_t started = Ticks();
     CHECK(215, CallCmif(renderer, &plain, 5, 0, 0, 0).result == kSuccess);
     reply = CallCmif(renderer, &plain, 3, 0, 0, 4);
     CHECK(216, reply.result == kSuccess && Get32(reply.out) == 0);  // started
-    voice[8] = 0;
-    for (uint32_t i = 0; i < 4; ++i) {
-        voice[0x78 + (i * 0x38) + 0x1A] = 1;
+    for (uint32_t v = 0; v < 2; ++v) {
+        voice[(v * kVoiceSize) + 8] = 0;
+        for (uint32_t i = 0; i < 4; ++i) {
+            voice[(v * kVoiceSize) + 0x78 + (i * 0x38) + 0x1A] = 1;
+        }
     }
     update_in[kAtEffects + 1] = 0;
     Put32(update_in + kAtPools + 0x10, 5);  // Attached
@@ -284,8 +334,11 @@ static uint32_t Renderer(uint32_t sm) {
         CHECK(218, reply.result == kSuccess);
         __builtin_memcpy(&frames, update_out + kOutRenderInfo, 8);
     }
+    CHECK(226, Ticks() - started >= 19200000 / 100);  // 10 ms of the 19.2 MHz counter
     __builtin_memcpy(&played, update_out + kOutVoices, 8);
     CHECK(219, played == 720 && Get32(update_out + kOutVoices + 8) == 2);
+    __builtin_memcpy(&played, update_out + kOutVoices + 0x10, 8);
+    CHECK(225, played == kAdpcmSamples && Get32(update_out + kOutVoices + 0x10 + 8) == 1);
     CHECK(220, Get32(update_out + kOutPools) == 0 && update_out[kOutEffects] == 3);
 
     // Detached as attached; then stopped.

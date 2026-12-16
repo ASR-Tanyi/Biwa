@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "biwa/rt/address_space.h"
+#include "biwa/rt/audio.h"
 #include "biwa/rt/coverage.h"
 #include "biwa/rt/kernel.h"
 #include "biwa/rt/loader.h"
@@ -33,7 +34,8 @@ constexpr int kExitStart = 2;
 constexpr int kExitStopped = 3;
 constexpr std::uint64_t kReturn = 0xFFFF'FFFF'FFFF'F000;  // where the first module's entry returns to
 constexpr std::string_view kUsage =
-    "usage: <game> [--interp] [--headless] [--present-mode fifo|mailbox|immediate] <work>\n";
+    "usage: <game> [--interp] [--headless] [--present-mode fifo|mailbox|immediate] [--audio-dump <file.wav>]\n"
+    "              <work>\n";
 
 std::optional<gpu::PresentMode> PresentModeNamed(std::string_view name) {
     if (name == "fifo") {
@@ -87,12 +89,38 @@ class WindowInput {
     std::thread thread_;
 };
 
+// The audio outputs of a run, installed as one while it lasts.
+class AudioOutputs final : public AudioOutput {
+   public:
+    AudioOutputs() = default;
+    ~AudioOutputs() override { InstallAudioOutput(nullptr); }
+    AudioOutputs(const AudioOutputs&) = delete;
+    AudioOutputs& operator=(const AudioOutputs&) = delete;
+    AudioOutputs(AudioOutputs&&) = delete;
+    AudioOutputs& operator=(AudioOutputs&&) = delete;
+
+    void Add(std::unique_ptr<AudioOutput> output) {
+        InstallAudioOutput(nullptr);
+        outputs_.push_back(std::move(output));
+        InstallAudioOutput(this);
+    }
+    void Write(std::span<const std::int16_t> frames) override {
+        for (const std::unique_ptr<AudioOutput>& output : outputs_) {
+            output->Write(frames);
+        }
+    }
+
+   private:
+    std::vector<std::unique_ptr<AudioOutput>> outputs_;
+};
+
 }  // namespace
 
 int RunGame(const GameTables& tables, std::span<const std::string_view> args, std::ostream& err) {
     bool interpret = false;
     bool headless = false;
     gpu::PresentMode present_mode = gpu::PresentMode::kFifo;
+    std::filesystem::path audio_dump;
     std::filesystem::path work;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string_view arg = args[i];
@@ -104,6 +132,9 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
                        arg == "--present-mode" && i + 1 < args.size() ? PresentModeNamed(args[i + 1]) : std::nullopt;
                    mode) {
             present_mode = *mode;
+            ++i;
+        } else if (arg == "--audio-dump" && i + 1 < args.size()) {
+            audio_dump = std::filesystem::path(std::u8string(args[i + 1].begin(), args[i + 1].end()));
             ++i;
         } else if (work.empty() && !arg.starts_with('-')) {
             work = std::filesystem::path(std::u8string(arg.begin(), arg.end()));
@@ -171,6 +202,15 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
                              .create = [surface_of](void* instance) { return surface_of->CreateSurface(instance); },
                              .size = [surface_of] { return surface_of->size(); }},
             .present_mode = present_mode};
+    }
+    // The game's audio output: into a WAV file if one is given.
+    AudioOutputs audio;
+    if (!audio_dump.empty()) {
+        Result<std::unique_ptr<WavFile>> created = WavFile::Create(audio_dump);
+        if (!created) {
+            return fail(created.error());
+        }
+        audio.Add(std::move(*created));
     }
     std::optional<WindowInput> input;
     if (shown) {
