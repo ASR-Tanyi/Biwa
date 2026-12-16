@@ -59,18 +59,31 @@ constexpr std::string_view kHookFlags = "-O2 -fno-strict-aliasing -fexceptions -
 // gives another, for a test host of another architecture.
 constexpr std::string_view kArchFlags = "-march=x86-64-v3";
 
-// Debug info: full for the hooks and the runtime, line tables for lifted code only on request
-// (docs/design/01-build-and-toolchain.md, "How a game is built"). CodeView and a PDB on Windows.
+// What differs between the systems a game is built for, which is the compiler's (--cc), not the
+// one biwa runs on: a biwa on Linux builds a Windows executable with llvm-mingw's Clang. Debug info:
+// full for the hooks and the runtime, line tables for lifted code only on request
+// (docs/design/01-build-and-toolchain.md, "How a game is built"); CodeView and a PDB on Windows.
+struct Target {
+    std::string_view name;
+    std::string_view debug_flags;
+    std::string_view line_flags;
+    std::string_view link_flags;
+    std::string_view executable_suffix;
+};
+constexpr Target kWindows{.name = "Windows",
+                          .debug_flags = "-gcodeview -g",
+                          .line_flags = "-gcodeview -gline-tables-only",
+                          .link_flags = "-Wl,--pdb= -Wl,-Xlink=/pdbpagesize:8192",
+                          .executable_suffix = ".exe"};
+constexpr Target kLinux{.name = "Linux",
+                        .debug_flags = "-g",
+                        .line_flags = "-gline-tables-only",
+                        .link_flags = "",
+                        .executable_suffix = ""};
 #ifdef _WIN32
-constexpr std::string_view kDebugFlags = "-gcodeview -g";
-constexpr std::string_view kLineFlags = "-gcodeview -gline-tables-only";
-constexpr std::string_view kLinkFlags = "-Wl,--pdb= -Wl,-Xlink=/pdbpagesize:8192";
-constexpr std::string_view kExecutableSuffix = ".exe";
+constexpr const Target& kHost = kWindows;
 #else
-constexpr std::string_view kDebugFlags = "-g";
-constexpr std::string_view kLineFlags = "-gline-tables-only";
-constexpr std::string_view kLinkFlags;
-constexpr std::string_view kExecutableSuffix;
+constexpr const Target& kHost = kLinux;
 #endif
 
 // The runtime's link line (libraries and flags, for Clang's @file) of the build biwa came from.
@@ -170,6 +183,7 @@ struct NinjaInputs {
     std::string ar;
     fs::path runtime;        // empty: no executable, only lifted.a
     std::string executable;  // its file name
+    const Target* target = &kHost;
     bool debug_lifted = false;
     std::string cflags;  // added to the lifted code's and the hooks' flags
     std::string arch_flags{kArchFlags};
@@ -241,8 +255,9 @@ Result<std::string> Ninja(const NinjaInputs& inputs) {
         "  rspfile = $out.rsp\n"
         "  rspfile_content = $in\n"
         "  description = LINK $out\n\n",
-        *cc, *cxx, *ar, *include, arch_flags, kLiftedFlags, kHookFlags, cflags, inputs.debug_lifted ? kLineFlags : "",
-        kDebugFlags, kLinkFlags, *runtime);
+        *cc, *cxx, *ar, *include, arch_flags, kLiftedFlags, kHookFlags, cflags,
+        inputs.debug_lifted ? inputs.target->line_flags : "", inputs.target->debug_flags, inputs.target->link_flags,
+        *runtime);
     std::vector<std::string> objects;
     for (const fs::path& file : inputs.lifted) {
         fs::path object = fs::path("obj") / file;
@@ -315,6 +330,7 @@ struct Options {
     std::string cxx = "clang++";
     std::string ar = "llvm-ar";
     fs::path runtime{std::string(kRuntime)};
+    bool runtime_given = false;  // --runtime: else this biwa's own, for the system it runs on
     std::string ninja = "ninja";
     bool run_ninja = true;
     bool debug_lifted = false;
@@ -325,6 +341,38 @@ struct Options {
     fs::path work;
 };
 
+// What the compiler builds for, with --cflags (which may hold a --target): it preprocesses an
+// empty file into <build>/target.txt, and _WIN32 among the macros it defines means Windows. A
+// compiler that cannot be started (none installed yet, a Linux one under Wine) leaves the system
+// biwa runs on; so does one that fails, which says why on its standard error, and biwa says so.
+const Target& CompilerTarget(const Options& options, const fs::path& build, std::ostream& err) {
+    const fs::path source = build / "target.c";
+    const fs::path macros = build / "target.txt";
+    if (!WriteIfChanged(source, "")) {
+        return kHost;
+    }
+    std::vector<std::string> command = {options.cc};
+    for (const auto word : std::views::split(options.cflags, ' ')) {
+        if (!std::ranges::empty(word)) {
+            command.emplace_back(word.begin(), word.end());
+        }
+    }
+    command.insert(command.end(), {"-E", "-dM", "-x", "c", GenericText(source), "-o", GenericText(macros)});
+    const Result<int> ran = platform::RunProgram(command);
+    const Result<std::string> text = ran && *ran == 0 ? ReadFileText(macros) : std::string();
+    std::error_code ec;
+    fs::remove(source, ec);
+    fs::remove(macros, ec);
+    if (!ran) {
+        return kHost;
+    }
+    if (*ran != 0 || !text) {
+        err << std::format("biwa build: {} did not say what it builds for; building for {}\n", options.cc, kHost.name);
+        return kHost;
+    }
+    return text->contains("#define _WIN32 ") ? kWindows : kLinux;
+}
+
 int Build(const Options& options, std::ostream& out, std::ostream& err) {
     Result<lift::Port> port = lift::ReadPort(options.port / "port.json");
     if (!port) {
@@ -333,6 +381,14 @@ int Build(const Options& options, std::ostream& out, std::ostream& err) {
     Result<std::uint64_t> title = ReadTitleId(options.work);
     if (!title) {
         return Report("build", title.error(), err);
+    }
+    const Target& system = CompilerTarget(options, options.work / "build", err);
+    if (!options.runtime_given && !options.runtime.empty() && &system != &kHost) {
+        return UsageError("build", kUsage,
+                          std::format("{} builds for {} and this biwa's runtime is for {}: give --runtime with the "
+                                      "biwa-runtime.rsp of a Biwa built for {} (or --runtime \"\" for lifted.a alone)",
+                                      options.cc, system.name, kHost.name, system.name),
+                          err);
     }
     std::vector<Lifted> lifted;
     for (const std::string& name : lift::ModuleNames()) {
@@ -416,7 +472,8 @@ int Build(const Options& options, std::ostream& out, std::ostream& err) {
                       .cxx = options.cxx,
                       .ar = options.ar,
                       .runtime = options.runtime,
-                      .executable = std::format("{:016X}{}", *title, kExecutableSuffix),
+                      .executable = std::format("{:016X}{}", *title, system.executable_suffix),
+                      .target = &system,
                       .debug_lifted = options.debug_lifted,
                       .cflags = options.cflags,
                       .arch_flags = options.arch_flags,
@@ -561,6 +618,7 @@ int RunBuild(Args args, std::ostream& out, std::ostream& err) {
             } else if (args[i] == "--runtime") {
                 // Absolute: Ninja runs in <work>/build, not where biwa was started.
                 options.runtime = fs::path(std::u8string(value.begin(), value.end()));
+                options.runtime_given = true;
                 if (!options.runtime.empty()) {
                     options.runtime = fs::absolute(options.runtime);
                 }

@@ -22,6 +22,16 @@ Each workflow configures, builds and runs the tests. Other presets: `win-release
 
 To build without running the tests, `cmake --build --preset <name>` after `cmake --preset <name>`. To build only `biwa` and the runtime, without the tests at all, use `linux-release-notests`, `win-release-notests` or `cross-release-notests` (`cmake --workflow --preset <name>`; the cross one needs no Wine), or configure any preset with `-DBIWA_BUILD_TESTS=OFF`.
 
+`biwa build` builds a game for the system its compiler builds for, so a `biwa` on Linux can build a Windows executable with llvm-mingw and a Windows build of the runtime:
+
+```
+cmake --workflow --preset linux-release-notests   # biwa for Linux
+cmake --workflow --preset cross-release-notests   # the runtime for Windows
+M=$BIWA_LLVM_MINGW/bin/x86_64-w64-mingw32
+build/linux-release-notests/bin/biwa build --cc $M-clang --cxx $M-clang++ --ar $M-llvm-ar \
+    --runtime build/cross-release-notests/lib/biwa-runtime.rsp <port> <work>
+```
+
 Linting (Linux) needs clang-format and clang-tidy 23.1.4, e.g. `pip install clang-format==23.1.4 clang-tidy==23.1.4`, which also brings `run-clang-tidy.py`:
 
 | What | Command |
