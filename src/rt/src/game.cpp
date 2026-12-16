@@ -5,13 +5,16 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -36,7 +39,7 @@ constexpr int kExitStopped = 3;
 constexpr std::uint64_t kReturn = 0xFFFF'FFFF'FFFF'F000;  // where the first module's entry returns to
 constexpr std::string_view kUsage =
     "usage: <game> [--interp] [--headless] [--present-mode fifo|mailbox|immediate] [--audio-dump <file.wav>]\n"
-    "              <work>\n";
+    "              [--stats] <work>\n";
 
 std::optional<gpu::PresentMode> PresentModeNamed(std::string_view name) {
     if (name == "fifo") {
@@ -125,6 +128,82 @@ class DeviceOutput final : public AudioOutput {
     std::unique_ptr<window::AudioDevice> device_;
 };
 
+// --stats: every 5 seconds, what the run did in them, on the error output: the frames presented
+// (the game's speed against the console's 60 a second), what the GPU device did (submissions, the
+// host time waiting for the last submission before the next, the pools' bytes copied in before
+// submissions and the time it took, the bytes copied back), and the audio clock's frames (200 a
+// second in real time) with the audio device's queue and the samples it dropped.
+class StatsReporter {
+   public:
+    StatsReporter(nvn::Nvn& graphics, const window::AudioDevice* device, std::ostream& err)
+        : graphics_(graphics), device_(device), err_(err), thread_([this] { Report(); }) {}
+    ~StatsReporter() {
+        {
+            const std::scoped_lock lock(mutex_);
+            stopping_ = true;
+        }
+        wake_.notify_all();
+        thread_.join();
+    }
+    StatsReporter(const StatsReporter&) = delete;
+    StatsReporter& operator=(const StatsReporter&) = delete;
+    StatsReporter(StatsReporter&&) = delete;
+    StatsReporter& operator=(StatsReporter&&) = delete;
+
+   private:
+    static constexpr std::chrono::seconds kEvery{5};
+
+    [[nodiscard]] gpu::Device::Stats GpuStats() const {
+        nvn::State& state = graphics_.state();
+        const std::scoped_lock lock(state.mutex);
+        return state.gpu ? state.gpu->stats() : gpu::Device::Stats{};
+    }
+
+    void Report() {
+        gpu::Device::Stats gpu_before = GpuStats();
+        std::uint64_t audio_before = AudioFramesRendered();
+        std::uint64_t dropped_before = device_ != nullptr ? device_->dropped() : 0;
+        auto before = std::chrono::steady_clock::now();
+        std::unique_lock lock(mutex_);
+        while (!wake_.wait_for(lock, kEvery, [this] { return stopping_; })) {
+            const auto now = std::chrono::steady_clock::now();
+            const double seconds = std::chrono::duration<double>(now - before).count();
+            const gpu::Device::Stats gpu_now = GpuStats();
+            const std::uint64_t audio_now = AudioFramesRendered();
+            const std::uint64_t dropped_now = device_ != nullptr ? device_->dropped() : 0;
+            const auto per_second = [&](std::uint64_t after, std::uint64_t earlier) {
+                return static_cast<double>(after - earlier) / seconds;
+            };
+            const double presents = per_second(gpu_now.presents, gpu_before.presents);
+            std::string line = std::format(
+                "biwa: stats: {:.1f} frames/s ({:.0f}% of 60); GPU: {:.1f} submissions/s, waiting {:.0f} ms/s for "
+                "the last, copying {:.0f} MB/s of pools in {:.0f} ms/s, {:.1f} MB/s back; audio: {:.1f} frames/s",
+                presents, presents * 100 / 60, per_second(gpu_now.submissions, gpu_before.submissions),
+                per_second(gpu_now.wait_ns, gpu_before.wait_ns) / 1e6,
+                per_second(gpu_now.pool_bytes_in, gpu_before.pool_bytes_in) / 1e6,
+                per_second(gpu_now.pool_copy_ns, gpu_before.pool_copy_ns) / 1e6,
+                per_second(gpu_now.bytes_back, gpu_before.bytes_back) / 1e6, per_second(audio_now, audio_before));
+            if (device_ != nullptr) {
+                line += std::format(", {} samples queued, {} dropped", device_->queued(), dropped_now - dropped_before);
+            }
+            line += '\n';
+            err_ << line << std::flush;
+            gpu_before = gpu_now;
+            audio_before = audio_now;
+            dropped_before = dropped_now;
+            before = now;
+        }
+    }
+
+    nvn::Nvn& graphics_;
+    const window::AudioDevice* const device_;
+    std::ostream& err_;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    bool stopping_ = false;  // guarded by mutex_
+    std::thread thread_;     // last: it reads the members above
+};
+
 }  // namespace
 
 int RunGame(const GameTables& tables, std::span<const std::string_view> args, std::ostream& err) {
@@ -132,6 +211,7 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
     bool headless = false;
     gpu::PresentMode present_mode = gpu::PresentMode::kFifo;
     std::filesystem::path audio_dump;
+    bool stats = false;
     std::filesystem::path work;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string_view arg = args[i];
@@ -139,6 +219,8 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
             interpret = true;
         } else if (arg == "--headless") {
             headless = true;
+        } else if (arg == "--stats") {
+            stats = true;
         } else if (const std::optional<gpu::PresentMode> mode =
                        arg == "--present-mode" && i + 1 < args.size() ? PresentModeNamed(args[i + 1]) : std::nullopt;
                    mode) {
@@ -192,9 +274,11 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
     // The game's audio output: the host's audio device unless the run is headless (opened before
     // the window: SDL's subsystems start one at a time), and a WAV file if one is given.
     AudioOutputs audio;
+    const window::AudioDevice* audio_device = nullptr;
     if (!headless) {
         Result<std::unique_ptr<window::AudioDevice>> device = window::AudioDevice::Open();
         if (device) {
+            audio_device = device->get();
             audio.Add(std::make_unique<DeviceOutput>(std::move(*device)));
         } else {
             err << std::format("biwa: {}; running without sound\n", device.error().message());
@@ -235,6 +319,10 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
     std::optional<WindowInput> input;
     if (shown) {
         input.emplace(kernel, *shown, err);
+    }
+    std::optional<StatsReporter> reporter;
+    if (stats) {
+        reporter.emplace(**graphics, audio_device, err);
     }
     Code code = tables.code;
     if (interpret) {

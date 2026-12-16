@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -2139,6 +2140,7 @@ void Device::Impl::Retire(std::uint64_t completed) {
                 SwapRedAndBlue(std::span(buffer.mapped + write.offset, write.size));
             }
             std::memcpy(write.pool->storage().data() + write.offset, buffer.mapped + write.offset, write.size);
+            stats.bytes_back += write.size;
         }
         core->vk.vkFreeCommandBuffers(core->device, command_pool, 1, &done.commands);
         retired = done.number;
@@ -2159,6 +2161,10 @@ struct ToSwapchain {
     VkSemaphore rendered = VK_NULL_HANDLE;
 };
 
+std::uint64_t Nanoseconds(std::chrono::steady_clock::duration duration) {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
+}
+
 // Device::Submit under the device's lock, ending with a presentation to the swapchain if any.
 Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shared_ptr<const CommandList>> lists,
                                    const ToSwapchain* present) {
@@ -2173,10 +2179,12 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
                                        .semaphoreCount = 1,
                                        .pSemaphores = &impl.timeline,
                                        .pValues = &last};
+        const auto waiting = std::chrono::steady_clock::now();
         if (const VkResult result = vk.vkWaitSemaphores(device, &wait, std::numeric_limits<std::uint64_t>::max());
             result != VK_SUCCESS) {
             return std::unexpected(VulkanError("vkWaitSemaphores", result));
         }
+        impl.stats.wait_ns += Nanoseconds(std::chrono::steady_clock::now() - waiting);
         impl.Retire(last);
     }
 
@@ -2187,13 +2195,16 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
         CollectPools(*list, seen, pools);
     }
     pools.erase(nullptr);  // a command naming no pool fails as it runs
+    const auto copying = std::chrono::steady_clock::now();
     for (Pool* const pool : pools) {
         Result<PoolBacking*> buffer = BufferOf(impl.core, *pool);
         if (!buffer) {
             return std::unexpected(std::move(buffer).error());
         }
         std::memcpy((*buffer)->mapped, pool->storage().data(), pool->storage().size());
+        impl.stats.pool_bytes_in += pool->storage().size();
     }
+    impl.stats.pool_copy_ns += Nanoseconds(std::chrono::steady_clock::now() - copying);
 
     const VkCommandBufferAllocateInfo allocate{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
                                                .commandPool = impl.command_pool,
@@ -2397,6 +2408,14 @@ Result<Device::Frame> Device::LastFrame() {
     }
     frame.texels.assign(pool->storage().begin(), pool->storage().end());
     return frame;
+}
+
+Device::Stats Device::stats() const {
+    const std::scoped_lock lock(impl_->mutex);
+    Stats stats = impl_->stats;
+    stats.submissions = impl_->submitted;
+    stats.presents = impl_->presents;
+    return stats;
 }
 
 std::uint64_t Device::submitted() const {
