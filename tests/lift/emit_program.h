@@ -36,6 +36,7 @@ inline constexpr std::uint64_t kBreaks = 0xD00;         // BRK #7
 inline constexpr std::uint64_t kUndefined = 0xD40;      // a word that is no instruction
 inline constexpr std::uint64_t kAddsThree = 0xE00;      // x0 += 1, x0 += 2
 inline constexpr std::uint64_t kFromCoverage = 0xE0C;   // in kAddsThree's FDE: x0 += 10, then back to its x0 += 2
+inline constexpr std::uint64_t kMaskedTable = 0xE20;    // w0 & 3 through kTableBytes: 1 + (w0 & 3), no CMP
 
 inline constexpr std::uint64_t kHook = 0x504;
 inline constexpr std::uint64_t kTableBytes = 0x1000;      // kTable's entries

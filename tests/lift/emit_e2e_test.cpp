@@ -339,6 +339,16 @@ TEST_F(EmitEndToEndTest, SwitchesOverAJumpTable) {
     entry = 4;
 }
 
+// A table bounded by the index's AND alone: every value of w0 & 3 runs lifted, as on the
+// interpreter.
+TEST_F(EmitEndToEndTest, SwitchesOverATableBoundedByAMask) {
+    for (const std::uint64_t x0 : {0u, 1u, 2u, 3u, 4u, 7u, 0xFFFFFFFEu}) {
+        const Outcome run = Compare(biwa::test::kMaskedTable, x0);
+        EXPECT_EQ(run.cpu.x[0], 1 + (x0 & 3));
+        EXPECT_EQ(run.counts.interpreted, 0u);
+    }
+}
+
 // An entry from coverage inside other code, which branches back to the code before it: lifted,
 // it runs from itself, as the interpreter does.
 TEST_F(EmitEndToEndTest, RunsAnEntryInsideOtherCodeFromItself) {

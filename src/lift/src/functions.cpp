@@ -29,6 +29,10 @@ constexpr std::size_t kMaxInstructions = std::size_t{1} << 20;
 // often set up well before the dispatch, outside a loop).
 constexpr std::uint64_t kSliceLength = 256;
 
+// The most entries a table bounded by a low-bit mask alone (no CMP) may have: a byte's values.
+// Clang bounds a switch over all values of a masked field (`switch (x & 3)`) by the AND alone.
+constexpr std::uint64_t kMaxMaskedEntries = 256;
+
 // What an instruction does to control flow.
 enum class Flow : std::uint8_t {
     kNext,
@@ -214,6 +218,29 @@ class Code {
             return {};
         }
         return module_.fdes[fde].landing_pads;
+    }
+
+    // Whether a direct branch (B, B.cond, CBZ, CBNZ, TBZ, TBNZ) in the FDE `at` lies in lands in
+    // (from, to]: code that reaches the instructions after `from` without running it. Also when
+    // `at` is in no FDE, which leaves nothing to scan.
+    [[nodiscard]] bool BranchesInto(std::uint64_t at, std::uint64_t from, std::uint64_t to) const {
+        const std::size_t fde = FdeOf(at);
+        if (fde == module_.fdes.size()) {
+            return true;
+        }
+        const Fde& range = module_.fdes[fde];
+        for (std::uint64_t a = range.begin; a < range.begin + range.size; a += 4) {
+            if (!Contains(a)) {
+                continue;
+            }
+            const std::uint32_t word = Word(a);
+            const Instruction insn = Classify(a64::Decode(word), word, a);
+            if ((insn.flow == Flow::kBranch || insn.flow == Flow::kConditional) && insn.target > from &&
+                insn.target <= to) {
+                return true;
+            }
+        }
+        return false;
     }
 
     [[nodiscard]] const Module& module() const { return module_; }
@@ -417,6 +444,7 @@ struct Root {
     std::optional<std::size_t> writer;
     unsigned reg = 0;
     std::uint64_t mask = ~std::uint64_t{0};
+    std::optional<std::size_t> masked_at;  // the last AND / UBFM #0 that narrowed `mask`
 };
 
 // The low-bit mask (2^k - 1) of an AND (immediate) or UBFM #0 that keeps the low bits, if it is one.
@@ -435,7 +463,7 @@ std::optional<std::uint64_t> LowBitsMask(const Insn& insn) {
 
 // Follows `reg` before slice[before] back through register copies and low-bit masks.
 Root Trace(const std::vector<Insn>& slice, std::size_t before, unsigned reg) {
-    Root root{.writer = std::nullopt, .reg = reg, .mask = ~std::uint64_t{0}};
+    Root root{.writer = std::nullopt, .reg = reg, .mask = ~std::uint64_t{0}, .masked_at = std::nullopt};
     for (int step = 0; step < 8; ++step) {
         root.writer = Writer(slice, before, root.reg);
         if (!root.writer) {
@@ -447,6 +475,9 @@ Root Trace(const std::vector<Insn>& slice, std::size_t before, unsigned reg) {
             root.reg = insn.Rm();
         } else if (const std::optional<std::uint64_t> mask = LowBitsMask(insn)) {
             root.reg = insn.Rn();
+            if ((root.mask & *mask) != root.mask) {
+                root.masked_at = root.writer;
+            }
             root.mask &= *mask;
         } else {
             // Data processing on W registers clears the upper half.
@@ -517,6 +548,30 @@ std::optional<std::uint64_t> Bound(const std::vector<Insn>& slice, std::size_t l
     return imm + extra;
 }
 
+// A table bounded by a mask alone: the index is a low-bit AND (or UBFM #0) of another value, with
+// no CMP, so 2^k entries. Only a contiguous low-bit mask of at most kMaxMaskedEntries entries
+// counts. The count, and the slice index of the mask's instruction (which must run before the
+// load on every path: MatchJumpTable checks that nothing branches past it).
+struct MaskedBound {
+    std::uint64_t count = 0;
+    std::size_t mask = 0;
+};
+
+std::optional<MaskedBound> MaskBound(const std::vector<Insn>& slice, std::size_t load, unsigned index) {
+    if (index == 31) {
+        return std::nullopt;  // XZR: no table index
+    }
+    const Root root = Trace(slice, load, index);
+    if (!root.masked_at) {
+        return std::nullopt;
+    }
+    const std::uint64_t mask = root.mask;
+    if ((mask & (mask + 1)) != 0 || mask >= kMaxMaskedEntries) {
+        return std::nullopt;
+    }
+    return MaskedBound{.count = mask + 1, .mask = *root.masked_at};
+}
+
 // The jump table behind the BR at `at`, by a backward slice over Clang's patterns: a target
 // computed as base + (entry << shift) from an entry loaded from table + index * size.
 std::optional<JumpTable> MatchJumpTable(const Code& code, std::uint64_t at) {
@@ -564,7 +619,14 @@ std::optional<JumpTable> MatchJumpTable(const Code& code, std::uint64_t at) {
         }
         const std::optional<std::uint64_t> table = Constant(slice, *load, ldr.Rn());
         const std::optional<std::uint64_t> base = Constant(slice, *add, base_reg);
-        const std::optional<std::uint64_t> count = Bound(slice, *load, ldr.Rm());
+        std::optional<std::uint64_t> count = Bound(slice, *load, ldr.Rm());
+        if (!count) {
+            // No CMP: a mask may bound it, when no branch lands between the mask and the BR.
+            const std::optional<MaskedBound> masked = MaskBound(slice, *load, ldr.Rm());
+            if (masked && !code.BranchesInto(at, slice[masked->mask].at, at)) {
+                count = masked->count;
+            }
+        }
         if (!table || !base || !count || *count == 0 || *count > 0x10000) {
             continue;
         }
