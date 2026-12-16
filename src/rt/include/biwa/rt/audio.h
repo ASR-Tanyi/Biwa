@@ -51,6 +51,8 @@ class AudioSource {
 // rendered at once. A source removed renders no more frames once this returns.
 void AddAudioSource(AudioSource* source);
 void RemoveAudioSource(AudioSource* source);
+// The audio frames the clock has rendered so far, for a run's statistics.
+std::uint64_t AudioFramesRendered();
 
 class AudioOutput {
    public:

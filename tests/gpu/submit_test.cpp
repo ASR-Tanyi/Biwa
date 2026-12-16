@@ -98,6 +98,11 @@ TEST_F(SubmitTest, ClearsAndReadsBackExactly) {
         EXPECT_EQ(Texel(kReadback + (4 * i)), kRedTexel) << i;
     }
     EXPECT_EQ(Texel(kReadback + 64), 0U);  // past the copy
+    const Device::Stats stats = device_->stats();
+    EXPECT_EQ(stats.submissions, 1U);
+    EXPECT_EQ(stats.presents, 0U);
+    EXPECT_EQ(stats.pool_bytes_in, storage_.size());  // the whole pool, before the submission
+    EXPECT_EQ(stats.bytes_back, 64U);                 // the texels copied out
     EXPECT_EQ(device_->WaitFor(number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kAlreadyDone);
     EXPECT_EQ(device_->WaitFor(2, kForever).error().code(), Errc::kInvalidArgument);
 

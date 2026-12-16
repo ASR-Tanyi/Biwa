@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -34,6 +35,7 @@ std::mutex g_sources_changing;
 std::mutex g_clock_mutex;
 std::condition_variable g_clock_wake;
 std::vector<AudioSource*> g_sources;
+std::atomic<std::uint64_t> g_frames_rendered = 0;
 bool g_clock_stopping = false;
 std::thread g_clock;
 
@@ -70,6 +72,7 @@ void Clock() {
             return;
         }
         next += kFrame;
+        g_frames_rendered.fetch_add(1, std::memory_order_relaxed);
         std::ranges::fill(mix, 0.0F);
         bool output = false;
         for (AudioSource* source : g_sources) {
@@ -129,6 +132,8 @@ void InstallAudioOutput(AudioOutput* output) {
     const std::scoped_lock lock(g_mutex);
     g_output = output;
 }
+
+std::uint64_t AudioFramesRendered() { return g_frames_rendered.load(std::memory_order_relaxed); }
 
 void AddAudioSource(AudioSource* source) {
     const std::scoped_lock changing(g_sources_changing);

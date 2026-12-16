@@ -176,6 +176,7 @@ TEST(AudioClockTest, SumsItsSourcesEveryFiveMillisecondsAndWritesFramesSomeSourc
     Constant silent(5, 5, false);  // renders, outputs nothing
     Constant a(100, -200, true);
     Constant b(1000, 1000, true);
+    const std::uint64_t frames_before = biwa::rt::AudioFramesRendered();
     const auto start = std::chrono::steady_clock::now();
     biwa::rt::AddAudioSource(&silent);
     biwa::rt::AddAudioSource(&a);
@@ -197,6 +198,7 @@ TEST(AudioClockTest, SumsItsSourcesEveryFiveMillisecondsAndWritesFramesSomeSourc
     EXPECT_EQ(frames.back().front(), 1100);
     EXPECT_EQ(frames.back().back(), 800);
     EXPECT_EQ(silent.after.load(), silent.rendered.load());  // each frame's after ran, once
+    EXPECT_EQ(biwa::rt::AudioFramesRendered() - frames_before, static_cast<std::uint64_t>(silent.rendered.load()));
     // Removed: no more frames.
     const int rendered = a.rendered.load();
     std::this_thread::sleep_for(std::chrono::milliseconds(20));

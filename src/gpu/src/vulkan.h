@@ -249,6 +249,7 @@ struct Device::Impl {
     std::uint64_t display_height = 0;
     std::uint64_t last_present = 0;
     std::uint64_t presents = 0;
+    Device::Stats stats;  // all but submissions and presents, kept above
 
     // With a surface: its swapchain, made at the first presentation and again when the window's
     // size or the texture's colour encoding changes, or the surface says it is out of date.

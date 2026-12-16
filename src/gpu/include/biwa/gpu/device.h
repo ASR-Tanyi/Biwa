@@ -119,6 +119,19 @@ class Device {
     // alone, and no texels).
     Result<Frame> LastFrame();
 
+    // What the device has done so far, for a run's statistics: submissions and presentations, the
+    // pools' bytes copied in before submissions and the host time that took, the host time spent
+    // waiting for the last submission before the next, and the bytes the GPU wrote copied back.
+    struct Stats {
+        std::uint64_t submissions = 0;
+        std::uint64_t presents = 0;
+        std::uint64_t pool_bytes_in = 0;
+        std::uint64_t pool_copy_ns = 0;
+        std::uint64_t wait_ns = 0;
+        std::uint64_t bytes_back = 0;
+    };
+    [[nodiscard]] Stats stats() const;
+
     struct Impl;  // in src/gpu/src/vulkan.h
 
    private:
