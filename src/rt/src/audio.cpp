@@ -3,7 +3,10 @@
 
 #include "biwa/rt/audio.h"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -12,15 +15,82 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <thread>
 #include <utility>
+#include <vector>
 
 #include "biwa/core/error.h"
+#include "services/audio_dsp.h"
 
 namespace biwa::rt {
 namespace {
 
 std::mutex g_mutex;
 AudioOutput* g_output = nullptr;  // guarded by g_mutex
+
+// The audio clock. Adding and removing sources one at a time (g_sources_changing) starts and stops
+// its thread; g_clock_mutex guards the sources and is held while they render a frame.
+std::mutex g_sources_changing;
+std::mutex g_clock_mutex;
+std::condition_variable g_clock_wake;
+std::vector<AudioSource*> g_sources;
+bool g_clock_stopping = false;
+std::thread g_clock;
+
+// Stops the clock at exit if sources are left (a run that ends without closing them).
+struct ClockAtExit {
+    ClockAtExit() = default;
+    ClockAtExit(const ClockAtExit&) = delete;
+    ClockAtExit& operator=(const ClockAtExit&) = delete;
+    ClockAtExit(ClockAtExit&&) = delete;
+    ClockAtExit& operator=(ClockAtExit&&) = delete;
+    ~ClockAtExit() {
+        {
+            const std::scoped_lock lock(g_clock_mutex);
+            g_clock_stopping = true;
+        }
+        g_clock_wake.notify_all();
+        if (g_clock.joinable()) {
+            g_clock.join();
+        }
+    }
+} g_clock_at_exit;
+
+void Clock() {
+    constexpr auto kFrame =
+        std::chrono::nanoseconds(std::uint64_t{kAudioFrameSamples} * 1'000'000'000 / kAudioSampleRate);
+    auto next = std::chrono::steady_clock::now() + kFrame;
+    std::vector<float> mix(std::size_t{kAudioFrameSamples} * kAudioChannels);
+    std::vector<std::int16_t> pcm(mix.size());
+    std::vector<std::function<void()>> after;
+    std::unique_lock lock(g_clock_mutex);
+    while (true) {
+        g_clock_wake.wait_until(lock, next, [] { return g_clock_stopping; });
+        if (g_clock_stopping) {
+            return;
+        }
+        next += kFrame;
+        std::ranges::fill(mix, 0.0F);
+        bool output = false;
+        for (AudioSource* source : g_sources) {
+            AudioFrame frame = source->RenderAudioFrame(mix);
+            output = output || frame.output;
+            if (frame.after) {
+                after.push_back(std::move(frame.after));
+            }
+        }
+        lock.unlock();
+        if (output) {
+            std::ranges::transform(mix, pcm.begin(), audio::ToPcm16);
+            WriteAudio(pcm);
+        }
+        for (const std::function<void()>& done : after) {
+            done();
+        }
+        after.clear();
+        lock.lock();
+    }
+}
 
 constexpr std::uint32_t kBytesPerSample = 2;
 constexpr std::uint32_t kHeaderSize = 44;
@@ -58,6 +128,33 @@ std::array<std::byte, kHeaderSize> WavHeader(std::uint32_t data) {
 void InstallAudioOutput(AudioOutput* output) {
     const std::scoped_lock lock(g_mutex);
     g_output = output;
+}
+
+void AddAudioSource(AudioSource* source) {
+    const std::scoped_lock changing(g_sources_changing);
+    {
+        const std::scoped_lock lock(g_clock_mutex);
+        g_sources.push_back(source);
+        g_clock_stopping = false;
+    }
+    if (!g_clock.joinable()) {
+        g_clock = std::thread(Clock);
+    }
+}
+
+void RemoveAudioSource(AudioSource* source) {
+    const std::scoped_lock changing(g_sources_changing);
+    bool last = false;
+    {
+        const std::scoped_lock lock(g_clock_mutex);
+        std::erase(g_sources, source);
+        last = g_sources.empty();
+        g_clock_stopping = last;
+    }
+    if (last && g_clock.joinable()) {
+        g_clock_wake.notify_all();
+        g_clock.join();
+    }
 }
 
 void WriteAudio(std::span<const std::int16_t> frames) {

@@ -66,6 +66,29 @@ Stereo Downmix(const std::array<float, 6>& surround, const std::array<float, 4>&
             .right = (surround[1] * coefficients[0]) + shared + (surround[5] * coefficients[3])};
 }
 
+void ResampleStereo(std::span<const float> from, Stereo& last, std::span<float> to) {
+    const std::size_t in = from.size() / 2;
+    const std::size_t out = to.size() / 2;
+    if (in == 0 || out == 0) {
+        return;
+    }
+    // Sample i of `from` is at position i + 1; `last` at 0.
+    const auto at = [&](std::size_t i, std::size_t channel) {
+        return i == 0 ? (channel == 0 ? last.left : last.right) : from[((i - 1) * 2) + channel];
+    };
+    for (std::size_t k = 0; k < out; ++k) {
+        const double position = static_cast<double>(k + 1) * static_cast<double>(in) / static_cast<double>(out);
+        const auto whole = std::min(static_cast<std::size_t>(position), in);
+        const auto t = static_cast<float>(position - static_cast<double>(whole));
+        for (std::size_t c = 0; c < 2; ++c) {
+            const float a = at(whole, c);
+            const float b = whole < in ? at(whole + 1, c) : a;
+            to[(k * 2) + c] += a + ((b - a) * t);
+        }
+    }
+    last = {.left = from[(in - 1) * 2], .right = from[((in - 1) * 2) + 1]};
+}
+
 std::int16_t ToPcm16(float sample) {
     if (!(sample == sample)) {  // NaN
         return 0;

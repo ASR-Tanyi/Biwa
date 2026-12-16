@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
-// audren:u's sample arithmetic (DSP-ADPCM decoding, ramped mixing, the 5.1 down-mix, 16-bit
-// conversion) and the WAV file the audio output can go to. The whole renderer is tested end to end
-// by guest.services (tests/guest/services_main.c), whose output is checked sample by sample.
+// The audio services' sample arithmetic (DSP-ADPCM decoding, ramped mixing, the 5.1 down-mix,
+// resampling, 16-bit conversion), the audio clock that sums the sources each frame, and the WAV
+// file the audio output can go to. The renderer and audio outs are tested end to end by
+// guest.services (tests/guest/services_main.c), whose output is checked sample by sample.
 
 #include "biwa/rt/audio.h"
 
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -18,7 +21,10 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <mutex>
+#include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "services/audio_dsp.h"
@@ -103,6 +109,20 @@ TEST(DownmixTest, FoldsFivePointOneToStereoByItsCoefficients) {
     EXPECT_FLOAT_EQ(front.right, 2);
 }
 
+TEST(ResampleTest, InterpolatesStereoSamplesFromTheOneBefore) {
+    const std::vector<float> from = {10, 20, 30, 40};  // two samples
+    audio::Stereo last{};
+    std::vector<float> to(8, 1.0F);  // four, added into
+    audio::ResampleStereo(from, last, to);
+    EXPECT_EQ(to, (std::vector<float>{6, 11, 11, 21, 21, 31, 31, 41}));
+    EXPECT_EQ(last.left, 30);
+    EXPECT_EQ(last.right, 40);
+    std::vector<float> steady(std::size_t{240} * 2);  // 160 samples of 32 kHz as 240 of 48 kHz
+    last = {.left = 7, .right = 7};
+    audio::ResampleStereo(std::vector<float>(std::size_t{160} * 2, 7.0F), last, steady);
+    EXPECT_EQ(steady, std::vector<float>(std::size_t{240} * 2, 7.0F));
+}
+
 TEST(Pcm16Test, RoundsAndClampsAndSilencesNotANumber) {
     EXPECT_EQ(audio::ToPcm16(1.4F), 1);
     EXPECT_EQ(audio::ToPcm16(-2.6F), -3);
@@ -110,6 +130,77 @@ TEST(Pcm16Test, RoundsAndClampsAndSilencesNotANumber) {
     EXPECT_EQ(audio::ToPcm16(-40000.0F), -32768);
     EXPECT_EQ(audio::ToPcm16(std::numeric_limits<float>::infinity()), 32767);
     EXPECT_EQ(audio::ToPcm16(std::numeric_limits<float>::quiet_NaN()), 0);
+}
+
+class Capture final : public biwa::rt::AudioOutput {
+   public:
+    void Write(std::span<const std::int16_t> frames) override {
+        const std::scoped_lock lock(mutex_);
+        frames_.emplace_back(frames.begin(), frames.end());
+    }
+    std::vector<std::vector<std::int16_t>> frames() {
+        const std::scoped_lock lock(mutex_);
+        return frames_;
+    }
+
+   private:
+    std::mutex mutex_;
+    std::vector<std::vector<std::int16_t>> frames_;
+};
+
+class Constant final : public biwa::rt::AudioSource {
+   public:
+    Constant(float left, float right, bool output) : left_(left), right_(right), output_(output) {}
+    biwa::rt::AudioFrame RenderAudioFrame(std::span<float> mix) override {
+        rendered.fetch_add(1);
+        if (output_) {
+            for (std::size_t k = 0; k < mix.size(); k += 2) {
+                mix[k] += left_;
+                mix[k + 1] += right_;
+            }
+        }
+        return {.output = output_, .after = [this] { after.fetch_add(1); }};
+    }
+    std::atomic<int> rendered = 0;
+    std::atomic<int> after = 0;
+
+   private:
+    float left_;
+    float right_;
+    bool output_;
+};
+
+TEST(AudioClockTest, SumsItsSourcesEveryFiveMillisecondsAndWritesFramesSomeSourceOutputs) {
+    Capture capture;
+    biwa::rt::InstallAudioOutput(&capture);
+    Constant silent(5, 5, false);  // renders, outputs nothing
+    Constant a(100, -200, true);
+    Constant b(1000, 1000, true);
+    const auto start = std::chrono::steady_clock::now();
+    biwa::rt::AddAudioSource(&silent);
+    biwa::rt::AddAudioSource(&a);
+    biwa::rt::AddAudioSource(&b);
+    while (capture.frames().size() < 3 && std::chrono::steady_clock::now() - start < std::chrono::seconds(10)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    biwa::rt::RemoveAudioSource(&b);
+    biwa::rt::RemoveAudioSource(&a);
+    biwa::rt::RemoveAudioSource(&silent);
+    biwa::rt::InstallAudioOutput(nullptr);
+    const std::vector<std::vector<std::int16_t>> frames = capture.frames();
+    ASSERT_GE(frames.size(), 3U);
+    EXPECT_GE(elapsed, std::chrono::milliseconds(14));  // the third frame comes 15 ms after the start
+    for (const std::vector<std::int16_t>& frame : frames) {
+        ASSERT_EQ(frame.size(), std::size_t{biwa::rt::kAudioFrameSamples} * 2);
+    }
+    EXPECT_EQ(frames.back().front(), 1100);
+    EXPECT_EQ(frames.back().back(), 800);
+    EXPECT_EQ(silent.after.load(), silent.rendered.load());  // each frame's after ran, once
+    // Removed: no more frames.
+    const int rendered = a.rendered.load();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(a.rendered.load(), rendered);
 }
 
 template <class T>
