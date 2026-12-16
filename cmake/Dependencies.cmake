@@ -63,10 +63,11 @@ set(CAPSTONE_BUILD_CSTOOL OFF CACHE BOOL "" FORCE)
 set(CAPSTONE_INSTALL OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(capstone)
 
-# SDL 2.32.10: the game's window, its Vulkan surface, and the keyboard and mouse the runtime reads as
-# a controller (src/window). Built static, with only what that needs: video, events and the
-# Vulkan surface; no audio, rendering, joysticks or haptics. On Linux, where Biwa only runs tests,
-# just the offscreen and dummy video drivers.
+# SDL 2.32.10: the game's window, its Vulkan surface, the keyboard and mouse the runtime reads as a
+# controller, and the audio device (src/window). Built static, with only what that needs: video,
+# events, the Vulkan surface and audio; no rendering, joysticks or haptics. Audio on Windows through
+# WASAPI (WinMM as SDL's fallback). On Linux, where Biwa only runs tests, just the offscreen and
+# dummy video drivers and the dummy audio driver.
 FetchContent_Declare(sdl2
     URL https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
     URL_HASH SHA256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
@@ -78,7 +79,7 @@ set(SDL_TEST OFF CACHE BOOL "" FORCE)
 set(SDL2_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
 set(SDL2_DISABLE_SDL2MAIN ON CACHE BOOL "" FORCE)
 set(SDL_WERROR OFF CACHE BOOL "" FORCE)
-foreach(subsystem AUDIO RENDER JOYSTICK HAPTIC HIDAPI POWER SENSOR LOCALE MISC)
+foreach(subsystem RENDER JOYSTICK HAPTIC HIDAPI POWER SENSOR LOCALE MISC)
     set(SDL_${subsystem} OFF CACHE BOOL "" FORCE)
 endforeach()
 set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
@@ -86,8 +87,11 @@ set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
 set(SDL_DIRECTX OFF CACHE BOOL "" FORCE)
 set(SDL_RENDER_D3D OFF CACHE BOOL "" FORCE)
 set(SDL_VULKAN ON CACHE BOOL "" FORCE)
+set(SDL_AUDIO ON CACHE BOOL "" FORCE)
+set(SDL_DISKAUDIO OFF CACHE BOOL "" FORCE)
 if(NOT WIN32)
-    foreach(driver X11 WAYLAND KMSDRM VIVANTE RPI)
+    foreach(driver X11 WAYLAND KMSDRM VIVANTE RPI
+            ALSA JACK ESD PIPEWIRE PULSEAUDIO ARTS NAS SNDIO OSS FUSIONSOUND LIBSAMPLERATE)
         set(SDL_${driver} OFF CACHE BOOL "" FORCE)
     endforeach()
 endif()

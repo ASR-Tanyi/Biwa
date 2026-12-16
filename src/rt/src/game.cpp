@@ -23,6 +23,7 @@
 #include "biwa/rt/loader.h"
 #include "biwa/rt/nvn.h"
 #include "biwa/rt/report.h"
+#include "biwa/window/audio.h"
 #include "biwa/window/window.h"
 #include "nvn/state.h"
 #include "services/services.h"
@@ -114,6 +115,16 @@ class AudioOutputs final : public AudioOutput {
     std::vector<std::unique_ptr<AudioOutput>> outputs_;
 };
 
+// The host's audio device as an audio output: what the game outputs is played.
+class DeviceOutput final : public AudioOutput {
+   public:
+    explicit DeviceOutput(std::unique_ptr<window::AudioDevice> device) : device_(std::move(device)) {}
+    void Write(std::span<const std::int16_t> frames) override { device_->Queue(frames); }
+
+   private:
+    std::unique_ptr<window::AudioDevice> device_;
+};
+
 }  // namespace
 
 int RunGame(const GameTables& tables, std::span<const std::string_view> args, std::ostream& err) {
@@ -178,6 +189,24 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
     if (Status loaded = LoadModules(kernel, tables.modules, files, tables.patches); !loaded) {
         return fail(loaded.error());
     }
+    // The game's audio output: the host's audio device unless the run is headless (opened before
+    // the window: SDL's subsystems start one at a time), and a WAV file if one is given.
+    AudioOutputs audio;
+    if (!headless) {
+        Result<std::unique_ptr<window::AudioDevice>> device = window::AudioDevice::Open();
+        if (device) {
+            audio.Add(std::make_unique<DeviceOutput>(std::move(*device)));
+        } else {
+            err << std::format("biwa: {}; running without sound\n", device.error().message());
+        }
+    }
+    if (!audio_dump.empty()) {
+        Result<std::unique_ptr<WavFile>> created = WavFile::Create(audio_dump);
+        if (!created) {
+            return fail(created.error());
+        }
+        audio.Add(std::move(*created));
+    }
     // The window, unless the run is headless or the host has no display (frames are then kept as
     // the GPU's last frame, as tests read them).
     std::unique_ptr<window::Window> shown;
@@ -202,15 +231,6 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
                              .create = [surface_of](void* instance) { return surface_of->CreateSurface(instance); },
                              .size = [surface_of] { return surface_of->size(); }},
             .present_mode = present_mode};
-    }
-    // The game's audio output: into a WAV file if one is given.
-    AudioOutputs audio;
-    if (!audio_dump.empty()) {
-        Result<std::unique_ptr<WavFile>> created = WavFile::Create(audio_dump);
-        if (!created) {
-            return fail(created.error());
-        }
-        audio.Add(std::move(*created));
     }
     std::optional<WindowInput> input;
     if (shown) {
