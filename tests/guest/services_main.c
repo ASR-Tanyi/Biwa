@@ -353,6 +353,99 @@ static uint32_t Renderer(uint32_t sm) {
     return 0;
 }
 
+// audout:u: its one output, an audio out opened on it (stereo, 48 kHz, PCM16, stopped), two
+// buffers appended (300 then 200 samples of 1000 left, -1000 right) and played once started, each
+// released in order with the buffer event signalled, the played count and the queue as they end.
+// The output follows the renderer's in the dump, checked by check_audio.cmake.
+enum { kOutFirst = 300, kOutSecond = 200 };
+static int16_t pcm[(kOutFirst + kOutSecond) * 2] __attribute__((aligned(0x40)));
+static uint64_t out_buffers[2][5] __attribute__((aligned(0x40)));  // AudioOutBuffer
+static uint8_t names[0x100];
+static uint64_t released[4];
+
+static uint32_t AudioOut(uint32_t sm) {
+    const Req plain = {.type = kCmifRequest};
+    const uint32_t audout = GetService(sm, "audout:u");
+    CHECK(230, audout != 0);
+    Req list = {.type = kCmifRequest, .nb = 1};
+    list.b[0] = (Buf){(uint64_t)names, sizeof names};
+    Reply reply = CallCmif(audout, &list, 0, 0, 0, 4);
+    CHECK(231, reply.result == kSuccess && Get32(reply.out) == 1 && __builtin_memcmp(names, "DeviceOut", 10) == 0);
+    __builtin_memset(names, 0, sizeof names);  // the default output: no name
+    static uint8_t name_out[0x100];
+    uint8_t open_in[0x10] = {0};
+    Put32(open_in, 48000);
+    open_in[4] = 2;         // two channels
+    Put64(open_in + 8, 0);  // the ARUID
+    Req open = {.type = kCmifRequest, .send_pid = 1, .ncopies = 1, .na = 1, .nb = 1};
+    open.copies[0] = 0xFFFF8001;  // the process
+    open.a[0] = (Buf){(uint64_t)names, sizeof names};
+    open.b[0] = (Buf){(uint64_t)name_out, sizeof name_out};
+    reply = CallCmif(audout, &open, 1, open_in, sizeof open_in, 16);
+    CHECK(232, reply.result == kSuccess && reply.nmoves == 1 && __builtin_memcmp(name_out, "DeviceOut", 10) == 0);
+    CHECK(233, Get32(reply.out) == 48000 && Get32(reply.out + 4) == 2 && Get32(reply.out + 8) == 2 &&
+                   Get32(reply.out + 12) == 1);  // 48 kHz, stereo, PCM16, stopped
+    const uint32_t out = reply.moves[0];
+    reply = CallCmif(out, &plain, 4, 0, 0, 0);
+    CHECK(234, reply.result == kSuccess && reply.ncopies == 1);
+    const uint32_t event = reply.copies[0];
+
+    for (uint32_t i = 0; i < kOutFirst + kOutSecond; ++i) {
+        pcm[i * 2] = 1000;
+        pcm[(i * 2) + 1] = -1000;
+    }
+    for (uint32_t i = 0; i < 2; ++i) {
+        const uint32_t samples = i == 0 ? kOutFirst : kOutSecond;
+        out_buffers[i][1] = (uint64_t)(pcm + (i == 0 ? 0 : kOutFirst * 2));
+        out_buffers[i][2] = samples * 4;
+        out_buffers[i][3] = samples * 4;
+        Req append = {.type = kCmifRequest, .na = 1};
+        append.a[0] = (Buf){(uint64_t)out_buffers[i], sizeof out_buffers[i]};
+        const uint64_t tag = (uint64_t)out_buffers[i];
+        CHECK(235, CallCmif(out, &append, 3, &tag, 8, 0).result == kSuccess);
+    }
+    reply = CallCmif(out, &plain, 9, 0, 0, 4);
+    CHECK(236, reply.result == kSuccess && Get32(reply.out) == 2);
+    const uint64_t first = (uint64_t)out_buffers[0];
+    reply = CallCmif(out, &plain, 6, &first, 8, 1);
+    CHECK(237, reply.result == kSuccess && reply.out[0] == 1);
+    reply = CallCmif(out, &plain, 0, 0, 0, 4);
+    CHECK(238, reply.result == kSuccess && Get32(reply.out) == 1);  // stopped
+
+    // Started: both play out, released in order.
+    CHECK(239, CallCmif(out, &plain, 1, 0, 0, 0).result == kSuccess);
+    uint32_t count = 0;
+    uint64_t tags[2] = {0};
+    for (uint32_t waits = 0; count < 2; ++waits) {
+        CHECK(240, waits < 100 && WaitFor(event, 1000000000LL) == kSuccess && ResetSignal(event) == kSuccess);
+        Req get = {.type = kCmifRequest, .nb = 1};
+        get.b[0] = (Buf){(uint64_t)released, sizeof released};
+        reply = CallCmif(out, &get, 5, 0, 0, 4);
+        CHECK(241, reply.result == kSuccess && count + Get32(reply.out) <= 2);
+        for (uint32_t i = 0; i < Get32(reply.out); ++i) {
+            tags[count++] = released[i];
+        }
+    }
+    CHECK(242, tags[0] == (uint64_t)out_buffers[0] && tags[1] == (uint64_t)out_buffers[1]);
+    reply = CallCmif(out, &plain, 10, 0, 0, 8);
+    uint64_t played = 0;
+    __builtin_memcpy(&played, reply.out, 8);
+    CHECK(243, reply.result == kSuccess && played == kOutFirst + kOutSecond);
+    reply = CallCmif(out, &plain, 9, 0, 0, 4);
+    CHECK(244, reply.result == kSuccess && Get32(reply.out) == 0);
+    reply = CallCmif(out, &plain, 6, &first, 8, 1);
+    CHECK(245, reply.result == kSuccess && reply.out[0] == 0);
+    const float half = 0.5F;
+    CHECK(246, CallCmif(out, &plain, 12, &half, 4, 0).result == kSuccess);
+    reply = CallCmif(out, &plain, 13, 0, 0, 4);
+    CHECK(247, reply.result == kSuccess && Get32(reply.out) == 0x3F000000);
+    CHECK(248, CallCmif(out, &plain, 2, 0, 0, 0).result == kSuccess);
+    reply = CallCmif(out, &plain, 0, 0, 0, 4);
+    CHECK(249, reply.result == kSuccess && Get32(reply.out) == 1);
+    CHECK(250, CloseHandle(event) == kSuccess && CloseHandle(out) == kSuccess && CloseHandle(audout) == kSuccess);
+    return 0;
+}
+
 int main(void) {
     const Req plain = {.type = kCmifRequest};
     const Pair sm = ConnectToNamedPort("sm:");
@@ -702,5 +795,9 @@ int main(void) {
     }
     CHECK(172, UnmapShared(fonts, at, kFontMemorySize) == kSuccess && CloseHandle(fonts) == kSuccess &&
                    CloseHandle(pl) == kSuccess);
-    return Renderer(sm.value);
+    const uint32_t rendered = Renderer(sm.value);
+    if (rendered != 0) {
+        return rendered;
+    }
+    return AudioOut(sm.value);
 }
