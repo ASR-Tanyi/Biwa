@@ -26,8 +26,11 @@ set(CMAKE_CXX_FLAGS_INIT "-march=x86-64-v3 -gcodeview")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-static -Wl,--pdb=")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "-Wl,--pdb=")
 
-# Cross builds run their tests under Wine.
+# Cross builds run their tests under Wine; a build without tests needs none (the top
+# CMakeLists.txt asks for it when the tests are built).
 if(NOT CMAKE_HOST_WIN32)
-    find_program(BIWA_WINE NAMES wine64 wine PATHS /usr/lib/wine REQUIRED)
-    set(CMAKE_CROSSCOMPILING_EMULATOR ${BIWA_WINE})
+    find_program(BIWA_WINE NAMES wine64 wine PATHS /usr/lib/wine)
+    if(BIWA_WINE)
+        set(CMAKE_CROSSCOMPILING_EMULATOR ${BIWA_WINE})
+    endif()
 endif()

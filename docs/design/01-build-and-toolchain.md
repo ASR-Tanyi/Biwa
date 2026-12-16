@@ -111,6 +111,7 @@ The runtime library and its headers are built from this repository (later shippe
   - `win-release` natively on a `windows-2025` runner (llvm-mingw and Ninja downloaded and checked by SHA-256);
   - `lint`.
 - The cross presets (the Windows build made on Linux, tests under Wine) are for local checks only: CI builds and tests Windows natively.
+- `linux-release-notests`, `win-release-notests` and `cross-release-notests` build `biwa` and the runtime without the tests (`BIWA_BUILD_TESTS=OFF`), for building games rather than checking Biwa; a cross build without tests needs no Wine.
 - When every job passes on `main`, a last job replaces the **`dev` pre-release** with `biwa-dev-windows-x64.tar.zst` and `biwa-dev-linux-x64.tar.zst`: `biwa`, the test programs, PDBs on Windows, the licence and the commit. The Linux build links libc++ statically, so it needs only glibc.
 - Each preset has a workflow, so CI and a local check run the same command: `cmake --workflow --preset <name>`.
 
