@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
-// The keyboard and mouse as a controller, and the window on SDL's offscreen video driver (no
-// display; the Vulkan surface needs a real one).
+// The keyboard and mouse as a controller, the window on SDL's offscreen video driver (no display;
+// the Vulkan surface needs a real one), and the audio device on SDL's dummy audio driver.
 
 #include "biwa/window/window.h"
 
@@ -15,9 +15,13 @@
 #include <initializer_list>
 #include <memory>
 #include <thread>
+#include <vector>
+
+#include "biwa/window/audio.h"
 
 namespace {
 
+using biwa::window::AudioDevice;
 using biwa::window::MapInput;
 using biwa::window::Pad;
 namespace button = biwa::window::button;
@@ -84,6 +88,35 @@ TEST(WindowTest, OpensReportsItsSizeAndCloses) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     EXPECT_TRUE((*window)->closed());
+}
+
+// The audio device on SDL's dummy driver, which plays nothing but takes what is queued at the
+// device's pace.
+TEST(AudioDeviceTest, QueuesWhatItIsGivenAndDropsWhatWouldWaitTooLong) {
+    SDL_SetHint(SDL_HINT_AUDIODRIVER, "dummy");
+    auto device = AudioDevice::Open();
+    ASSERT_TRUE(device.has_value()) << device.error().message();
+    const std::vector<std::int16_t> frame(std::size_t{240} * AudioDevice::kChannels, 1000);  // an audio frame
+    (*device)->Queue(frame);
+    EXPECT_LE((*device)->queued(), 240U);
+    EXPECT_EQ((*device)->dropped(), 0U);
+    // Five seconds' worth at once: the queue keeps at most kMaxQueued, the rest is dropped.
+    for (int i = 0; i < 1000; ++i) {
+        (*device)->Queue(frame);
+        EXPECT_LE((*device)->queued(), AudioDevice::kMaxQueued);
+    }
+    EXPECT_GT((*device)->dropped(), 0U);
+    EXPECT_EQ((*device)->dropped() % 240, 0U);  // whole frames
+    device->reset();
+    SDL_SetHint(SDL_HINT_AUDIODRIVER, nullptr);
+}
+
+TEST(AudioDeviceTest, SaysSoWhenThereIsNoOutput) {
+    SDL_SetHint(SDL_HINT_AUDIODRIVER, "no such driver");
+    const auto device = AudioDevice::Open();
+    ASSERT_FALSE(device.has_value());
+    EXPECT_EQ(device.error().code(), biwa::Errc::kUnsupported);
+    SDL_SetHint(SDL_HINT_AUDIODRIVER, nullptr);
 }
 
 }  // namespace

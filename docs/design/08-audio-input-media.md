@@ -12,7 +12,7 @@ The game's SDK (`nn::audio`) builds the whole mix description in memory and send
 | Voices | Wave buffers in PCM16 and DSP-ADPCM; pitch (linear resampling), volume, priority | PCM8, PCM float, biquad filters, better resampling, drop on overload |
 | Mixes | Final mix, sub-mixes, mix volumes | Splitters |
 | Effects | Passed through dry (the input reaches the output unchanged), logged once | Delay, reverb, I3DL2 reverb, biquad, aux (the game processes the buffer itself), limiter, compressor, capture |
-| Sinks | Device sink (to WASAPI) | Circular-buffer sink |
+| Sinks | Device sink (to the host's audio device) | Circular-buffer sink |
 | Output to the game | Voice status, played sample counts, consumed wave buffers | Performance metrics (zero until then) |
 
 - Mixing runs on its own thread every 5 ms (240 samples at 48 kHz), the console's audio frame.
@@ -32,7 +32,7 @@ The game's SDK (`nn::audio`) builds the whole mix description in memory and send
 
 ### Output
 
-WASAPI shared mode, event-driven, 48 kHz; resampled when the device runs at another rate, down-mixed from 5.1 when the device is stereo.
+SDL 2's audio device (`biwa/window/audio.h`), which is WASAPI shared mode on Windows (WinMM if WASAPI cannot be used): the renderer's 48 kHz stereo 16-bit output is queued as each frame comes, and SDL converts it to what the device runs at. The renderer's 5 ms clock is the game's audio clock; the device's runs apart from it, so at most about 85 ms (4096 samples) waits in the queue and a frame that would make more wait is dropped, which keeps the delay before a sound is heard bounded. A run with `--headless` opens no device; one whose host has no device says so and runs without sound. SDL 2 rather than WASAPI directly: it is already the window's library (and its WASAPI driver handles device changes), and the 5.1 down-mix is the renderer's own.
 
 ## Input (`hid`)
 
@@ -65,7 +65,7 @@ The movies' audio format is found by the same trace.
 | Graphics surface | `VK_KHR_win32_surface`, through `SDL_Vulkan_CreateSurface` |
 | Timers | High-resolution waitable timers |
 | Input | SDL's keyboard and mouse (relative mouse mode while the window has the mouse); controllers later |
-| Audio | WASAPI |
+| Audio | SDL 2's audio device (WASAPI) |
 | Crash handling | Vectored exception handler: guest data aborts and host crashes become reports ([09](09-testing-and-debugging.md)) |
 | Config | `biwa.json` beside the executable: controllers, key mapping, window, audio device, language, user name |
 
