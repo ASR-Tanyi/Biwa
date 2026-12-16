@@ -446,6 +446,97 @@ static uint32_t AudioOut(uint32_t sm) {
     return 0;
 }
 
+// hwopus: the work buffer's size as the console's, a decoder opened on a transfer memory of it, and
+// a packet (20 ms of stereo at 48 kHz, made by libopus 1.5.2's encoder from two sines) decoded
+// with a reset, twice, to the same samples; then a multistream decoder of one stereo stream, which
+// decodes the same packet to the same samples.
+static const uint8_t kOpusPacket[80] = {
+    0x7C, 0xAC, 0x95, 0x01, 0xF0, 0x98, 0x01, 0xB0, 0x53, 0xBA, 0x5E, 0xEF, 0x27, 0x56, 0x19, 0x96,
+    0x5B, 0xD8, 0xB1, 0x3C, 0xC8, 0x96, 0x94, 0xF3, 0x04, 0xF0, 0x0C, 0x8F, 0x89, 0x11, 0x2D, 0xB3,
+    0x11, 0x0E, 0x8D, 0xF8, 0x80, 0xE0, 0x7F, 0xFF, 0xA8, 0x1C, 0x55, 0xD3, 0x2B, 0xE7, 0xC7, 0x5F,
+    0x77, 0x97, 0x2B, 0x8E, 0xF8, 0xA4, 0x6D, 0x00, 0x2D, 0x71, 0xC0, 0xB3, 0x45, 0x23, 0x29, 0xDA,
+    0x1B, 0x75, 0x58, 0xCF, 0x65, 0x82, 0x64, 0xC1, 0x0A, 0x2B, 0x56, 0x8A, 0x17, 0x0D, 0xCF, 0x65,
+};
+enum {
+    kOpusSingleSize = 0xD46C,  // the decoder's state for 2 channels, 0x600, and a 40 ms frame of 2 channels
+    kOpusMultiSize = 0x13578,  // one stereo stream's state, 1500 bytes rounded to 0x600, the frame
+};
+static uint8_t opus_work[0xE000] __attribute__((aligned(0x1000)));
+static uint8_t opus_multi_work[0x14000] __attribute__((aligned(0x1000)));
+static uint8_t opus_in[8 + sizeof kOpusPacket];
+static int16_t decoded[3][960 * 2];
+
+// Decodes the packet with a reset into `to` (command 6 or 7) -> 0 or the failed check.
+static uint32_t DecodeOpus(uint32_t decoder, uint32_t command, int16_t* to) {
+    Req decode = {.type = kCmifRequest, .na = 1, .nb = 1};
+    decode.a[0] = (Buf){(uint64_t)opus_in, sizeof opus_in};
+    decode.b[0] = (Buf){(uint64_t)to, sizeof decoded[0]};
+    const uint8_t reset = 1;
+    const Reply reply = CallCmif(decoder, &decode, command, &reset, 1, 16);
+    CHECK(183, reply.result == kSuccess && Get32(reply.out) == sizeof opus_in && Get32(reply.out + 4) == 960);
+    uint64_t sum = 0;
+    uint32_t peak = 0;
+    for (uint32_t i = 0; i < 960 * 2; ++i) {
+        const int32_t sample = to[i];
+        sum += (uint64_t)((int64_t)sample * sample);
+        peak = (uint32_t)(sample < 0 ? -sample : sample) > peak ? (uint32_t)(sample < 0 ? -sample : sample) : peak;
+    }
+    CHECK(184, sum / (960 * 2) > 100000 && peak < 32767);  // sound, not clipped
+    return 0;
+}
+
+static uint32_t Opus(uint32_t sm) {
+    const uint32_t hwopus = GetService(sm, "hwopus");
+    CHECK(180, hwopus != 0);
+    const Req plain = {.type = kCmifRequest};
+    const int32_t single[3] = {48000, 2, sizeof opus_work};
+    Reply reply = CallCmif(hwopus, &plain, 1, single, 8, 4);
+    CHECK(181, reply.result == kSuccess && Get32(reply.out) == kOpusSingleSize);
+    uint32_t transfer = 0;
+    CHECK(182, CreateTransferMemory(&transfer, (uint64_t)opus_work, sizeof opus_work, 0) == kSuccess);
+    Req open = {.type = kCmifRequest, .ncopies = 1};
+    open.copies[0] = transfer;
+    reply = CallCmif(hwopus, &open, 0, single, sizeof single, 0);
+    CHECK(182, reply.result == kSuccess && reply.nmoves == 1 && CloseHandle(transfer) == kSuccess);
+    const uint32_t decoder = reply.moves[0];
+    opus_in[3] = sizeof kOpusPacket;  // the size, big-endian; the final range 0
+    __builtin_memcpy(opus_in + 8, kOpusPacket, sizeof kOpusPacket);
+    uint32_t failed = DecodeOpus(decoder, 6, decoded[0]);
+    if (failed == 0) {
+        failed = DecodeOpus(decoder, 6, decoded[1]);
+    }
+    if (failed != 0) {
+        return failed;
+    }
+    CHECK(185, __builtin_memcmp(decoded[0], decoded[1], sizeof decoded[0]) == 0);
+
+    static uint8_t multi[0x110];  // OpusMultiStreamParameters: one stereo stream, channels 0 and 1
+    const int32_t fields[4] = {48000, 2, 1, 1};
+    __builtin_memcpy(multi, fields, sizeof fields);
+    multi[0x10] = 0;
+    multi[0x11] = 1;
+    Req pointer = {.type = kCmifRequest, .nx = 1};
+    pointer.x[0] = (Buf){(uint64_t)multi, sizeof multi};
+    reply = CallCmif(hwopus, &pointer, 3, 0, 0, 4);
+    CHECK(186, reply.result == kSuccess && Get32(reply.out) == kOpusMultiSize);
+    CHECK(187, CreateTransferMemory(&transfer, (uint64_t)opus_multi_work, sizeof opus_multi_work, 0) == kSuccess);
+    Req open_multi = {.type = kCmifRequest, .ncopies = 1, .nx = 1};
+    open_multi.copies[0] = transfer;
+    open_multi.x[0] = (Buf){(uint64_t)multi, sizeof multi};
+    const uint32_t multi_size = sizeof opus_multi_work;
+    reply = CallCmif(hwopus, &open_multi, 2, &multi_size, 4, 0);
+    CHECK(187, reply.result == kSuccess && reply.nmoves == 1 && CloseHandle(transfer) == kSuccess);
+    const uint32_t multi_decoder = reply.moves[0];
+    failed = DecodeOpus(multi_decoder, 7, decoded[2]);
+    if (failed != 0) {
+        return failed;
+    }
+    CHECK(188, __builtin_memcmp(decoded[0], decoded[2], sizeof decoded[0]) == 0);
+    CHECK(189, CloseHandle(multi_decoder) == kSuccess && CloseHandle(decoder) == kSuccess &&
+                   CloseHandle(hwopus) == kSuccess);
+    return 0;
+}
+
 int main(void) {
     const Req plain = {.type = kCmifRequest};
     const Pair sm = ConnectToNamedPort("sm:");
@@ -799,5 +890,9 @@ int main(void) {
     if (rendered != 0) {
         return rendered;
     }
-    return AudioOut(sm.value);
+    const uint32_t out = AudioOut(sm.value);
+    if (out != 0) {
+        return out;
+    }
+    return Opus(sm.value);
 }

@@ -37,6 +37,7 @@ std::shared_ptr<ServiceObject> MakeApplicationProxyService();        // "appletO
 std::shared_ptr<ServiceObject> MakeAddOnContentManager();            // "aoc:u"
 std::shared_ptr<ServiceObject> MakeAudioRendererManager();           // "audren:u"
 std::shared_ptr<ServiceObject> MakeAudioOutManager();                // "audout:u"
+std::shared_ptr<ServiceObject> MakeOpusDecoderManager();             // "hwopus"
 std::shared_ptr<ServiceObject> MakeErrorContextWriter();             // "ectx:aw"
 std::shared_ptr<ServiceObject> MakeParentalControlServiceFactory();  // "pctl"
 std::shared_ptr<ServiceObject> MakeTimeService();                    // "time:u"
