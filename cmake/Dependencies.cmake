@@ -97,6 +97,20 @@ if(NOT WIN32)
 endif()
 FetchContent_MakeAvailable(sdl2)
 
+# libopus 1.5.2: Opus decoding for hwopus (src/rt). Built static, the decoder's library only: no
+# programs, tests, installation or the 1.5 deep-learning extensions (DRED, OSCE). Release asset
+# opus-1.5.2.tar.gz.
+FetchContent_Declare(opus
+    URL https://github.com/xiph/opus/releases/download/v1.5.2/opus-1.5.2.tar.gz
+    URL_HASH SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+foreach(option BUILD_SHARED_LIBRARY BUILD_TESTING BUILD_PROGRAMS INSTALL_PKG_CONFIG_MODULE INSTALL_CMAKE_CONFIG_MODULE
+               DRED OSCE STACK_PROTECTOR FORTIFY_SOURCE)
+    set(OPUS_${option} OFF CACHE BOOL "" FORCE)
+endforeach()
+FetchContent_MakeAvailable(opus)
+
 # Vulkan-Headers and volk at Vulkan SDK 1.4.363.0: the Vulkan API, and loading its entry points
 # from the driver when the game first needs them (no import library: an executable starts on a
 # machine without Vulkan and says so only then). Neither publishes release files, so each is cloned

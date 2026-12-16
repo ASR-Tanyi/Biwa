@@ -29,7 +29,7 @@ The game's SDK (`nn::audio`) builds the whole mix description in memory and send
 ### Other audio services
 
 - `audout:u`: plain PCM output streams (a game's movie player is the usual user). So far: one output, `DeviceOut`, 48 kHz, 16-bit samples in 2 channels (1 or 2 asked) or 6; an audio out plays its appended buffers in order on the audio clock while started (6 channels down-mixed, scaled by its volume; silence when nothing is queued), releases each once played (its tag reported by `GetReleasedAudioOutBuffers`, the buffer event signalled), counts the samples played, keeps what is queued across a stop, and releases everything on a flush. Other rates, channel counts or names, more than 32 queued buffers, or a buffer whose size is not whole samples stop.
-- `hwopus`: hardware Opus decoder (single and multi-stream) on libopus.
+- `hwopus`: hardware Opus decoder (single and multi-stream) on libopus. So far: the work buffers sized as the console sizes them (Ryujinx's formulas), decoders of one stream (1 or 2 channels) or several at 48, 24, 16, 12 or 8 kHz opened on them, and packets decoded one per call (the 8-byte big-endian header: size, final range) into interleaved 16-bit samples, with or without a reset first; the old, performance and reset variants of every command. SetContext keeps nothing. A packet that does not fit its buffer, or that libopus refuses, stops.
 
 ### Output
 

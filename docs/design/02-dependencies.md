@@ -21,7 +21,7 @@
 | sirit | SPIR-V emitter used by yuzu's shader recompiler | BSD-3-Clause |
 | fmt | Formatting inside the ported shader recompiler, and logging | MIT |
 | Boost (Container, Intrusive) | Used by the ported shader recompiler; may be replaced with std / own containers during the port | BSL-1.0 |
-| libopus | `hwopus` (Opus decoding service) | BSD-3-Clause |
+| libopus 1.5.2 | `hwopus` (Opus decoding service); built static, the library only, without the 1.5 deep-learning extensions | BSD-3-Clause |
 | libvpx | VP9 movies, for games that decode VP9 through a path Biwa implements ([08](08-audio-input-media.md)) | BSD-3-Clause |
 | DejaVu Sans 2.37 | The runtime's stand-in for the console's shared fonts (`pl:u`), carried in the runtime's code. Its licence notice must go with any binary Biwa packages | Bitstream Vera Fonts licence (DejaVu changes public domain) |
 | SDL 2 | The game's window, its Vulkan surface, the keyboard and mouse read as a controller, and the audio device (`src/window`); built static with video, events and audio only | Zlib |
