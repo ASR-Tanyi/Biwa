@@ -5,7 +5,8 @@
 # the services game runs headless with its audio output going to WAV, and the file holds what
 # services_main.c's voices mix to, frame by frame (240 samples each, 48 kHz stereo, 16-bit): a
 # sample behind, 280 samples of 4096 on the left and 2048 on the right, then 440 of 4096 on the
-# left alone, then silence for as many frames as the renderer rendered before the game stopped it.
+# left alone, then silence for as many frames as the renderer rendered before the game stopped it;
+# then the audio out's samples (see below).
 file(REMOVE ${WAV})
 execute_process(COMMAND ${EMULATOR} ${GAME} ${INTERP} --headless --audio-dump ${WAV} ${WORK} RESULT_VARIABLE code)
 if(NOT code EQUAL 0)
@@ -51,15 +52,26 @@ file(READ ${WAV} samples OFFSET 44 LIMIT 2880 HEX)
 if(NOT samples STREQUAL expected)
     message(FATAL_ERROR "${WAV}: the first three frames are not the voices' mix:\n${samples}")
 endif()
-if(frames GREATER 720)
-    # The PCM16 voice's last sample, a sample behind, then silence.
-    math(EXPR rest "(${frames} - 721) * 4")
-    string(REPEAT "00000000" ${frames} silence)
-    math(EXPR rest_hex "${rest} * 2")
-    string(SUBSTRING "${silence}" 0 ${rest_hex} silence)
-    file(READ ${WAV} after OFFSET 2924 HEX)
-    if(NOT after STREQUAL "00100000${silence}")
-        message(FATAL_ERROR "${WAV}: the frames after the voices are not silent:\n${after}")
-    endif()
+# Then, if the renderer rendered more than those three frames, the PCM16 voice's last sample, a
+# sample behind, and silence, for as many frames as it rendered before the game stopped it; then, from the start of a frame, the audio out's 500 samples
+# of 1000 left and -1000 right, and silence until the game stopped it.
+file(READ ${WAV} after OFFSET 2924 HEX)
+string(FIND "${after}" "e80318fc" out_at)
+math(EXPR out_sample "${out_at} / 8 + 720")
+math(EXPR misaligned "(${out_at} % 8) + (${out_sample} % 240)")
+if(out_at EQUAL -1 OR NOT misaligned EQUAL 0)
+    message(FATAL_ERROR "${WAV}: no audio out's frame after the renderer's (at ${out_at})")
+endif()
+set(renderer_rest "")
+if(out_sample GREATER 720)  # the renderer rendered more than three frames
+    math(EXPR between "${out_sample} - 721")
+    string(REPEAT "00000000" ${between} silence)
+    set(renderer_rest "00100000${silence}")
+endif()
+math(EXPR after_out "${frames} - ${out_sample} - 500")
+string(REPEAT "00000000" ${after_out} out_silence)
+string(REPEAT "e80318fc" 500 out_samples)
+if(NOT after STREQUAL "${renderer_rest}${out_samples}${out_silence}")
+    message(FATAL_ERROR "${WAV}: the frames after the renderer's voices are not silence, then the audio out's:\n${after}")
 endif()
 message(STATUS "${WAV}: ${frames} samples as mixed")
