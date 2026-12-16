@@ -4,11 +4,12 @@
 // audren:u, the audio renderer (docs/design/08-audio-input-media.md, "Audio renderer"): it takes the
 // game's updates as the console's renderer does and answers them as it would (memory pools
 // attached and detached, effects' and sinks' states, no errors, the frames rendered), and while it
-// is started it renders a frame each audio frame (5 ms at 240 samples of 48 kHz): the voices that
+// is started it renders a frame each audio frame (5 ms) on the audio clock: the voices that
 // play are decoded from their wave buffers (PCM 8 and 16 bits, float, DSP-ADPCM), resampled to the
 // renderer's rate at their pitch, and mixed by their channels' volumes into their mix's buffers;
 // sub-mixes are mixed into the mixes they name, the final mix goes to the device sinks, and what
-// they output is written to the installed audio output (biwa/rt/audio.h), down-mixed to stereo.
+// they output goes into the audio clock's frame (biwa/rt/audio.h), down-mixed to stereo and
+// resampled to 48 kHz if the renderer runs at another rate.
 // The counts the game reads (samples played, wave buffers consumed) move as on the console, and the
 // renderer's event is signalled after each frame. Effects are not rendered: a reverb or delay
 // leaves its input scaled by its dry gain, others leave it as it is. Its update's layout is
@@ -17,8 +18,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -31,7 +30,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -267,7 +265,7 @@ struct Effect {
     float dry = 1;  // a delay's or a reverb's dry gain
 };
 
-class Renderer final : public ServiceObject {
+class Renderer final : public ServiceObject, public AudioSource {
    public:
     Renderer(Kernel& kernel, const RendererParameter& parameter, std::shared_ptr<KernelObject> work_buffer)
         : kernel_(kernel),
@@ -281,13 +279,8 @@ class Renderer final : public ServiceObject {
           mixes_(std::size_t{parameter.sub_mixes} + 1),
           sinks_(parameter.sinks) {}
     ~Renderer() override {
-        {
-            const std::scoped_lock lock(mutex_);
-            stopping_ = true;
-        }
-        wake_.notify_all();
-        if (clock_.joinable()) {
-            clock_.join();
+        if (on_clock_) {
+            RemoveAudioSource(this);
         }
     }
     Renderer(const Renderer&) = delete;
@@ -346,34 +339,26 @@ class Renderer final : public ServiceObject {
     }
 
    private:
-    // The frames run on a host thread of the renderer's, from the first Start, a frame's time apart.
+    // The frames run on the audio clock (biwa/rt/audio.h), from the first Start; a frame each audio
+    // frame while started, the renderer's event signalled after it.
     void Start() {
-        const std::scoped_lock lock(mutex_);
-        started_ = true;
-        if (!clock_.joinable()) {
-            clock_ = std::thread([this] { Clock(); });
+        {
+            const std::scoped_lock lock(mutex_);
+            started_ = true;
+            if (on_clock_) {
+                return;
+            }
+            on_clock_ = true;
         }
+        AddAudioSource(this);
     }
 
-    void Clock() {
-        const auto frame = std::chrono::nanoseconds(std::uint64_t{parameter_.sample_count} * 1'000'000'000 /
-                                                    std::max(parameter_.sample_rate, 1U));
-        auto next = std::chrono::steady_clock::now() + frame;
-        std::unique_lock lock(mutex_);
-        while (!stopping_) {
-            wake_.wait_until(lock, next, [this] { return stopping_; });
-            if (stopping_) {
-                break;
-            }
-            next += frame;
-            if (!started_) {
-                continue;
-            }
-            RenderFrame();
-            lock.unlock();
-            kernel_.Signal(*event_);  // the kernel's lock after the renderer's, never inside it
-            lock.lock();
+    AudioFrame RenderAudioFrame(std::span<float> mix) override {
+        const std::scoped_lock lock(mutex_);
+        if (!started_) {
+            return {};
         }
+        return {.output = RenderFrame(mix), .after = [&kernel = kernel_, event = event_] { kernel.Signal(*event); }};
     }
 
     void Update(IpcContext& ctx, const GuestBuffer& in_buffer, const GuestBuffer& out_buffer,
@@ -721,7 +706,7 @@ class Renderer final : public ServiceObject {
     // DecodeFromWaveBuffers) and mixed into their mix's buffers; then each sub-mix's effects and its
     // mix into the mix it names, those furthest from the final mix first; then the final mix's
     // effects and volume, and the device sinks' output.
-    void RenderFrame() {
+    bool RenderFrame(std::span<float> frame) {
         const std::size_t count = parameter_.sample_count;
         std::uint32_t total = 0;
         for (Mix& mix : mixes_) {
@@ -797,13 +782,14 @@ class Renderer final : public ServiceObject {
                 }
             }
         }
-        Output(buffers);
+        const bool output = Output(buffers, frame);
         for (Effect& effect : effects_) {
             if (effect.type != 0) {
                 effect.usage = effect.enabled ? Usage::kEnabled : Usage::kDisabled;
             }
         }
         ++frames_;
+        return output;
     }
 
     [[nodiscard]] std::span<float> Buffer(std::vector<float>& buffers, std::size_t index) const {
@@ -1009,8 +995,9 @@ class Renderer final : public ServiceObject {
 
     // The device sinks' output: each takes its inputs from the final mix's buffers, down-mixed to
     // stereo from 5.1 (the game's coefficients if it gives them) or a mono one on both sides; their
-    // sum goes to the audio output as 16-bit PCM. A frame with no device sink in use outputs nothing.
-    void Output(std::vector<float>& buffers) {
+    // sum is added into the audio clock's frame, resampled to its rate if the renderer's differs.
+    // Whether there is a device sink in use.
+    bool Output(std::vector<float>& buffers, std::span<float> frame) {
         const std::size_t count = parameter_.sample_count;
         const Mix& final_mix = mixes_[kFinalMix];
         std::vector<float> stereo(count * kAudioChannels);
@@ -1045,11 +1032,14 @@ class Renderer final : public ServiceObject {
             }
         }
         if (!any) {
-            return;
+            return false;
         }
-        std::vector<std::int16_t> pcm(stereo.size());
-        std::ranges::transform(stereo, pcm.begin(), audio::ToPcm16);
-        WriteAudio(pcm);
+        if (stereo.size() == frame.size()) {
+            audio::Mix(frame, stereo, 1.0F);
+        } else {
+            audio::ResampleStereo(stereo, last_output_, frame);
+        }
+        return true;
     }
 
     static void Flush(Voice& voice, VoiceState& state) {
@@ -1131,10 +1121,8 @@ class Renderer final : public ServiceObject {
     const std::shared_ptr<KernelObject> work_buffer_;  // lent to the renderer while it lives
     const std::shared_ptr<Event> event_ = std::make_shared<Event>();
 
-    std::mutex mutex_;  // guards the fields below; the frames' thread takes it for each frame
-    std::condition_variable wake_;
-    std::thread clock_;
-    bool stopping_ = false;
+    std::mutex mutex_;  // guards the fields below; the audio clock takes it for each frame
+    bool on_clock_ = false;
     bool started_ = false;
     std::uint32_t time_limit_ = 100;
     std::uint64_t frames_ = 0;
@@ -1145,6 +1133,7 @@ class Renderer final : public ServiceObject {
     std::vector<Effect> effects_;
     std::vector<Mix> mixes_;  // by ID: the final mix, then the sub-mixes
     std::vector<Sink> sinks_;
+    audio::Stereo last_output_{};  // the last sample output, which resampling starts from
 };
 
 // IAudioDevice: the outputs an application may play to. The TV's is the active one (the console

@@ -54,6 +54,10 @@ struct Stereo {
 Stereo Downmix(const std::array<float, 6>& surround, const std::array<float, 4>& coefficients);
 
 // A sample as 16-bit PCM: rounded to the nearest, clamped.
+// Stereo samples (left, right) resampled linearly to as many as `to` holds and added into it, a
+// sample behind: between `last` (the sample before them, updated to their last) and them.
+void ResampleStereo(std::span<const float> from, Stereo& last, std::span<float> to);
+
 std::int16_t ToPcm16(float sample);
 
 }  // namespace biwa::rt::audio
