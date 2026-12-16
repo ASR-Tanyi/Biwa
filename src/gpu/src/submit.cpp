@@ -1133,15 +1133,22 @@ class Translator {
                                         static_cast<int>(sampled.stage)));
             }
             if (bound->view.type != sampled.texture.type) {
-                std::optional<ViewDesc> as = ViewAs(bound->view, sampled.texture.type, bound->texture->desc());
-                if (!as) {
+                if (std::optional<ViewDesc> as = ViewAs(bound->view, sampled.texture.type, bound->texture->desc());
+                    as) {
+                    bound->view = *as;
+                } else if (!sampled.texture.image && !sampled.texture.depth) {
+                    // A texture the shader's type cannot see (a 2D texture of one layer sampled as a
+                    // cube, a 3D one as 2D): zeros, as the console's GPU returns black for a
+                    // descriptor of an incompatible type (yuzu's finding on hardware; a game binds a
+                    // 2D texture to a cube's slot).
+                    bound = ZeroTexture(sampled.texture.type);
+                } else {
                     return Fail(
                         Errc::kInvalidArgument,
                         std::format("a draw sampling texture {} of stage {} as type {}, bound as type {}",
                                     sampled.texture.index, static_cast<int>(sampled.stage),
                                     static_cast<int>(sampled.texture.type), static_cast<int>(bound->view.type)));
                 }
-                bound->view = *as;
             }
             // One of the draw's render targets: a copy of it as it is before the draw, made once for
             // the draw however many times it samples it.
