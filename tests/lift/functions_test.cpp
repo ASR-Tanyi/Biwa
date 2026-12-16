@@ -328,6 +328,86 @@ TEST(FunctionsTest, LeavesTablesItCannotBoundIndirect) {
     EXPECT_EQ(analysis.functions[1].blocks[2], (Block{0x90, 0xA8, BlockExit::kIndirect, 0}));
 }
 
+// A table bounded by the index's AND alone, as Clang emits for `switch (x & 3)` covering every
+// value: f at 0 in an FDE of 0x3C bytes, its table of bytes at 0x1000.
+Module MaskedTableModule() {
+    const std::vector<std::pair<std::uint64_t, std::uint32_t>> code = {
+        {0x00, 0x12000408},  // f: and w8, w0, #3
+        {0x04, 0x10007FE9},  // adr x9, 0x1000
+        {0x08, 0x100000AA},  // adr x10, 0x1c
+        {0x0C, 0x3868692B},  // ldrb w11, [x9, x8]
+        {0x10, 0x8B0B094A},  // add x10, x10, x11, lsl #2
+        {0x14, 0xD61F0140},  // br x10
+        {0x18, 0xD503201F},  // nop
+        {0x1C, 0x52800020},  // mov w0, #1
+        {0x20, 0xD65F03C0},  // ret
+        {0x24, 0x52800040},  // mov w0, #2
+        {0x28, 0xD65F03C0},  // ret
+        {0x2C, 0x52800060},  // mov w0, #3
+        {0x30, 0xD65F03C0},  // ret
+        {0x34, 0x52800080},  // mov w0, #4
+        {0x38, 0xD65F03C0},  // ret
+    };
+    Module module;
+    module.image.resize(0x1100);
+    module.text = {0, 0x100};
+    module.rodata = {0x1000, 0x1100};
+    for (const auto& [at, word] : code) {
+        std::memcpy(&module.image[at], &word, 4);
+    }
+    const std::vector<std::uint8_t> entries = {0, 2, 4, 6};
+    std::memcpy(&module.image[0x1000], entries.data(), entries.size());
+    module.fdes = {{0x00, 0x3C, 0}};
+    return module;
+}
+
+std::vector<JumpTable> MaskedTables(const Module& module) {
+    return biwa::lift::Analyze(module, {{0x00, EntrySource::kModuleEntry, 0}}).functions.at(0).jump_tables;
+}
+
+// With no CMP, the AND bounds the index: 2^k entries.
+TEST(FunctionsTest, BoundsATableByTheIndexsMask) {
+    const biwa::lift::Analysis analysis =
+        biwa::lift::Analyze(MaskedTableModule(), {{0x00, EntrySource::kModuleEntry, 0}});
+    ASSERT_EQ(analysis.functions.size(), 1u);
+    EXPECT_EQ(analysis.functions[0].blocks, (std::vector<Block>{{0x00, 0x18, BlockExit::kJumpTable, 0x1000},
+                                                                {0x1C, 0x24, BlockExit::kReturn, 0},
+                                                                {0x24, 0x2C, BlockExit::kReturn, 0},
+                                                                {0x2C, 0x34, BlockExit::kReturn, 0},
+                                                                {0x34, 0x3C, BlockExit::kReturn, 0}}));
+    EXPECT_EQ(analysis.functions[0].jump_tables,
+              (std::vector<JumpTable>{{0x14, 0x1000, 0x1C, 1, false, 2, 4, {0x1C, 0x24, 0x2C, 0x34}}}));
+
+    // A byte's mask is the most: 256 entries (the rest of the table zeros, so the first target).
+    Module byte = MaskedTableModule();
+    const std::uint32_t and_ff = 0x12001C08;  // and w8, w0, #0xff
+    std::memcpy(&byte.image[0x00], &and_ff, 4);
+    const std::vector<JumpTable> tables = MaskedTables(byte);
+    ASSERT_EQ(tables.size(), 1u);
+    EXPECT_EQ(tables[0].count, 256u);
+    EXPECT_EQ(tables[0].targets, (std::vector<std::uint64_t>{0x1C, 0x24, 0x2C, 0x34}));
+}
+
+// Only a low-bit mask of at most 256 entries bounds a table, and only when nothing branches past
+// it to the load, all its targets in the function's code; otherwise the BR stays indirect.
+TEST(FunctionsTest, BoundsByAMaskOnlyWhenItSurelyHolds) {
+    const auto with = [](std::uint64_t at, std::uint32_t word) {
+        Module module = MaskedTableModule();
+        std::memcpy(&module.image[at], &word, 4);
+        return module;
+    };
+    EXPECT_TRUE(MaskedTables(with(0x00, 0x121F0408)).empty());  // and w8, w0, #6: not the low bits
+    EXPECT_TRUE(MaskedTables(with(0x00, 0x12002008)).empty());  // and w8, w0, #0x1ff: 512 entries
+    EXPECT_TRUE(MaskedTables(with(0x00, 0x12000409)).empty());  // and w9, w0, #3: not the index
+    EXPECT_TRUE(MaskedTables(with(0x18, 0x17FFFFFD)).empty());  // b 0x0c: reaches the load unmasked
+    Module outside = MaskedTableModule();
+    outside.image[0x1001] = std::byte{0xFF};  // 0x1c + 0x3fc: past .text
+    EXPECT_TRUE(MaskedTables(outside).empty());
+    Module other = MaskedTableModule();
+    other.fdes = {{0x00, 0x2C, 0}, {0x2C, 0x10, 0}};  // the last two targets in another function
+    EXPECT_TRUE(MaskedTables(other).empty());
+}
+
 // Ignored ranges are data: no entries there, and the code before them stops where they start.
 TEST(FunctionsTest, LeavesIgnoredRangesAlone) {
     std::vector<Entry> seeds = Seeds();

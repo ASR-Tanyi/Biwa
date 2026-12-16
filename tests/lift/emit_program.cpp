@@ -102,6 +102,21 @@ lift::Module Program() {
         {0xE08, 0xD65F03C0},  // ret
         {0xE0C, 0x91002800},  // from_coverage: add x0, x0, #10
         {0xE10, 0x17FFFFFD},  // b 0xE04 (back, inside the FDE, no entry)
+        {0xE20, 0x12000408},  // masked_table: and w8, w0, #3, the only bound
+        {0xE24, 0x10000EE9},  // adr x9, 0x1000: kTable's bytes
+        {0xE28, 0x100000AA},  // adr x10, 0xE3C
+        {0xE2C, 0x3868692B},  // ldrb w11, [x9, x8]
+        {0xE30, 0x8B0B094A},  // add x10, x10, x11, lsl #2
+        {0xE34, 0xD61F0140},  // br x10
+        {0xE38, 0xD4200020},  // brk #1
+        {0xE3C, 0x52800020},  // mov w0, #1
+        {0xE40, 0xD65F03C0},  // ret
+        {0xE44, 0x52800040},  // mov w0, #2
+        {0xE48, 0xD65F03C0},  // ret
+        {0xE4C, 0x52800060},  // mov w0, #3
+        {0xE50, 0xD65F03C0},  // ret
+        {0xE54, 0x52800080},  // mov w0, #4
+        {0xE58, 0xD65F03C0},  // ret
     };
     lift::Module module;
     module.image.resize(kProgramSize);
@@ -118,12 +133,12 @@ lift::Module Program() {
         const std::uint64_t address = kProgramBase + target;  // as rtld would have written it
         std::memcpy(&module.image[slot], &address, 8);
     }
-    module.fdes = {{kMain, 0x2C, 0},          {kSquare, 8, 0},    {kTable, 0x4C, 0},
-                   {kJumper, 0x18, 0},        {kTaken, 8, 0},     {kHooked, 0xC, 0},
-                   {kFpcr, 0x20, 0},          {kTail, 8, 0},      {kOutOfRange, 8, 0},
-                   {kAfter, 0xC, 0},          {kTailTaken, 8, 0}, {kCallsImports, 0x18, 0},
-                   {kCallsIndirect, 0x14, 0}, {kBreaks, 8, 0},    {kUndefined, 8, 0},
-                   {kAddsThree, 0x14, 0}};
+    module.fdes = {{kMain, 0x2C, 0},          {kSquare, 8, 0},        {kTable, 0x4C, 0},
+                   {kJumper, 0x18, 0},        {kTaken, 8, 0},         {kHooked, 0xC, 0},
+                   {kFpcr, 0x20, 0},          {kTail, 8, 0},          {kOutOfRange, 8, 0},
+                   {kAfter, 0xC, 0},          {kTailTaken, 8, 0},     {kCallsImports, 0x18, 0},
+                   {kCallsIndirect, 0x14, 0}, {kBreaks, 8, 0},        {kUndefined, 8, 0},
+                   {kAddsThree, 0x14, 0},     {kMaskedTable, 0x3C, 0}};
     return module;
 }
 
