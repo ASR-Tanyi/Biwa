@@ -36,6 +36,10 @@ add_subdirectory(third_party/yuzu)
 add_subdirectory(src)
 
 if(BIWA_BUILD_TESTS)
+    if(CMAKE_CROSSCOMPILING AND NOT CMAKE_HOST_WIN32 AND NOT BIWA_WINE)
+        message(FATAL_ERROR "A cross build's tests run under Wine, which was not found: install it, or build "
+                            "without the tests (-DBIWA_BUILD_TESTS=OFF, the *-notests presets)")
+    endif()
     enable_testing()
     add_subdirectory(tests)
 endif()

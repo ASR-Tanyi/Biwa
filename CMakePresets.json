@@ -125,6 +125,30 @@
       }
     },
     {
+      "name": "linux-release-notests",
+      "displayName": "Linux release, biwa and the runtime without the tests",
+      "inherits": "linux-release",
+      "cacheVariables": {
+        "BIWA_BUILD_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "win-release-notests",
+      "displayName": "Windows release, biwa and the runtime without the tests",
+      "inherits": "win-release",
+      "cacheVariables": {
+        "BIWA_BUILD_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "cross-release-notests",
+      "displayName": "Windows release built on Linux, biwa and the runtime without the tests (no Wine needed)",
+      "inherits": "cross-release",
+      "cacheVariables": {
+        "BIWA_BUILD_TESTS": "OFF"
+      }
+    },
+    {
       "name": "lint",
       "displayName": "Lint: format check, clang-tidy on every Biwa source (nothing built)",
       "inherits": "linux-base",
@@ -167,6 +191,18 @@
     {
       "name": "cross-release",
       "configurePreset": "cross-release"
+    },
+    {
+      "name": "linux-release-notests",
+      "configurePreset": "linux-release-notests"
+    },
+    {
+      "name": "win-release-notests",
+      "configurePreset": "win-release-notests"
+    },
+    {
+      "name": "cross-release-notests",
+      "configurePreset": "cross-release-notests"
     },
     {
       "name": "lint",
@@ -377,6 +413,45 @@
         {
           "type": "test",
           "name": "cross-release"
+        }
+      ]
+    },
+    {
+      "name": "linux-release-notests",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "linux-release-notests"
+        },
+        {
+          "type": "build",
+          "name": "linux-release-notests"
+        }
+      ]
+    },
+    {
+      "name": "win-release-notests",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "win-release-notests"
+        },
+        {
+          "type": "build",
+          "name": "win-release-notests"
+        }
+      ]
+    },
+    {
+      "name": "cross-release-notests",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "cross-release-notests"
+        },
+        {
+          "type": "build",
+          "name": "cross-release-notests"
         }
       ]
     },

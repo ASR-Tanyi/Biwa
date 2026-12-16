@@ -20,6 +20,8 @@ The [`dev` pre-release](https://github.com/ASR-Tanyi/Biwa/releases/tag/dev) alwa
 
 Each workflow configures, builds and runs the tests. Other presets: `win-release`, `cross-release`, `linux-asan`, `linux-tsan`, `lint`.
 
+To build without running the tests, `cmake --build --preset <name>` after `cmake --preset <name>`. To build only `biwa` and the runtime, without the tests at all, use `linux-release-notests`, `win-release-notests` or `cross-release-notests` (`cmake --workflow --preset <name>`; the cross one needs no Wine), or configure any preset with `-DBIWA_BUILD_TESTS=OFF`.
+
 Linting (Linux) needs clang-format and clang-tidy 23.1.4, e.g. `pip install clang-format==23.1.4 clang-tidy==23.1.4`, which also brings `run-clang-tidy.py`:
 
 | What | Command |
