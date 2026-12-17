@@ -786,14 +786,18 @@ class Translator {
 
     // A copy's rectangle of a texture and its rows in a pool, row_length texels apart: checked, and
     // the bytes from the first row's start to the last row's end.
-    static Result<std::uint64_t> CopySpan(const TextureDesc& desc, std::uint32_t x, std::uint32_t y,
-                                          std::uint32_t width, std::uint32_t height, std::uint32_t row_length,
-                                          const Pool& pool, std::uint64_t offset) {
-        if (width == 0 || height == 0 || x > desc.width || width > desc.width - x || y > desc.height ||
-            height > desc.height - y) {
-            return Fail(Errc::kInvalidArgument,
-                        std::format("a copy of {} x {} texels at ({}, {}) of a texture of {} x {}", width, height, x, y,
-                                    desc.width, desc.height));
+    static Result<std::uint64_t> CopySpan(const TextureDesc& desc, std::uint32_t level, std::uint32_t layer,
+                                          std::uint32_t x, std::uint32_t y, std::uint32_t width, std::uint32_t height,
+                                          std::uint32_t row_length, const Pool& pool, std::uint64_t offset) {
+        const std::uint32_t level_width = level < 32 ? std::max(desc.width >> level, 1U) : 0;
+        const std::uint32_t level_height = level < 32 ? std::max(desc.height >> level, 1U) : 0;
+        if (level >= desc.levels || layer >= desc.layers || width == 0 || height == 0 || x > level_width ||
+            width > level_width - x || y > level_height || height > level_height - y) {
+            return Fail(
+                Errc::kInvalidArgument,
+                std::format("a copy of {} x {} texels at ({}, {}) of level {} ({} x {}), layer {} of a texture "
+                            "of {} levels, {} layers",
+                            width, height, x, y, level, level_width, level_height, layer, desc.levels, desc.layers));
         }
         const std::uint64_t texel = TexelBytes(desc.format);
         if (texel == 0) {
@@ -815,8 +819,8 @@ class Translator {
 
     Status Do(const CopyTextureToBuffer& copy, int /*depth*/) {
         const TextureDesc& desc = copy.texture->desc();
-        Result<std::uint64_t> size =
-            CopySpan(desc, copy.x, copy.y, copy.width, copy.height, copy.row_length, *copy.pool, copy.offset);
+        Result<std::uint64_t> size = CopySpan(desc, copy.level, copy.layer, copy.x, copy.y, copy.width, copy.height,
+                                              copy.row_length, *copy.pool, copy.offset);
         if (!size) {
             return std::unexpected(std::move(size).error());
         }
@@ -844,7 +848,10 @@ class Translator {
             const std::uint32_t y = copy.bottom_up ? copy.y + copy.height - 1 - row : copy.y;
             regions.push_back({.bufferOffset = copy.offset + (std::uint64_t{row} * pitch),
                                .bufferRowLength = copy.row_length,
-                               .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
+                               .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                                    .mipLevel = copy.level,
+                                                    .baseArrayLayer = copy.layer,
+                                                    .layerCount = 1},
                                .imageOffset = {static_cast<std::int32_t>(copy.x), static_cast<std::int32_t>(y), 0},
                                .imageExtent = {copy.width, copy.bottom_up ? 1 : copy.height, 1}});
         }
@@ -866,8 +873,8 @@ class Translator {
 
     Status Do(const CopyBufferToTexture& copy, int /*depth*/) {
         const TextureDesc& desc = copy.texture->desc();
-        if (Result<std::uint64_t> size =
-                CopySpan(desc, copy.x, copy.y, copy.width, copy.height, copy.row_length, *copy.pool, copy.offset);
+        if (Result<std::uint64_t> size = CopySpan(desc, copy.level, copy.layer, copy.x, copy.y, copy.width, copy.height,
+                                                  copy.row_length, *copy.pool, copy.offset);
             !size) {
             return std::unexpected(std::move(size).error());
         }
@@ -895,7 +902,10 @@ class Translator {
         const VkBufferImageCopy region{
             .bufferOffset = copy.offset,
             .bufferRowLength = copy.row_length,
-            .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
+            .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                 .mipLevel = copy.level,
+                                 .baseArrayLayer = copy.layer,
+                                 .layerCount = 1},
             .imageOffset = {static_cast<std::int32_t>(copy.x), static_cast<std::int32_t>(copy.y), 0},
             .imageExtent = {copy.width, copy.height, 1}};
         vk_.vkCmdCopyBufferToImage(commands_, (*buffer)->buffer, (*image)->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
