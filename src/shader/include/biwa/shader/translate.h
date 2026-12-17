@@ -52,6 +52,9 @@ struct StageCode {
     // The stage's compiler's constants, constant buffer 1, which the recompiler reads while
     // translating where the code needs them then (the jump tables of indirect branches).
     std::span<const std::byte> constants{};
+    // How many of `bytes` are the stage's own (its code, then its constants), which a cache's key
+    // covers (cache.h); 0: all of them.
+    std::size_t extent = 0;
 };
 
 // A constant buffer a stage reads: the GPU's slot c[index], at this binding of descriptor set 0,

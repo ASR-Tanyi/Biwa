@@ -91,7 +91,7 @@ indirect branches (BRX), which NVN's compiler writes for switches.
 
 ## Recognising shaders
 
-1. **At run time, always.** Each stage's code is hashed over the range the recompiler's control-flow analysis reaches. The first draw that uses a (shaders, state) combination translates it. Version 1 does this synchronously; a later version compiles on worker threads and waits only for pipelines not ready at draw time (no skipped draws).
+1. **At run time, always.** A program is translated when the game sets its shaders (`nvnProgramSetShaders`), through the translation cache: its key hashes each stage's code and constants (up to the end of its constants, as its control data gives them) with everything else the translation depends on, and a program found there is not translated again. The first draw that uses a (shaders, state) combination makes its pipeline, waiting for it (no skipped draws).
 2. **Shader records.** While translating, the Environment logs every value it handed out: instruction words, constant buffer values, texture types and formats. Code plus log is a *shader record*, enough to translate the shader again offline with the same result (yuzu's disk cache keeps the same information). Records go to `<work>/shaders/records/`.
 3. **Pipeline manifest.** Every pipeline key (shader hashes, remaining static state, runtime info) is appended to `<work>/shaders/pipelines.bin`.
 4. **Before play.** The game executable at start-up (or `biwa shaders build`) translates every record to SPIR-V (cached by record hash and translator version) and creates every pipeline in the manifest on worker threads, with a `VkPipelineCache` saved to disk, before the game starts, with progress shown. A large game can have gigabytes of shader data, so this runs on all cores.
@@ -101,12 +101,12 @@ indirect branches (BRX), which NVN's compiler writes for switches.
 
 | File | Key | Invalidated by |
 |---|---|---|
-| `shaders/records/<hash>.bin` | Code hash + logged values | Never (it is input) |
-| `shaders/spirv/<hash>.spv` | Record hash + translator version | A change to the ported recompiler or Biwa's glue |
+| `shaders/records/<hash>.bin` (not yet) | Code hash + logged values | Never (it is input) |
+| `cache/shaders.bin`: each program's stages, translated (SPIR-V and the resources each reads) | SHA-256 of the translator's ID (Biwa's version, a hash of every source the translation is built from: `src/shader`, the ported recompiler, the dependencies' pins; the file's format), the stages' code and constants, the vertex stage's inputs, the depth mode and the device's float controls | Any change to those sources: a file of another translator is started again. A record damaged (a run stopped while writing it) ends what is read: the file is written again with the records before it |
 | `shaders/pipelines.bin` | Pipeline keys | A change to the key format |
 | `shaders/vk_pipeline_cache.bin` | Vulkan's own header (vendor, device, driver UUID) | Driver update |
 
-All of these are made from the game, so they stay in the work folder and are never committed or shared.
+All of these are made from the game, so they stay in the work folder and are never committed or shared. Deleting `<work>/cache` makes the next run a cold one.
 
 ## Tests
 

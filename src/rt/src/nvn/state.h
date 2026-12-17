@@ -21,6 +21,7 @@
 #include "biwa/a64/a64_sem.h"
 #include "biwa/gpu/commands.h"
 #include "biwa/gpu/device.h"
+#include "biwa/shader/cache.h"
 
 // The NVN objects the game initialised, and their recorded commands (docs/notes/nvn-abi.md).
 
@@ -259,6 +260,8 @@ class State {
     std::unique_ptr<gpu::Device> gpu;  // once made, kept until the run ends
     std::string gpu_error;             // why none could be made
     gpu::DeviceOptions gpu_options;    // what the device is made with: the window's surface, if any
+    // Where game programs' translations are kept between runs (none: translated each time).
+    std::shared_ptr<shader::TranslationCache> shader_cache;
 
     // The vsync the last presentation was shown at, on the host's clock (NextVsync).
     std::chrono::steady_clock::time_point vsync{};

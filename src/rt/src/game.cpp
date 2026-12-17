@@ -28,6 +28,7 @@
 #include "biwa/rt/loader.h"
 #include "biwa/rt/nvn.h"
 #include "biwa/rt/report.h"
+#include "biwa/shader/cache.h"
 #include "biwa/window/audio.h"
 #include "biwa/window/window.h"
 #include "nvn/state.h"
@@ -194,6 +195,10 @@ class StatsReporter {
             if (device_ != nullptr) {
                 line += std::format(", {} samples queued, {} dropped", device_->queued(), dropped_now - dropped_before);
             }
+            if (const std::shared_ptr<shader::TranslationCache> cache = graphics_.state().shader_cache) {
+                const shader::TranslationCache::Stats shaders = cache->stats();
+                line += std::format("; shaders: {} translated, {} from the cache", shaders.misses, shaders.hits);
+            }
             line += '\n';
             err_ << line << std::flush;
             gpu_before = gpu_now;
@@ -322,6 +327,11 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
         return fail(graphics.error());
     }
     nvn::InstallNvn(graphics->get());
+    // The game's shaders, translated, kept in the work folder for the next run.
+    (*graphics)->state().shader_cache = std::make_shared<shader::TranslationCache>(work / "cache" / "shaders.bin");
+    if (const std::string problem = (*graphics)->state().shader_cache->problem(); !problem.empty()) {
+        err << std::format("biwa: shader cache: {}\n", problem);
+    }
     if (shown) {
         window::Window* const surface_of = shown.get();
         (*graphics)->state().gpu_options = {

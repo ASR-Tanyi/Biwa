@@ -25,8 +25,8 @@ endfunction()
 set(biwa_vulkan_test_environment VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1)
 
 biwa_add_test(core_test
-    SOURCES core/error_test.cpp core/file_test.cpp core/json_test.cpp core/log_test.cpp core/sha256_test.cpp
-            core/version_test.cpp
+    SOURCES core/error_test.cpp core/file_test.cpp core/json_test.cpp core/log_test.cpp core/record_file_test.cpp
+            core/sha256_test.cpp core/version_test.cpp
     DEPS core)
 target_compile_definitions(core_test PRIVATE BIWA_TEST_PROJECT_VERSION="${PROJECT_VERSION}")
 
@@ -118,7 +118,7 @@ target_include_directories(window_test PRIVATE ${PROJECT_SOURCE_DIR}/src/window/
 target_link_libraries(window_test PRIVATE biwa_imgui)
 
 biwa_add_test(shader_test
-    SOURCES shader/translate_test.cpp
+    SOURCES shader/cache_test.cpp shader/translate_test.cpp
     DEPS shader platform)
 
 biwa_add_test(lift_test
