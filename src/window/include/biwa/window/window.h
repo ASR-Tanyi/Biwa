@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "biwa/core/error.h"
+#include "biwa/window/editor.h"
 #include "biwa/window/input.h"
 
 // The game's window on the host (SDL 2): what the GPU presents to, and the keyboard, mouse and game
@@ -33,11 +34,14 @@ class Window {
         std::uint32_t height = 720;
         bool vulkan = true;  // presented to with Vulkan (not for the offscreen driver tests use)
         InputConfig input = DefaultInputConfig();
+        InputFiles input_files{};  // where the key-map editor (F1) saves
     };
     // Opens the window, on a thread of its own that handles its events from then on: F11 or
     // Alt+Enter switches between a window and borderless full screen, a click in the window gives
     // it the mouse, and Escape (or leaving the window) gives the mouse back. Game controllers are
-    // read as they are connected and disconnected.
+    // read as they are connected and disconnected. F1 opens the key-map editor beside it, or closes
+    // it: what it changes applies at once. The keyboard is read only while the window has it, and no
+    // controller while the editor waits for an input to bind.
     // Errc::kUnsupported when the host has no display (or SDL no Vulkan for it).
     static Result<std::unique_ptr<Window>> Open(Options options);
     ~Window();

@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <filesystem>
 #include <initializer_list>
 #include <sstream>
 #include <string>
@@ -12,6 +13,7 @@
 
 #include "biwa/core/file.h"
 #include "biwa/core/hex.h"
+#include "biwa/core/json.h"
 #include "biwa/core/version.h"
 #include "support/cli_runner.h"
 #include "support/nca_builder.h"
@@ -370,6 +372,43 @@ TEST(CliTest, ExitCodesCoverEveryErrorCategory) {
     EXPECT_EQ(ExitCodeFor(Errc::kMissingKey), 4);
     EXPECT_EQ(ExitCodeFor(Errc::kUnsupported), 5);
     EXPECT_EQ(ExitCodeFor(Errc::kInternal), 70);
+}
+
+}  // namespace
+
+namespace {
+
+// `biwa input --show`: the key map a game would use, the global file's and the game's on the
+// defaults; a broken one is named.
+TEST(CliInputTest, ShowsTheKeyMapAGameWouldUse) {
+    const biwa::test::TempDir dir;
+    const std::filesystem::path global = dir.path() / "input.json";
+    const std::filesystem::path work = dir.path() / "work";
+    std::filesystem::create_directories(work);
+    Result r = RunBiwa({"input", "--show", "--global", PathText(global), PathText(work)});
+    ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;
+    biwa::Json shown = biwa::Json::parse(r.out);
+    EXPECT_EQ(shown["players"].size(), 8U);
+    EXPECT_EQ(shown["players"][0]["bindings"]["A"], biwa::Json::array({"Key:E", "Pad:East"}));
+    ASSERT_TRUE(
+        biwa::WriteJson(global, biwa::Json::parse(R"({"players": [{"player": 1, "bindings": {"A": ["Key:J"]}}]})")));
+    ASSERT_TRUE(
+        biwa::WriteJson(work / "input.json", biwa::Json::parse(R"({"players": [{"player": 2, "keyboard": true}]})")));
+    r = RunBiwa({"input", "--show", "--global", PathText(global), PathText(work)});
+    ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;
+    shown = biwa::Json::parse(r.out);
+    EXPECT_EQ(shown["players"][0]["bindings"]["A"], biwa::Json::array({"Key:J"}));
+    EXPECT_EQ(shown["players"][1]["keyboard"], true);
+    r = RunBiwa({"input", "--show", "--global", PathText(global)});  // no game: the global file alone
+    shown = biwa::Json::parse(r.out);
+    EXPECT_EQ(shown["players"][1]["keyboard"], false);
+    ASSERT_TRUE(biwa::WriteJson(work / "input.json", biwa::Json::parse(R"({"players": [{"player": 9}]})")));
+    r = RunBiwa({"input", "--show", "--global", PathText(global), PathText(work)});
+    EXPECT_EQ(r.code, biwa::cli::kExitDamaged);
+    EXPECT_NE(r.err.find("input.json"), std::string::npos) << r.err;
+    EXPECT_EQ(RunBiwa({"input", "--show", PathText(dir.path() / "nowhere")}).code, biwa::cli::kExitInput);
+    EXPECT_EQ(RunBiwa({"input", "--global"}).code, biwa::cli::kExitUsage);
+    EXPECT_EQ(RunBiwa({"input", "a", "b"}).code, biwa::cli::kExitUsage);
 }
 
 }  // namespace

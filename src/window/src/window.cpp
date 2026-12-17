@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "editor.h"
 #include "gamepads.h"
 
 namespace biwa::window {
@@ -30,6 +31,8 @@ namespace {
 
 // How often the players' controllers are worked out from the keyboard, mouse and game controllers.
 constexpr std::chrono::microseconds kPadPeriod{8'333};  // 120 a second
+// How often the key-map editor is drawn while it is open.
+constexpr std::chrono::milliseconds kEditorFrame{16};
 
 std::string SdlError(std::string_view what) { return std::format("{}: {}", what, SDL_GetError()); }
 
@@ -55,6 +58,8 @@ struct Window::Impl {
     double moved_y = 0.0;
     bool gamepads_started = false;
     std::optional<Gamepads> gamepads;  // while the subsystem is started
+    std::unique_ptr<Editor> editor;    // while it is open
+    std::chrono::steady_clock::time_point last_draw;
     std::chrono::steady_clock::time_point last_pad = std::chrono::steady_clock::now();
 
     void Run(std::promise<std::string>& opened);
@@ -62,6 +67,8 @@ struct Window::Impl {
     void Capture(bool on);
     void UpdateSize();
     void UpdatePad();
+    void ToggleEditor();
+    void UpdateEditor();
 };
 
 void Window::Impl::Run(std::promise<std::string>& opened) {
@@ -106,8 +113,10 @@ void Window::Impl::Run(std::promise<std::string>& opened) {
         if (std::chrono::steady_clock::now() - last_pad >= kPadPeriod) {
             UpdatePad();
         }
+        UpdateEditor();
     }
     Capture(false);
+    editor.reset();
     gamepads.reset();
     if (gamepads_started) {
         StopGamepads();
@@ -117,10 +126,18 @@ void Window::Impl::Run(std::promise<std::string>& opened) {
 }
 
 void Window::Impl::Handle(const SDL_Event& event) {
+    if (editor && editor->Owns(event)) {
+        editor->Handle(event);
+        return;
+    }
     if (gamepads && gamepads->Handle(event)) {
         std::vector<PadInfo> info = gamepads->info();
         const std::scoped_lock lock(mutex);
         connected = std::move(info);
+        return;
+    }
+    if (editor && (event.type == SDL_CONTROLLERBUTTONDOWN || event.type == SDL_CONTROLLERAXISMOTION)) {
+        editor->Handle(event);  // an input to bind, perhaps
         return;
     }
     switch (event.type) {
@@ -148,7 +165,9 @@ void Window::Impl::Handle(const SDL_Event& event) {
         case SDL_KEYDOWN: {
             const SDL_Keysym& key = event.key.keysym;
             const bool alt_enter = key.scancode == SDL_SCANCODE_RETURN && (key.mod & KMOD_ALT) != 0;
-            if ((key.scancode == SDL_SCANCODE_F11 || alt_enter) && event.key.repeat == 0) {
+            if (key.scancode == SDL_SCANCODE_F1 && event.key.repeat == 0) {
+                ToggleEditor();
+            } else if ((key.scancode == SDL_SCANCODE_F11 || alt_enter) && event.key.repeat == 0) {
                 const bool full = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
                 SDL_SetWindowFullscreen(window, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
                 UpdateSize();
@@ -196,23 +215,63 @@ void Window::Impl::UpdateSize() {
     size = (std::uint64_t{static_cast<std::uint32_t>(width)} << 32) | static_cast<std::uint32_t>(height);
 }
 
+void Window::Impl::ToggleEditor() {
+    if (editor) {
+        editor.reset();
+        return;
+    }
+    Capture(false);
+    InputConfig config_now;
+    {
+        const std::scoped_lock lock(mutex);
+        config_now = config;
+    }
+    Result<std::unique_ptr<Editor>> opened = Editor::Open(options.input_files, config_now);
+    if (opened) {
+        editor = *std::move(opened);
+        last_draw = {};
+    }
+}
+
+void Window::Impl::UpdateEditor() {
+    if (!editor) {
+        return;
+    }
+    if (editor->closed()) {
+        editor.reset();
+        return;
+    }
+    if (std::optional<InputConfig> changed = editor->TakeChange()) {
+        const std::scoped_lock lock(mutex);
+        config = *std::move(changed);
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_draw >= kEditorFrame) {
+        last_draw = now;
+        editor->Draw(gamepads ? &*gamepads : nullptr);
+    }
+}
+
 void Window::Impl::UpdatePad() {
     const auto now = std::chrono::steady_clock::now();
     const double seconds = std::chrono::duration<double>(now - last_pad).count();
     last_pad = now;
     int count = 0;
     const std::uint8_t* const keys = SDL_GetKeyboardState(&count);
-    HostInput input{.keys = std::span(keys, static_cast<std::size_t>(count)),
-                    .mouse_buttons = captured ? SDL_GetMouseState(nullptr, nullptr) : 0U,
-                    .mouse_dx = seconds > 0.0 ? moved_x / seconds : 0.0,
-                    .mouse_dy = seconds > 0.0 ? moved_y / seconds : 0.0};
+    const bool has_keyboard = SDL_GetKeyboardFocus() == window || SDL_GetKeyboardFocus() == nullptr;
+    HostInput input{
+        .keys = has_keyboard ? std::span(keys, static_cast<std::size_t>(count)) : std::span<const std::uint8_t>{},
+        .mouse_buttons = captured ? SDL_GetMouseState(nullptr, nullptr) : 0U,
+        .mouse_dx = seconds > 0.0 ? moved_x / seconds : 0.0,
+        .mouse_dy = seconds > 0.0 ? moved_y / seconds : 0.0};
     moved_x = 0.0;
     moved_y = 0.0;
     std::vector<PadState> states;
     std::vector<std::string> guids;
     if (gamepads) {
+        const bool binding = editor && editor->capturing();  // the input is the editor's
         for (std::size_t i = 0; i < gamepads->size(); ++i) {
-            states.push_back(gamepads->state(i));
+            states.push_back(binding ? PadState{} : gamepads->state(i));
         }
         guids = gamepads->guids();
     }

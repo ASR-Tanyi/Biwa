@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Biwa contributors -->
+<!-- The key-map editor's controller: a generic two-grip game controller with the console's
+     controls. Each control's shape has the control's name (src/window/include/biwa/window/input.h,
+     ControlName) as its id, which the editor reads as where to click; the editor writes the labels. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="420" viewBox="0 0 800 420">
+  <g stroke="#5b626e" stroke-width="2" fill="#3a3f48">
+    <!-- Triggers and shoulder buttons, behind the body. -->
+    <rect id="ZL" x="160" y="6" width="130" height="30" rx="12"/>
+    <rect id="ZR" x="510" y="6" width="130" height="30" rx="12"/>
+    <rect id="L" x="140" y="42" width="170" height="34" rx="14"/>
+    <rect id="R" x="490" y="42" width="170" height="34" rx="14"/>
+  </g>
+  <path id="body" fill="#262a31" stroke="#4a505a" stroke-width="3"
+        d="M 200 80 H 600 C 690 80 740 130 760 220 C 785 330 770 405 700 412 C 650 417 615 385 585 345
+           C 570 325 555 318 530 318 H 270 C 245 318 230 325 215 345 C 185 385 150 417 100 412
+           C 30 405 15 330 40 220 C 60 130 110 80 200 80 Z"/>
+  <g stroke="#5b626e" stroke-width="2" fill="#3a3f48">
+    <!-- The left stick: its well, its cap (the press) and its four directions. -->
+    <circle cx="205" cy="170" r="40" fill="#1d2026"/>
+    <circle id="LeftStickPress" cx="205" cy="170" r="27"/>
+    <path id="LeftStickUp" d="M 205 104 L 222 124 H 188 Z"/>
+    <path id="LeftStickDown" d="M 205 236 L 222 216 H 188 Z"/>
+    <path id="LeftStickLeft" d="M 139 170 L 159 153 V 187 Z"/>
+    <path id="LeftStickRight" d="M 271 170 L 251 153 V 187 Z"/>
+    <!-- The D-pad. -->
+    <rect x="276" y="248" width="28" height="28" fill="#30343c"/>
+    <path id="DpadUp" d="M 276 248 V 222 L 290 208 L 304 222 V 248 Z"/>
+    <path id="DpadDown" d="M 276 276 V 302 L 290 316 L 304 302 V 276 Z"/>
+    <path id="DpadLeft" d="M 276 248 H 250 L 236 262 L 250 276 H 276 Z"/>
+    <path id="DpadRight" d="M 304 248 H 330 L 344 262 L 330 276 H 304 Z"/>
+    <!-- The face buttons, where the console's controllers have them. -->
+    <circle id="X" cx="595" cy="126" r="21"/>
+    <circle id="A" cx="639" cy="170" r="21"/>
+    <circle id="B" cx="595" cy="214" r="21"/>
+    <circle id="Y" cx="551" cy="170" r="21"/>
+    <!-- The right stick. -->
+    <circle cx="510" cy="250" r="40" fill="#1d2026"/>
+    <circle id="RightStickPress" cx="510" cy="250" r="27"/>
+    <path id="RightStickUp" d="M 510 184 L 527 204 H 493 Z"/>
+    <path id="RightStickDown" d="M 510 316 L 527 296 H 493 Z"/>
+    <path id="RightStickLeft" d="M 444 250 L 464 233 V 267 Z"/>
+    <path id="RightStickRight" d="M 576 250 L 556 233 V 267 Z"/>
+    <!-- Minus and plus. -->
+    <rect id="Minus" x="322" y="118" width="34" height="24" rx="8"/>
+    <rect id="Plus" x="444" y="118" width="34" height="24" rx="8"/>
+    <!-- Not the console's: the slow walk, below. -->
+    <rect id="SlowWalk" x="335" y="360" width="130" height="34" rx="17" fill="#2f3540"/>
+  </g>
+  <g fill="#30343c" stroke="#4a505a" stroke-width="2">
+    <rect x="365" y="160" width="20" height="20" rx="4"/>
+    <circle cx="425" cy="170" r="11"/>
+  </g>
+</svg>
