@@ -517,7 +517,7 @@ static int Frames(void) {
                   ViOpenLayer(service, layer, native_window) == kViNativeWindowSize);
     const uint32_t vsync = ViVsyncEvent(service, display);
     const uint32_t test = GetService(sm.value, "biwatest");
-    CHECK(52, vsync != 0 && test != 0 && Poll(vsync) == kTimedOut);
+    CHECK(52, vsync != 0 && test != 0);
 
     CHECK(53, InitTexture(&e, 16, 16, kE) == 1 && InitTexture(&f, 16, 16, kF) == 1);
     NVNtexture* const textures[2] = {&e, &f};

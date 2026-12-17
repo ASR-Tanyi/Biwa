@@ -22,6 +22,7 @@
 #include "biwa/a64/a64_sem.h"
 #include "biwa/gpu/commands.h"
 #include "biwa/gpu/device.h"
+#include "biwa/rt/system.h"
 #include "biwa/shader/cache.h"
 
 // The NVN objects the game initialised, and their recorded commands (docs/notes/nvn-abi.md).
@@ -273,12 +274,11 @@ class State {
     Table<T>& TableOf(Kind kind);
 };
 
-// The console's display refreshes 60 times a second.
-inline constexpr std::chrono::nanoseconds kVsyncPeriod{16'666'667};
+using rt::kVsyncPeriod;
 // The vsync a presentation is shown at, `interval` vsyncs after the last one (`last`), on the
 // host's clock: the console shows a window's frames so, whatever the host display's rate, and the
-// game is paced by it. A presentation more than a vsync late is shown at once (`now`), and the
-// count goes on from there; interval 0 is at once.
+// game is paced by it. A presentation more than a vsync late is shown at the next vsync
+// (VsyncAtOrAfter `now`), and the count goes on from there; interval 0 is at once.
 std::chrono::steady_clock::time_point NextVsync(std::chrono::steady_clock::time_point last,
                                                 std::chrono::steady_clock::time_point now, std::int32_t interval);
 

@@ -29,7 +29,6 @@
 #include "adapter.h"
 #include "biwa/gpu/block_linear.h"
 #include "biwa/shader/translate.h"
-#include "services/services.h"
 #include "state.h"
 
 namespace biwa::rt::nvn {
@@ -1479,8 +1478,9 @@ void QueueWaitSync(Nvn& nvn, Address queue, Address sync) {
 }
 
 // The texture is shown at the window's next vsync on the host's clock (NextVsync): the call
-// returns then, and the display's vsync event is signalled, which paces the game at the console's
-// rate whatever the host display's (a swapchain in FIFO mode may wait for that too).
+// returns then, which paces the game at the console's rate whatever the host display's (a
+// swapchain in FIFO mode may wait for that too). The display's vsync event is signalled at every
+// vsync, presented at or not (Kernel::StartVsync).
 void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t index) {
     constexpr std::string_view kFunction = "nvnQueuePresentTexture";
     std::chrono::steady_clock::time_point shown;
@@ -1504,7 +1504,6 @@ void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t i
         shown = state.vsync;
     }
     std::this_thread::sleep_until(shown);  // without the lock: other threads go on
-    services::SignalVsync(nvn.kernel());   // after the lock: the kernel's comes after NVN's
 }
 
 // ---- Programs: the game's shaders, translated (docs/design/07-shaders.md), or Biwa's own for its

@@ -55,8 +55,6 @@ std::shared_ptr<ServiceObject> MakeManagerDisplayRoot();             // "vi:m"
 
 // A layer of the display for the application (am's CreateManagedDisplayLayer): its ID.
 std::uint64_t CreateManagedLayer(Kernel& kernel);
-// Signals the display's vsync event, once a client has it: a frame was presented.
-void SignalVsync(Kernel& kernel);
 
 // What a controller gives in a sample, as hid's NpadCommonState has it: HidNpadButton bits and
 // the sticks' positions (-0x7FFF to 0x7FFF).
