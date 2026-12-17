@@ -309,6 +309,9 @@ Device::Impl::~Impl() {
     if (timeline != VK_NULL_HANDLE) {
         vk.vkDestroySemaphore(core->device, timeline, nullptr);
     }
+    if (timestamps != VK_NULL_HANDLE) {
+        vk.vkDestroyQueryPool(core->device, timestamps, nullptr);
+    }
     DropSwapchain();
 }
 
@@ -560,6 +563,22 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     if (const VkResult result = core->vk.vkCreateSemaphore(core->device, &timeline_info, nullptr, &impl->timeline);
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkCreateSemaphore", result));
+    }
+    // Timestamps for --stats' GPU time, where the queue has them.
+    {
+        std::uint32_t family_count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(best->device, &family_count, nullptr);
+        std::vector<VkQueueFamilyProperties> families(family_count);
+        vkGetPhysicalDeviceQueueFamilyProperties(best->device, &family_count, families.data());
+        if (core->queue_family < family_count && families[core->queue_family].timestampValidBits != 0 &&
+            best->properties.limits.timestampPeriod > 0.0F) {
+            const VkQueryPoolCreateInfo query_info{.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+                                                   .queryType = VK_QUERY_TYPE_TIMESTAMP,
+                                                   .queryCount = 2 * Impl::kTimestampSlots};
+            if (core->vk.vkCreateQueryPool(core->device, &query_info, nullptr, &impl->timestamps) == VK_SUCCESS) {
+                impl->timestamp_period = best->properties.limits.timestampPeriod;
+            }
+        }
     }
     if (Status cache = OpenPipelineCache(*impl, best->device, options.cache_dir); !cache) {
         return std::unexpected(std::move(cache).error());
