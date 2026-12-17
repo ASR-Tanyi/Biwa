@@ -2235,28 +2235,25 @@ std::uint64_t Nanoseconds(std::chrono::steady_clock::duration duration) {
 }
 
 // Device::Submit under the device's lock, ending with a presentation to the swapchain if any.
+// The submissions that may run at once: the device queues the next while the last runs, and the
+// one before it may still be finishing.
+constexpr std::size_t kInFlight = 2;
+
 Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shared_ptr<const CommandList>> lists,
                                    const ToSwapchain* present) {
     const VolkDeviceTable& vk = impl.core->vk;
     VkDevice device = impl.core->device;
 
-    // One submission at a time for now: the last one is done, and its writes copied back, before
-    // the pools are copied for this one.
-    if (!impl.pending.empty()) {
-        const std::uint64_t last = impl.pending.back().number;
-        const VkSemaphoreWaitInfo wait{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-                                       .semaphoreCount = 1,
-                                       .pSemaphores = &impl.timeline,
-                                       .pValues = &last};
-        const auto waiting = std::chrono::steady_clock::now();
-        if (const VkResult result = vk.vkWaitSemaphores(device, &wait, std::numeric_limits<std::uint64_t>::max());
-            result != VK_SUCCESS) {
-            return std::unexpected(VulkanError("vkWaitSemaphores", result));
-        }
-        impl.stats.wait_ns += Nanoseconds(std::chrono::steady_clock::now() - waiting);
-        impl.Retire(last);
+    // Submissions overlap: this one is recorded and submitted while those before run, up to
+    // kInFlight at once. What is done is retired first (its command buffer freed, its writes copied
+    // back); then it waits only for the oldest beyond kInFlight and for the last that named a pool
+    // copied into a buffer of the device's, whose bytes are about to be copied again.
+    std::uint64_t completed = 0;
+    if (const VkResult result = vk.vkGetSemaphoreCounterValue(device, impl.timeline, &completed);
+        result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkGetSemaphoreCounterValue", result));
     }
-
+    impl.Retire(completed);
     std::set<const CommandList*> seen;
     std::set<Pool*> pools;
     CollectPools(impl.state, pools);
@@ -2264,14 +2261,37 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
         CollectPools(*list, seen, pools);
     }
     pools.erase(nullptr);  // a command naming no pool fails as it runs
-    const auto copying = std::chrono::steady_clock::now();
+    std::vector<PoolBacking*> buffers;
+    buffers.reserve(pools.size());
+    std::uint64_t wait_for = impl.pending.size() >= kInFlight ? impl.pending[impl.pending.size() - kInFlight].number : 0;
     for (Pool* const pool : pools) {
         Result<PoolBacking*> buffer = BufferOf(impl.core, *pool);
         if (!buffer) {
             return std::unexpected(std::move(buffer).error());
         }
+        buffers.push_back(*buffer);
         if (!(*buffer)->imported) {
-            std::memcpy((*buffer)->mapped, pool->storage().data(), pool->storage().size());
+            wait_for = std::max(wait_for, (*buffer)->last_use);
+        }
+    }
+    if (wait_for > impl.retired) {
+        const VkSemaphoreWaitInfo wait{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+                                       .semaphoreCount = 1,
+                                       .pSemaphores = &impl.timeline,
+                                       .pValues = &wait_for};
+        const auto waiting = std::chrono::steady_clock::now();
+        if (const VkResult result = vk.vkWaitSemaphores(device, &wait, std::numeric_limits<std::uint64_t>::max());
+            result != VK_SUCCESS) {
+            return std::unexpected(VulkanError("vkWaitSemaphores", result));
+        }
+        impl.stats.wait_ns += Nanoseconds(std::chrono::steady_clock::now() - waiting);
+        impl.Retire(wait_for);
+    }
+    const auto copying = std::chrono::steady_clock::now();
+    for (Pool* const pool : pools) {
+        auto& buffer = static_cast<PoolBacking&>(*pool->backing);
+        if (!buffer.imported) {
+            std::memcpy(buffer.mapped, pool->storage().data(), pool->storage().size());
             impl.stats.pool_bytes_in += pool->storage().size();
         }
     }
@@ -2344,6 +2364,9 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
         return drop(VulkanError("vkQueueSubmit2", result));
     }
     impl.submitted = submission.number;
+    for (PoolBacking* const buffer : buffers) {
+        buffer->last_use = submission.number;
+    }
     impl.pending.push_back(std::move(submission));
     return impl.submitted;
 }

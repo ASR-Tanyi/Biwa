@@ -102,6 +102,7 @@ struct PoolBacking final : Backing {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     std::byte* mapped = nullptr;
     bool imported = false;  // the pool's own memory: `mapped` is its storage, and nothing is copied
+    std::uint64_t last_use = 0;  // the last submission that named it
     ~PoolBacking() override;
 };
 
