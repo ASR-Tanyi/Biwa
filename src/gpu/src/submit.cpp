@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -228,6 +229,71 @@ Result<TextureBacking*> ColorImageOf(const std::shared_ptr<Core>& core, Texture&
 }
 
 // The pool's buffer, made the first time a submission names the pool.
+constexpr VkBufferUsageFlags kPoolBufferUsage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                                                VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+
+// The pool's memory as the device's (VK_EXT_external_memory_host), if the device imports host
+// memory and the pool's is aligned as it needs; none if not, or if the device refuses it.
+std::unique_ptr<PoolBacking> ImportPool(const std::shared_ptr<Core>& core, const Pool& pool) {
+    const std::span<std::byte> storage = pool.storage();
+    const VkDeviceSize alignment = core->host_import_alignment;
+    if (alignment == 0 || storage.empty() || std::bit_cast<std::uintptr_t>(storage.data()) % alignment != 0 ||
+        storage.size() % alignment != 0) {
+        return nullptr;
+    }
+    const VolkDeviceTable& vk = core->vk;
+    constexpr VkExternalMemoryHandleTypeFlagBits kHost = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+    VkMemoryHostPointerPropertiesEXT host{.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+    if (vk.vkGetMemoryHostPointerPropertiesEXT(core->device, kHost, storage.data(), &host) != VK_SUCCESS) {
+        return nullptr;
+    }
+    auto backing = std::make_unique<PoolBacking>();
+    backing->core = core;
+    const VkExternalMemoryBufferCreateInfo external{.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+                                                    .handleTypes = kHost};
+    const VkBufferCreateInfo buffer_info{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                         .pNext = &external,
+                                         .size = storage.size(),
+                                         .usage = kPoolBufferUsage,
+                                         .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    if (vk.vkCreateBuffer(core->device, &buffer_info, nullptr, &backing->buffer) != VK_SUCCESS) {
+        return nullptr;
+    }
+    VkMemoryRequirements requirements{};
+    vk.vkGetBufferMemoryRequirements(core->device, backing->buffer, &requirements);
+    // A host-visible, coherent type the pointer and the buffer both allow (host-coherent: the
+    // game's writes reach the device at each submission, and the device's the game at its end).
+    const std::uint32_t allowed = requirements.memoryTypeBits & host.memoryTypeBits;
+    constexpr VkMemoryPropertyFlags kHostVisible =
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    std::optional<std::uint32_t> type;
+    for (std::uint32_t i = 0; i < core->memory.memoryTypeCount; ++i) {
+        if ((allowed & (1U << i)) != 0 && (core->memory.memoryTypes[i].propertyFlags & kHostVisible) == kHostVisible) {
+            type = i;
+            break;
+        }
+    }
+    if (!type) {
+        return nullptr;  // the destructor destroys the buffer
+    }
+    const VkImportMemoryHostPointerInfoEXT import{.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
+                                                  .handleType = kHost,
+                                                  .pHostPointer = storage.data()};
+    const VkMemoryAllocateInfo allocate{.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                        .pNext = &import,
+                                        .allocationSize = storage.size(),
+                                        .memoryTypeIndex = *type};
+    if (vk.vkAllocateMemory(core->device, &allocate, nullptr, &backing->memory) != VK_SUCCESS ||
+        vk.vkBindBufferMemory(core->device, backing->buffer, backing->memory, 0) != VK_SUCCESS) {
+        return nullptr;
+    }
+    backing->mapped = storage.data();
+    backing->imported = true;
+    return backing;
+}
+
 Result<PoolBacking*> BufferOf(const std::shared_ptr<Core>& core, Pool& pool) {
     if (pool.backing) {
         auto* backing = dynamic_cast<PoolBacking*>(pool.backing.get());
@@ -236,16 +302,17 @@ Result<PoolBacking*> BufferOf(const std::shared_ptr<Core>& core, Pool& pool) {
         }
         return backing;
     }
+    if (std::unique_ptr<PoolBacking> imported = ImportPool(core, pool)) {
+        PoolBacking* const made = imported.get();
+        pool.backing = std::move(imported);
+        return made;
+    }
     const VolkDeviceTable& vk = core->vk;
     auto backing = std::make_unique<PoolBacking>();
     backing->core = core;
     const VkBufferCreateInfo buffer_info{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
                                          .size = pool.storage().size(),
-                                         .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                                  VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
-                                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                                  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                                                  VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                                         .usage = kPoolBufferUsage,
                                          .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     if (const VkResult result = vk.vkCreateBuffer(core->device, &buffer_info, nullptr, &backing->buffer);
         result != VK_SUCCESS) {
@@ -2139,8 +2206,10 @@ void Device::Impl::Retire(std::uint64_t completed) {
             if (write.red_and_blue_swapped) {
                 SwapRedAndBlue(std::span(buffer.mapped + write.offset, write.size));
             }
-            std::memcpy(write.pool->storage().data() + write.offset, buffer.mapped + write.offset, write.size);
-            stats.bytes_back += write.size;
+            if (!buffer.imported) {  // an imported pool's bytes are where the device wrote them
+                std::memcpy(write.pool->storage().data() + write.offset, buffer.mapped + write.offset, write.size);
+                stats.bytes_back += write.size;
+            }
         }
         core->vk.vkFreeCommandBuffers(core->device, command_pool, 1, &done.commands);
         retired = done.number;
@@ -2201,8 +2270,10 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
         if (!buffer) {
             return std::unexpected(std::move(buffer).error());
         }
-        std::memcpy((*buffer)->mapped, pool->storage().data(), pool->storage().size());
-        impl.stats.pool_bytes_in += pool->storage().size();
+        if (!(*buffer)->imported) {
+            std::memcpy((*buffer)->mapped, pool->storage().data(), pool->storage().size());
+            impl.stats.pool_bytes_in += pool->storage().size();
+        }
     }
     impl.stats.pool_copy_ns += Nanoseconds(std::chrono::steady_clock::now() - copying);
 

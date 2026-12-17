@@ -62,6 +62,8 @@ struct Candidate {
     bool depth_bias_clamp = false;
     bool depth_clamp = false;
     FloatControls float_controls;
+    // VK_EXT_external_memory_host's alignment of the host memory it imports (0: no such extension)
+    VkDeviceSize host_import_alignment = 0;
 };
 
 int Rank(VkPhysicalDeviceType type) {
@@ -130,7 +132,13 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device, VkSurface
     if (features.features.shaderInt64 == VK_FALSE) {
         return std::unexpected("no shaderInt64");
     }
-    VkPhysicalDeviceSubgroupProperties subgroups{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+    const bool host_import = std::ranges::any_of(extensions, [](const VkExtensionProperties& extension) {
+        return std::strcmp(extension.extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) == 0;
+    });
+    VkPhysicalDeviceExternalMemoryHostPropertiesEXT host_memory{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+    VkPhysicalDeviceSubgroupProperties subgroups{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
+                                                 .pNext = host_import ? &host_memory : nullptr};
     VkPhysicalDeviceFloatControlsProperties floats{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES,
                                                    .pNext = &subgroups};
     VkPhysicalDeviceProperties2 properties{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &floats};
@@ -146,6 +154,7 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device, VkSurface
         (subgroups.supportedStages & kSubgroupStages) != kSubgroupStages) {
         return std::unexpected("no subgroup votes, ballots and shuffles in fragment and compute stages");
     }
+    candidate.host_import_alignment = host_import ? host_memory.minImportedHostPointerAlignment : 0;
     candidate.float_controls = {
         .denorm_flush_32 = floats.shaderDenormFlushToZeroFloat32 == VK_TRUE,
         .denorm_preserve_32 = floats.shaderDenormPreserveFloat32 == VK_TRUE,
@@ -421,6 +430,9 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     if (core->surface != VK_NULL_HANDLE) {
         device_extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     }
+    if (best->host_import_alignment != 0 && options.import_pools) {
+        device_extensions.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+    }
     const VkDeviceCreateInfo device_info{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                                          .pNext = &features,
                                          .queueCreateInfoCount = 1,
@@ -445,6 +457,7 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     core->depth_bias_clamp = best->depth_bias_clamp;
     core->depth_clamp = best->depth_clamp;
     core->float_controls = best->float_controls;
+    core->host_import_alignment = options.import_pools ? best->host_import_alignment : 0;
     VkFormatProperties d24s8{};
     vkGetPhysicalDeviceFormatProperties(core->physical, VK_FORMAT_D24_UNORM_S8_UINT, &d24s8);
     core->depth_stencil_format = (d24s8.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0

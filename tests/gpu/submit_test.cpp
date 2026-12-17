@@ -19,6 +19,7 @@
 #include "biwa/core/error.h"
 #include "biwa/gpu/commands.h"
 #include "biwa/gpu/device.h"
+#include "page_memory.h"
 
 namespace {
 
@@ -31,6 +32,7 @@ using biwa::gpu::CommandList;
 using biwa::gpu::CopyBufferToTexture;
 using biwa::gpu::CopyTextureToBuffer;
 using biwa::gpu::Device;
+using biwa::gpu::DeviceOptions;
 using biwa::gpu::Pool;
 using biwa::gpu::SetRenderTargets;
 using biwa::gpu::Texture;
@@ -82,7 +84,8 @@ class SubmitTest : public ::testing::Test {
     }
 
     std::unique_ptr<Device> device_;
-    std::vector<std::byte> storage_ = std::vector<std::byte>(0x1000);
+    PageMemory memory_{0x1000};  // the device uses it as its own, where it can
+    std::span<std::byte> storage_ = memory_.span();
     std::shared_ptr<Pool> pool_ = std::make_shared<Pool>(std::span(storage_));
     std::shared_ptr<Texture> texture_ = std::make_shared<Texture>(biwa::gpu::TextureDesc{.width = 4, .height = 4});
 };
@@ -101,8 +104,6 @@ TEST_F(SubmitTest, ClearsAndReadsBackExactly) {
     const Device::Stats stats = device_->stats();
     EXPECT_EQ(stats.submissions, 1U);
     EXPECT_EQ(stats.presents, 0U);
-    EXPECT_EQ(stats.pool_bytes_in, storage_.size());  // the whole pool, before the submission
-    EXPECT_EQ(stats.bytes_back, 64U);                 // the texels copied out
     EXPECT_EQ(device_->WaitFor(number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kAlreadyDone);
     EXPECT_EQ(device_->WaitFor(2, kForever).error().code(), Errc::kInvalidArgument);
 
@@ -412,6 +413,40 @@ TEST_F(SubmitTest, CopiesBetweenPoolsAndTexturesWithRowsApart) {
             EXPECT_EQ(Texel(0x800 + (std::uint64_t{4} * ((y * 4) + x))), expected) << x << ", " << y;
         }
     }
+}
+
+// A pool whose memory is not page-aligned, or any pool on a device told not to import them, goes
+// through a buffer of the device's: copied whole before the submission, its texels written by the
+// device copied back after. A page-aligned pool on a device that imports host memory is the
+// device's own: nothing is copied either way, and the texels land in it all the same.
+TEST_F(SubmitTest, CopiesPoolsOnlyWhereItCannotUseThemAsItsOwn) {
+    const auto clear_and_read = [&](Device& device, const std::shared_ptr<Pool>& pool) {
+        const std::vector<std::shared_ptr<const CommandList>> lists = {
+            List({SetRenderTargets{.colors = {texture_}}, ClearColor{.color = kRed, .mask = 0xF},
+                  CopyTextureToBuffer{.texture = texture_, .width = 4, .height = 4, .pool = pool}})};
+        const biwa::Result<std::uint64_t> number = device.Submit(lists);
+        ASSERT_TRUE(number) << number.error();
+        ASSERT_TRUE(device.WaitFor(*number, kForever));
+        std::uint32_t texel = 0;
+        std::memcpy(&texel, pool->storage().data() + 60, sizeof texel);
+        EXPECT_EQ(texel, kRedTexel);
+    };
+    std::vector<std::byte> unaligned(0x1001);
+    const auto odd = std::make_shared<Pool>(std::span(unaligned).subspan(1));
+    clear_and_read(*device_, odd);
+    const Device::Stats stats = device_->stats();
+    EXPECT_EQ(stats.pool_bytes_in, 0x1000U);  // the whole pool, before the submission
+    EXPECT_EQ(stats.bytes_back, 64U);         // the texels copied out
+    clear_and_read(*device_, pool_);
+    const bool imports = device_->stats().pool_bytes_in == 0x1000U;  // lavapipe does
+    EXPECT_EQ(device_->stats().bytes_back, imports ? 64U : 128U);
+    texture_ = std::make_shared<Texture>(texture_->desc());  // of the next device
+    biwa::Result<std::unique_ptr<Device>> copying = Device::Create(DeviceOptions{.surface = {}, .import_pools = false});
+    ASSERT_TRUE(copying) << copying.error();
+    PageMemory memory(0x1000);
+    clear_and_read(**copying, std::make_shared<Pool>(memory.span()));
+    EXPECT_EQ((*copying)->stats().pool_bytes_in, 0x1000U);
+    EXPECT_EQ((*copying)->stats().bytes_back, 64U);
 }
 
 TEST_F(SubmitTest, RefusesWhatItCannotRunYet) {

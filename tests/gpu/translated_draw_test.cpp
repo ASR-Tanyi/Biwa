@@ -23,6 +23,7 @@
 #include "biwa/gpu/commands.h"
 #include "biwa/gpu/device.h"
 #include "biwa/shader/translate.h"
+#include "page_memory.h"
 #include "shader/maxwell.h"
 
 namespace {
@@ -141,7 +142,8 @@ class TranslatedDrawTest : public ::testing::Test {
     }
 
     std::unique_ptr<Device> device_;
-    std::vector<std::byte> storage_ = std::vector<std::byte>(0x1000);
+    PageMemory memory_{0x1000};  // the device uses it as its own, where it can
+    std::span<std::byte> storage_ = memory_.span();
     std::shared_ptr<Pool> pool_ = std::make_shared<Pool>(std::span(storage_));
     std::shared_ptr<Texture> texture_ =
         std::make_shared<Texture>(biwa::gpu::TextureDesc{.width = kSize, .height = kSize});

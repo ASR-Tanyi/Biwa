@@ -57,6 +57,9 @@ struct Core {
     bool depth_bias_clamp = false;  // clamps polygon offsets (depthBiasClamp)
     bool depth_clamp = false;       // clamps depths instead of clipping (depthClamp)
     FloatControls float_controls;
+    // Pools whose memory is page-aligned are imported as the device's memory, with no copies,
+    // where the device can (VK_EXT_external_memory_host): the alignment it needs, or 0.
+    VkDeviceSize host_import_alignment = 0;
     std::map<SamplerDesc, VkSampler> samplers;  // made as draws need them, under the device's lock
 
     Core() = default;
@@ -98,6 +101,7 @@ struct PoolBacking final : Backing {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     std::byte* mapped = nullptr;
+    bool imported = false;  // the pool's own memory: `mapped` is its storage, and nothing is copied
     ~PoolBacking() override;
 };
 

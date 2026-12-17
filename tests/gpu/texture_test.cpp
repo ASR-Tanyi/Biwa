@@ -27,6 +27,7 @@
 #include "biwa/gpu/commands.h"
 #include "biwa/gpu/device.h"
 #include "biwa/shader/translate.h"
+#include "page_memory.h"
 #include "shader/maxwell.h"
 
 namespace {
@@ -139,7 +140,7 @@ class TextureTest : public ::testing::Test {
                                                  (y / (8 * block_gobs) * gobs_across * 512 * block_gobs) +
                                                  ((y / 8) % block_gobs * 512) + (byte / 64 * 512 * block_gobs) +
                                                  biwa::gpu::GobOffset(byte, y);
-                        storage_.at(kTextures + at) = static_cast<std::byte>(bytes[i]);
+                        storage_[kTextures + at] = static_cast<std::byte>(bytes[i]);
                     }
                 }
             }
@@ -199,7 +200,8 @@ class TextureTest : public ::testing::Test {
     }
 
     std::unique_ptr<Device> device_;
-    std::vector<std::byte> storage_ = std::vector<std::byte>(0x4000);
+    PageMemory memory_{0x4000};  // the device uses it as its own, where it can
+    std::span<std::byte> storage_ = memory_.span();
     std::shared_ptr<Pool> pool_ = std::make_shared<Pool>(std::span(storage_));
     std::shared_ptr<Texture> target_ = std::make_shared<Texture>(TextureDesc{.width = kSize, .height = kSize});
     std::shared_ptr<Program> program_;
@@ -227,7 +229,7 @@ TEST_F(TextureTest, SamplesABlockLinearTexture) {
 TEST_F(TextureTest, SamplesALinearTexture) {
     constexpr std::uint32_t kPitch = 96;
     const auto put = [&](std::uint32_t x, std::uint32_t y, std::uint32_t texel) {
-        std::memcpy(&storage_.at(kTextures + (std::uint64_t{y} * kPitch) + (std::uint64_t{x} * 4)), &texel, 4);
+        std::memcpy(&storage_[kTextures + (std::uint64_t{y} * kPitch) + (std::uint64_t{x} * 4)], &texel, 4);
     };
     for (std::uint32_t y = 0; y < kSize; ++y) {
         for (std::uint32_t x = 0; x < kSize; ++x) {
@@ -290,7 +292,7 @@ TEST_F(TextureTest, SamplesB5G6R5Textures) {
     for (std::uint32_t y = 0; y < kSize; ++y) {
         for (std::uint32_t x = 0; x < kSize; ++x) {
             const std::uint16_t texel = word(x, y);
-            std::memcpy(&storage_.at(kTextures + (std::uint64_t{y} * kPitch) + (std::uint64_t{x} * 2)), &texel, 2);
+            std::memcpy(&storage_[kTextures + (std::uint64_t{y} * kPitch) + (std::uint64_t{x} * 2)], &texel, 2);
         }
     }
     number = Draw(Nearest(std::make_shared<Texture>(
