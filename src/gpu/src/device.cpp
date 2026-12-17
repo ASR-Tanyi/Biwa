@@ -22,12 +22,14 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "biwa/core/file.h"
 #include "biwa/core/record_file.h"
 #include "biwa/core/version.h"
+#include "pipelines.h"
 #include "vulkan.h"
 
 namespace biwa::gpu {
@@ -243,6 +245,7 @@ Error VulkanError(std::string_view what, VkResult result) {
 }
 
 Core::~Core() {
+    pipelines.reset();  // its workers stopped, and what it made destroyed, while the device lasts
     if (pipeline_cache != VK_NULL_HANDLE) {
         vk.vkDestroyPipelineCache(device, pipeline_cache, nullptr);
     }
@@ -561,6 +564,12 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     if (Status cache = OpenPipelineCache(*impl, best->device, options.cache_dir); !cache) {
         return std::unexpected(std::move(cache).error());
     }
+    const unsigned threads =
+        options.compile_threads != 0 ? options.compile_threads : std::max(std::thread::hardware_concurrency() / 2, 1U);
+    core->pipelines = std::make_unique<PipelineStore>(*core, options.cache_dir, DeviceIdentity(best->device), threads);
+    if (const std::string problem = core->pipelines->problem(); !problem.empty()) {
+        impl->cache_problem += std::format("{}{}", impl->cache_problem.empty() ? "" : "; ", problem);
+    }
     if (options.surface && core->surface != VK_NULL_HANDLE) {
         impl->swapchain.emplace();
         impl->swapchain->size = std::move(options.surface->size);
@@ -605,6 +614,8 @@ void Device::SaveCaches() {
         impl.cache_problem = written.error().message();
     }
 }
+
+void Device::WaitForPipelinesAhead() { impl_->core->pipelines->WaitAhead(); }
 
 std::string Device::cache_problem() const {
     const std::scoped_lock lock(impl_->cache_mutex);

@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
 // The device's caches between runs (skipped without a Vulkan device): Vulkan's pipeline cache
-// written when the device ends and read by the next one with the same Biwa, device and driver, and
-// what draws with it renders the same.
+// written when the device ends and read by the next one with the same Biwa, device and driver; the
+// record of pipelines made, which the next device makes on its workers before its draws need them;
+// and what draws with them render the same.
 
 #include <gtest/gtest.h>
 
@@ -20,6 +21,7 @@
 
 #include "biwa/core/error.h"
 #include "biwa/core/file.h"
+#include "biwa/core/record_file.h"
 #include "biwa/gpu/commands.h"
 #include "biwa/gpu/device.h"
 #include "page_memory.h"
@@ -36,9 +38,10 @@ constexpr std::uint64_t kUniforms = 0x100;
 constexpr std::uint64_t kReadback = 0x400;
 
 // A device on the machine, or none (the test is then skipped).
-std::unique_ptr<Device> MakeDevice(const std::filesystem::path& dir) {
+std::unique_ptr<Device> MakeDevice(const std::filesystem::path& dir, unsigned threads = 0) {
     DeviceOptions options;
     options.cache_dir = dir;
+    options.compile_threads = threads;
     biwa::Result<std::unique_ptr<Device>> made = Device::Create(options);
     if (!made) {
         EXPECT_EQ(made.error().code(), biwa::Errc::kUnsupported) << made.error();
@@ -47,8 +50,10 @@ std::unique_ptr<Device> MakeDevice(const std::filesystem::path& dir) {
     return std::move(*made);
 }
 
-// Draws the corner triangle in red on blue with Biwa's own shaders, and gives the texels.
-std::vector<std::uint32_t> DrawTriangle(Device& device) {
+// Draws the corner triangle in red on blue with Biwa's own shaders (as a list of triangles, or as a
+// strip: another pipeline), and gives the texels.
+std::vector<std::uint32_t> DrawTriangle(Device& device,
+                                        biwa::gpu::Primitive primitive = biwa::gpu::Primitive::kTriangles) {
     PageMemory memory(0x1000);
     const std::span<std::byte> storage = memory.span();
     auto pool = std::make_shared<biwa::gpu::Pool>(storage);
@@ -68,7 +73,8 @@ std::vector<std::uint32_t> DrawTriangle(Device& device) {
                 biwa::gpu::BindUniformBuffer{
                     .stage = biwa::gpu::Stage::kFragment, .index = 0, .pool = pool, .offset = kUniforms, .size = 16},
                 biwa::gpu::SetViewport{.width = kSize, .height = kSize},
-                biwa::gpu::SetScissor{.width = kSize, .height = kSize}, biwa::gpu::Draw{.first = 0, .count = 3},
+                biwa::gpu::SetScissor{.width = kSize, .height = kSize},
+                biwa::gpu::Draw{.primitive = primitive, .first = 0, .count = 3},
                 biwa::gpu::CopyTextureToBuffer{
                     .texture = texture, .width = kSize, .height = kSize, .pool = pool, .offset = kReadback}}})};
     const biwa::Result<std::uint64_t> number = device.Submit(lists);
@@ -124,6 +130,70 @@ TEST(PipelineCacheTest, KeepsVulkansPipelineCacheForTheNextDevice) {
     std::unique_ptr<Device> device = MakeDevice(dir.path());
     ASSERT_NE(device, nullptr);
     EXPECT_GT(device->stats().pipeline_cache_loaded, 0U);
+}
+
+// The record of pipelines: what one device made, the next makes on its workers from its start, and
+// its draws make none; records it cannot use are dropped.
+TEST(PipelineCacheTest, MakesRecordedPipelinesAheadOfTheDraws) {
+    const biwa::test::TempDir dir;
+    std::vector<std::uint32_t> listed;
+    std::vector<std::uint32_t> strip;
+    {
+        std::unique_ptr<Device> device = MakeDevice(dir.path());
+        if (!device) {
+            GTEST_SKIP() << "no Vulkan device";
+        }
+        listed = DrawTriangle(*device);
+        strip = DrawTriangle(*device, biwa::gpu::Primitive::kTriangleStrip);
+        listed = DrawTriangle(*device);  // made already
+        const Device::Stats stats = device->stats();
+        EXPECT_EQ(stats.pipelines_recorded, 0U);
+        EXPECT_EQ(stats.pipelines_at_draws, 2U);
+        EXPECT_GT(stats.pipeline_compile_ns, 0U);
+    }
+    EXPECT_EQ(strip, listed);  // the same triangle
+    {
+        std::unique_ptr<Device> device = MakeDevice(dir.path(), 2);
+        ASSERT_NE(device, nullptr);
+        EXPECT_EQ(device->cache_problem(), "");
+        device->WaitForPipelinesAhead();
+        Device::Stats stats = device->stats();
+        EXPECT_EQ(stats.pipelines_recorded, 2U);
+        EXPECT_EQ(stats.pipelines_ahead, 2U);
+        EXPECT_EQ(stats.pipelines_ahead_failed, 0U);
+        EXPECT_EQ(DrawTriangle(*device), listed);
+        EXPECT_EQ(DrawTriangle(*device, biwa::gpu::Primitive::kTriangleStrip), strip);
+        stats = device->stats();
+        EXPECT_EQ(stats.pipelines_at_draws, 0U);
+    }
+    // Draws at once, while the worker may still be making them: they wait, and still make none.
+    {
+        std::unique_ptr<Device> device = MakeDevice(dir.path(), 1);
+        ASSERT_NE(device, nullptr);
+        EXPECT_EQ(DrawTriangle(*device, biwa::gpu::Primitive::kTriangleStrip), strip);
+        EXPECT_EQ(DrawTriangle(*device), listed);
+        EXPECT_EQ(device->stats().pipelines_at_draws, 0U);
+    }
+    // A pipeline of a shape the record does not have: dropped, and the file written without it.
+    const std::filesystem::path file = dir.path() / "pipelines.bin";
+    biwa::Result<std::vector<std::byte>> bytes = biwa::ReadFileBytes(file);
+    ASSERT_TRUE(bytes);
+    std::vector<std::byte> stray(1 + 32 + 8, std::byte{0});
+    stray.front() = static_cast<std::byte>('P');
+    const std::vector<std::byte> framed = biwa::RecordFile::Framed(stray);
+    bytes->insert(bytes->end(), framed.begin(), framed.end());
+    ASSERT_TRUE(biwa::WriteFileAtomic(file, *bytes));
+    {
+        std::unique_ptr<Device> device = MakeDevice(dir.path());
+        ASSERT_NE(device, nullptr);
+        EXPECT_NE(device->cache_problem().find("could not be used"), std::string::npos) << device->cache_problem();
+        device->WaitForPipelinesAhead();
+        EXPECT_EQ(device->stats().pipelines_ahead, 2U);
+    }
+    std::unique_ptr<Device> device = MakeDevice(dir.path());
+    ASSERT_NE(device, nullptr);
+    EXPECT_EQ(device->cache_problem(), "");
+    EXPECT_EQ(device->stats().pipelines_recorded, 2U);
 }
 
 }  // namespace

@@ -35,6 +35,9 @@ std::string_view ResultName(VkResult result);
 // An Errc::kIo error for a failed Vulkan call: "<what>: VK_ERROR_... (<n>)".
 Error VulkanError(std::string_view what, VkResult result);
 
+class PipelineStore;
+struct ShapeBacking;
+
 // The Vulkan device itself, shared by the device and by every image and buffer made on it, so that
 // it outlives them all.
 struct Core {
@@ -64,6 +67,8 @@ struct Core {
     std::map<SamplerDesc, VkSampler> samplers;  // made as draws need them, under the device's lock
     // Vulkan's pipeline cache, which every pipeline is made through (internally synchronized).
     VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
+    // Programs' modules, layouts and pipelines, by what they are made from (pipelines.h).
+    std::unique_ptr<PipelineStore> pipelines;
 
     Core() = default;
     ~Core();
@@ -126,16 +131,14 @@ struct PipelineKey {
     auto operator<=>(const PipelineKey&) const = default;
 };
 
-// A program's shader modules and layout (push descriptors, one binding per uniform buffer its
-// shaders read), and a pipeline for each set of colour targets and vertex input it has drawn with.
+// A program on the device: its shape's modules and layout (push descriptors, a binding for each
+// resource its shaders read) and pipelines, which the device's pipeline store keeps (shared with
+// every program of the same shape), and what its descriptors are bound from.
 struct ProgramBacking final : Backing {
     std::shared_ptr<Core> core;
-    VkShaderModule vertex = VK_NULL_HANDLE;
-    VkShaderModule fragment = VK_NULL_HANDLE;
-    VkShaderModule compute = VK_NULL_HANDLE;
+    std::shared_ptr<ShapeBacking> shape;
     VkPipeline compute_pipeline = VK_NULL_HANDLE;  // a compute program's
-    VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
-    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;      // the shape's
     struct Uniform {
         Stage stage = Stage::kVertex;
         std::uint32_t index = 0;    // the game's binding
@@ -159,16 +162,14 @@ struct ProgramBacking final : Backing {
     std::vector<Imaged> images;
     std::vector<StageConstants> constants;  // the program's own
     std::vector<std::uint32_t> inputs;      // the vertex attribute locations the vertex stage reads
-    std::map<PipelineKey, VkPipeline> pipelines;
     // The program again with its vertex stage translated for vertex attributes of other kinds than
     // floats, for each set of kinds a draw has given it.
     std::map<InputKinds, std::shared_ptr<Program>> variants;
-    ~ProgramBacking() override;
 };
 
-// The program's modules and layout, made the first time a submission draws with it.
+// The program's shape on the device, made the first time a submission draws with it.
 Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& program);
-// Its pipeline for `key`, made the first time it is needed.
+// Its pipeline for `key`, made the first time it is needed (or ahead of it, from the record).
 Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key);
 
 // A texture format's Vulkan format.

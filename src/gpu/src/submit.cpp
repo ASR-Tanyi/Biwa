@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "biwa/gpu/device.h"
+#include "pipelines.h"
 #include "video_core/textures/astc.h"
 #include "vulkan.h"
 
@@ -2263,7 +2264,8 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
     pools.erase(nullptr);  // a command naming no pool fails as it runs
     std::vector<PoolBacking*> buffers;
     buffers.reserve(pools.size());
-    std::uint64_t wait_for = impl.pending.size() >= kInFlight ? impl.pending[impl.pending.size() - kInFlight].number : 0;
+    std::uint64_t wait_for =
+        impl.pending.size() >= kInFlight ? impl.pending[impl.pending.size() - kInFlight].number : 0;
     for (Pool* const pool : pools) {
         Result<PoolBacking*> buffer = BufferOf(impl.core, *pool);
         if (!buffer) {
@@ -2505,10 +2507,17 @@ Result<Device::Frame> Device::LastFrame() {
 }
 
 Device::Stats Device::stats() const {
+    const PipelineStore::Stats pipelines = impl_->core->pipelines->stats();
     const std::scoped_lock lock(impl_->mutex);
     Stats stats = impl_->stats;
     stats.submissions = impl_->submitted;
     stats.presents = impl_->presents;
+    stats.pipelines_recorded = pipelines.recorded;
+    stats.pipelines_ahead = pipelines.ahead;
+    stats.pipelines_ahead_failed = pipelines.ahead_failed;
+    stats.pipelines_at_draws = pipelines.at_draws;
+    stats.pipeline_compile_ns = pipelines.compile_ns;
+    stats.pipeline_wait_ns = pipelines.wait_ns;
     return stats;
 }
 
