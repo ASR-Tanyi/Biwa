@@ -123,6 +123,69 @@ TEST(ResampleTest, InterpolatesStereoSamplesFromTheOneBefore) {
     EXPECT_EQ(steady, std::vector<float>(std::size_t{240} * 2, 7.0F));
 }
 
+// A stereo delay of 1 ms (48 samples) over one frame of 240 samples, an impulse on the left.
+std::array<std::vector<float>, 2> DelayImpulse(const audio::DelayParameters& parameters, bool in_place) {
+    audio::Delay delay;
+    delay.Initialize(parameters);
+    std::array<std::vector<float>, 2> in = {std::vector<float>(240), std::vector<float>(240)};
+    in[0][0] = 1000;
+    std::array<std::vector<float>, 2> out = {std::vector<float>(240, -1.0F), std::vector<float>(240, -1.0F)};
+    std::array<std::vector<float>, 2>& to = in_place ? in : out;
+    const std::array<std::span<const float>, 2> inputs = {in[0], in[1]};
+    const std::array<std::span<float>, 2> outputs = {to[0], to[1]};
+    delay.Process(parameters, inputs, outputs);
+    return to;
+}
+
+constexpr audio::DelayParameters kStereoDelay = {
+    .channels = 2, .time = 1, .time_max = 1000, .sample_rate = 48000, .in_gain = 1, .feedback = 0.5F, .wet = 1};
+
+TEST(DelayTest, DelaysByItsTimeAndFeedsBackEachLineIntoItself) {
+    audio::Delay delay;
+    delay.Initialize(kStereoDelay);
+    EXPECT_EQ(delay.length(0), 48U);
+    const std::array<std::vector<float>, 2> out = DelayImpulse(kStereoDelay, false);
+    const float feedback = 0.5F * 0.97998046875F;
+    for (std::size_t k = 0; k < 240; ++k) {
+        const float expected = k == 48    ? 1000
+                               : k == 96  ? 1000 * feedback
+                               : k == 144 ? 1000 * feedback * feedback
+                               : k == 192 ? 1000 * feedback * feedback * feedback
+                                          : 0;
+        EXPECT_FLOAT_EQ(out[0][k], expected) << k;
+        EXPECT_EQ(out[1][k], 0) << k;
+    }
+    // In place, as a mix's buffers usually are: the same.
+    EXPECT_EQ(DelayImpulse(kStereoDelay, true), out);
+}
+
+TEST(DelayTest, SpreadsFeedbackAcrossChannelsAndMixesDryLowPassedAndWet) {
+    audio::DelayParameters crossed = kStereoDelay;
+    crossed.spread = 1;  // all feedback into the other channel
+    const float feedback = 0.5F * 0.97998046875F;
+    std::array<std::vector<float>, 2> out = DelayImpulse(crossed, false);
+    EXPECT_FLOAT_EQ(out[0][48], 1000);
+    EXPECT_EQ(out[0][96], 0);
+    EXPECT_FLOAT_EQ(out[1][96], 1000 * feedback);
+    EXPECT_FLOAT_EQ(out[0][144], 1000 * feedback * feedback);
+
+    audio::DelayParameters filtered = kStereoDelay;
+    filtered.dry = 0.5F;
+    filtered.lowpass = 0.5F;  // the line's input: 0.525 of it, plus 0.475 of the last
+    out = DelayImpulse(filtered, false);
+    const float kept = 0.5F * 0.949951171875F;
+    EXPECT_FLOAT_EQ(out[0][0], 500);  // dry
+    EXPECT_FLOAT_EQ(out[0][48], 1000 * (1 - kept));
+    EXPECT_FLOAT_EQ(out[0][49], 1000 * (1 - kept) * kept);
+
+    audio::DelayParameters none = kStereoDelay;
+    none.time = 0;
+    audio::Delay delay;
+    delay.Initialize(none);
+    EXPECT_EQ(delay.length(0), 1U);  // a line of one sample: the input a sample later
+    EXPECT_FALSE(audio::Delay::ValidChannels(3));
+}
+
 TEST(Pcm16Test, RoundsAndClampsAndSilencesNotANumber) {
     EXPECT_EQ(audio::ToPcm16(1.4F), 1);
     EXPECT_EQ(audio::ToPcm16(-2.6F), -3);

@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 namespace biwa::rt::audio {
 
@@ -59,5 +60,52 @@ Stereo Downmix(const std::array<float, 6>& surround, const std::array<float, 4>&
 void ResampleStereo(std::span<const float> from, Stereo& last, std::span<float> to);
 
 std::int16_t ToPcm16(float sample);
+
+// The renderer's delay effect (DelayInfo), as yuzu's audio_core renders it: each channel's input
+// goes into a delay line of `time` milliseconds through a one-pole low-pass, with the lines'
+// outputs fed back across the channels (a matrix by the channel spread); its output is the input
+// at the dry gain plus the line's output at the wet gain.
+struct DelayParameters {
+    std::uint32_t channels = 0;  // 1, 2, 4 or 6
+    std::uint32_t time = 0;      // milliseconds
+    std::uint32_t time_max = 0;
+    float sample_rate = 0;
+    float in_gain = 0;
+    float feedback = 0;
+    float wet = 0;
+    float dry = 0;
+    float spread = 0;
+    float lowpass = 0;
+};
+
+class Delay {
+   public:
+    static constexpr std::size_t kMaxChannels = 6;
+    static bool ValidChannels(std::uint32_t channels) {
+        return channels == 1 || channels == 2 || channels == 4 || channels == 6;
+    }
+
+    // Lines of the parameters' length, silent; then the gains.
+    void Initialize(const DelayParameters& parameters);
+    // The gains alone, the lines as they are.
+    void SetGains(const DelayParameters& parameters);
+    [[nodiscard]] bool initialized() const { return initialized_; }
+    [[nodiscard]] std::size_t length(std::size_t channel) const { return lines_[channel].size(); }
+
+    // Each sample of the channels' inputs into their outputs, which may be the same buffers.
+    void Process(const DelayParameters& parameters, std::span<const std::span<const float>> inputs,
+                 std::span<const std::span<float>> outputs);
+
+   private:
+    bool initialized_ = false;
+    std::array<std::vector<float>, kMaxChannels> lines_{};
+    std::array<std::size_t, kMaxChannels> positions_{};
+    std::array<float, kMaxChannels> lowpass_{};
+    float feedback_ = 0;
+    float base_ = 0;   // a line's own feedback
+    float cross_ = 0;  // into its neighbours
+    float lowpass_gain_ = 0;
+    float lowpass_feedback_ = 0;
+};
 
 }  // namespace biwa::rt::audio

@@ -153,8 +153,9 @@ enum : std::uint8_t { kEffectUsed = 3, kEffectRemoved = 4 };
 enum : std::uint8_t { kSinkInvalid = 0, kSinkDevice = 1, kSinkCircularBuffer = 2 };
 // Voices' sample formats.
 enum : std::uint8_t { kPcm8 = 1, kPcm16 = 2, kPcmFloat = 5, kAdpcm = 6 };
-// The effects whose dry gain is applied: delay and reverb.
+// The effects rendered: delays, and reverbs at their dry gain.
 enum : std::uint8_t { kEffectDelay = 3, kEffectReverb = 4 };
+enum : std::uint8_t { kDelayInitialize = 0, kDelayUpdate = 1, kDelayUpdated = 2 };  // a delay's parameter states
 
 // Things Biwa does not render yet, each said once on stderr when a game first asks for it.
 void Unrendered(std::string_view what) {
@@ -262,7 +263,12 @@ struct Effect {
     std::array<std::uint8_t, kMaxChannels> input{};
     std::array<std::uint8_t, kMaxChannels> output{};
     std::uint32_t channels = 0;
-    float dry = 1;  // a delay's or a reverb's dry gain
+    float dry = 1;  // a reverb's dry gain
+    // A delay's parameters, their state (0: to initialize, 1: to update, 2: up to date), and its
+    // lines.
+    audio::DelayParameters delay{};
+    std::uint8_t delay_state = 0;
+    audio::Delay delay_lines{};
 };
 
 class Renderer final : public ServiceObject, public AudioSource {
@@ -630,7 +636,7 @@ class Renderer final : public ServiceObject, public AudioSource {
         effect.channels = std::min<std::uint32_t>(Get<std::uint16_t>(in, 0x2E), kMaxChannels);
         effect.dry = 1;
         if (type == kEffectDelay) {
-            effect.dry = Q14(Get<std::int32_t>(in, 0x48));
+            UpdateDelay(effect, in, is_new);
         } else if (type == kEffectReverb) {
             effect.dry = Q14(Get<std::int32_t>(in, 0x5C));
         }
@@ -642,6 +648,35 @@ class Renderer final : public ServiceObject, public AudioSource {
             status = kEffectUsed;
         }
         Put(out, 0, status);  // a second version's result state stays zero: nothing is processed
+    }
+
+    // A delay's parameters (DelayInfo::ParameterVersion1 from 0x20, as yuzu's audio_core takes them):
+    // kept only if its most channels are 1, 2, 4 or 6, its channels those if valid or else the most;
+    // the game's parameter state taken once the last was processed; a new delay starts again.
+    static void UpdateDelay(Effect& effect, std::span<const std::byte> in, bool is_new) {
+        const auto most = Get<std::uint16_t>(in, 0x2C);
+        if (!audio::Delay::ValidChannels(most)) {
+            return;
+        }
+        const auto channels = Get<std::uint16_t>(in, 0x2E);
+        const bool channels_valid = audio::Delay::ValidChannels(channels);
+        effect.delay = {.channels = channels_valid ? channels : most,
+                        .time = Get<std::uint32_t>(in, 0x34),
+                        .time_max = Get<std::uint32_t>(in, 0x30),
+                        .sample_rate = Q14(Get<std::int32_t>(in, 0x38)),
+                        .in_gain = Q14(Get<std::int32_t>(in, 0x3C)),
+                        .feedback = Q14(Get<std::int32_t>(in, 0x40)),
+                        .wet = Q14(Get<std::int32_t>(in, 0x44)),
+                        .dry = Q14(Get<std::int32_t>(in, 0x48)),
+                        .spread = Q14(Get<std::int32_t>(in, 0x4C)),
+                        .lowpass = Q14(Get<std::int32_t>(in, 0x50))};
+        effect.channels = effect.delay.channels;
+        if (channels_valid && effect.delay_state == kDelayUpdated) {
+            effect.delay_state = Get<std::uint8_t>(in, 0x54);
+        }
+        if (is_new) {
+            effect.delay_state = kDelayInitialize;
+        }
     }
 
     // A voice channel's resource: its volumes into its mix's buffers (VoiceChannelResource). One
@@ -943,17 +978,21 @@ class Renderer final : public ServiceObject, public AudioSource {
     // (bypassed) copies its input to its output.
     void ApplyEffects(std::size_t id, std::vector<float>& buffers) {
         const Mix& mix = mixes_[id];
-        std::vector<const Effect*> effects;
-        for (const Effect& effect : effects_) {
+        std::vector<Effect*> effects;
+        for (Effect& effect : effects_) {
             if (effect.type != 0 && effect.mix == static_cast<std::int32_t>(id)) {
                 effects.push_back(&effect);
             }
         }
         std::ranges::stable_sort(effects, {}, &Effect::order);
-        for (const Effect* effect : effects) {
-            const bool dry = effect->enabled && (effect->type == kEffectDelay || effect->type == kEffectReverb);
+        for (Effect* effect : effects) {
+            if (effect->enabled && effect->type == kEffectDelay) {
+                Delay(*effect, mix, buffers);
+                continue;
+            }
+            const bool dry = effect->enabled && effect->type == kEffectReverb;
             if (dry) {
-                Unrendered("delays' and reverbs' wet output");
+                Unrendered("reverbs' wet output");
             } else if (effect->enabled) {
                 Unrendered(std::format("effects of type {}", effect->type));
             }
@@ -969,6 +1008,26 @@ class Renderer final : public ServiceObject, public AudioSource {
                 }
             }
         }
+    }
+
+    // An enabled delay: its lines made (again) or its gains taken as its parameter state says,
+    // then this frame of its channels.
+    void Delay(Effect& effect, const Mix& mix, std::vector<float>& buffers) {
+        if (effect.delay_state == kDelayInitialize || !effect.delay_lines.initialized()) {
+            effect.delay_lines.Initialize(effect.delay);
+        } else if (effect.delay_state == kDelayUpdate) {
+            effect.delay_lines.SetGains(effect.delay);
+        }
+        effect.delay_state = kDelayUpdated;
+        std::array<std::span<const float>, kMaxChannels> inputs{};
+        std::array<std::span<float>, kMaxChannels> outputs{};
+        std::vector<float> unused(parameter_.sample_count);  // a channel whose buffer is not the mix's
+        for (std::uint32_t c = 0; c < effect.delay.channels; ++c) {
+            inputs[c] = effect.input[c] < mix.buffers ? Buffer(buffers, mix.offset + effect.input[c]) : unused;
+            outputs[c] = effect.output[c] < mix.buffers ? Buffer(buffers, mix.offset + effect.output[c]) : unused;
+        }
+        effect.delay_lines.Process(effect.delay, std::span(inputs).first(effect.delay.channels),
+                                   std::span(outputs).first(effect.delay.channels));
     }
 
     // A sub-mix into the mix it names: each of its buffers into each of that one's, by its volume
