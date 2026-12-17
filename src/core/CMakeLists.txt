@@ -20,6 +20,7 @@ biwa_add_module(core LAYER 0
         src/hex.cpp
         src/json.cpp
         src/log.cpp
+        src/record_file.cpp
         src/sha256.cpp
         ${CMAKE_CURRENT_BINARY_DIR}/gen/version.cpp)
 target_link_libraries(biwa_core

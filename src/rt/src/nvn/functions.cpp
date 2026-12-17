@@ -1595,7 +1595,8 @@ GameStage ReadGameStage(State& state, Address data, Address control, std::string
                          .bytes = at.pool->storage().subspan(at.offset, end),
                          .code_offset = code,
                          .workgroup = workgroup,
-                         .constants = at.pool->storage().subspan(at.offset + begin, end - begin)},
+                         .constants = at.pool->storage().subspan(at.offset + begin, end - begin),
+                         .extent = end},
                 .data = at,
                 .constants_offset = begin,
                 .constants_size = end - begin};
@@ -1622,7 +1623,8 @@ GameStage ReadGameStage(State& state, Address data, Address control, std::string
     }
     return {.code = {.stage = type == kVertexType ? shader::Stage::kVertex : shader::Stage::kFragment,
                      .bytes = code.pool->storage().subspan(code.offset),
-                     .constants = code.pool->storage().subspan(code.offset + begin, end - begin)},
+                     .constants = code.pool->storage().subspan(code.offset + begin, end - begin),
+                     .extent = end},
             .data = code,
             .constants_offset = begin,
             .constants_size = end - begin};
@@ -1689,22 +1691,26 @@ gpu::ViewType ViewTypeOf(shader::TextureType type) {
 
 // How a game program's vertex stage is translated again for integer vertex attributes: from copies
 // of both stages' code and constants (the fragment stage reads what the vertex stage writes), with
-// each location's type as the draw's attributes give it.
+// each location's type as the draw's attributes give it, through the translation cache if there is one.
 gpu::Program::Retranslate Retranslation(const std::vector<shader::StageCode>& codes, shader::DepthMode depth,
-                                        const shader::FloatControls& floats) {
+                                        const shader::FloatControls& floats,
+                                        std::shared_ptr<shader::TranslationCache> cache) {
     struct Saved {
         std::vector<shader::StageCode> codes;
         std::vector<std::vector<std::byte>> bytes;
         std::vector<std::vector<std::byte>> constants;
         shader::DepthMode depth;
         shader::FloatControls floats;
+        std::shared_ptr<shader::TranslationCache> cache;
     };
-    auto saved =
-        std::make_shared<Saved>(Saved{.codes = codes, .bytes = {}, .constants = {}, .depth = depth, .floats = floats});
+    auto saved = std::make_shared<Saved>(Saved{
+        .codes = codes, .bytes = {}, .constants = {}, .depth = depth, .floats = floats, .cache = std::move(cache)});
     saved->bytes.reserve(codes.size());
     saved->constants.reserve(codes.size());
     for (shader::StageCode& code : saved->codes) {
-        saved->bytes.emplace_back(code.bytes.begin(), code.bytes.end());
+        const std::span<const std::byte> own =
+            code.extent == 0 ? code.bytes : code.bytes.first(std::min(code.extent, code.bytes.size()));
+        saved->bytes.emplace_back(own.begin(), own.end());
         saved->constants.emplace_back(code.constants.begin(), code.constants.end());
         code.bytes = saved->bytes.back();
         code.constants = saved->constants.back();
@@ -1727,7 +1733,8 @@ gpu::Program::Retranslate Retranslation(const std::vector<shader::StageCode>& co
                     break;
             }
         }
-        Result<std::vector<shader::Translated>> program = shader::TranslateProgram(codes, saved->depth, saved->floats);
+        Result<std::vector<shader::Translated>> program =
+            shader::TranslateProgramCached(saved->cache.get(), codes, saved->depth, saved->floats);
         if (!program) {
             return std::unexpected(std::move(program).error());
         }
@@ -1773,7 +1780,8 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
                   .separate_denorms = controls.separate_denorms,
                   .separate_rounding = controls.separate_rounding};
     }
-    Result<std::vector<shader::Translated>> program = shader::TranslateProgram(codes, depth, floats);
+    Result<std::vector<shader::Translated>> program =
+        shader::TranslateProgramCached(state.shader_cache.get(), codes, depth, floats);
     if (!program) {
         Stop(std::format("{}: {}", function, program.error().message()));
     }
@@ -1851,7 +1859,7 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
         return std::make_shared<gpu::Program>(std::move(translated[0]));
     }
     return std::make_shared<gpu::Program>(std::move(translated[0]), std::move(translated[1]),
-                                          Retranslation(codes, depth, floats));
+                                          Retranslation(codes, depth, floats, state.shader_cache));
 }
 
 // nvnProgramSetShaders and SetShadersExt: `count` stages, each `stride` bytes.
