@@ -3,9 +3,11 @@
 
 #include "biwa/rt/game.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -54,8 +56,8 @@ std::optional<gpu::PresentMode> PresentModeNamed(std::string_view name) {
     return std::nullopt;
 }
 
-// Player 1's controller from the window's keyboard and mouse, pushed into hid at the window's rate
-// while the game runs; closing the window ends the process.
+// The players' controllers from the window's keyboard, mouse and game controllers, pushed into hid
+// at the window's rate while the game runs; closing the window ends the process.
 class WindowInput {
    public:
     WindowInput(Kernel& kernel, const window::Window& shown, std::ostream& err)
@@ -69,13 +71,18 @@ class WindowInput {
                       std::fflush(nullptr);
                       std::_Exit(0);
                   }
-                  const window::Pad pad = shown.pad();
-                  services::PushNpadInput(kernel, 0,
-                                          services::NpadInput{.buttons = pad.buttons,
-                                                              .stick_l_x = pad.stick_l_x,
-                                                              .stick_l_y = pad.stick_l_y,
-                                                              .stick_r_x = pad.stick_r_x,
-                                                              .stick_r_y = pad.stick_r_y});
+                  const std::array<std::optional<window::Pad>, window::kPlayerCount> pads = shown.pads();
+                  std::array<std::optional<services::NpadInput>, window::kPlayerCount> inputs;
+                  for (std::size_t i = 0; i < pads.size(); ++i) {
+                      if (const std::optional<window::Pad>& pad = pads.at(i)) {
+                          inputs.at(i) = services::NpadInput{.buttons = pad->buttons,
+                                                             .stick_l_x = pad->stick_l_x,
+                                                             .stick_l_y = pad->stick_l_y,
+                                                             .stick_r_x = pad->stick_r_x,
+                                                             .stick_r_y = pad->stick_r_y};
+                      }
+                  }
+                  services::PushNpadInputs(kernel, 0, inputs);
                   next += kPeriod;
                   std::this_thread::sleep_until(next);
               }
@@ -296,7 +303,14 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
     // the GPU's last frame, as tests read them).
     std::unique_ptr<window::Window> shown;
     if (!headless) {
-        Result<std::unique_ptr<window::Window>> opened = window::Window::Open({.title = "Biwa"});
+        // The key map: the defaults, the global file's and the game's (work/input.json) on top.
+        Result<window::InputConfig> config =
+            window::LoadInputConfig(window::GlobalInputConfigPath(), work / "input.json");
+        if (!config) {
+            err << std::format("biwa: {}; the default key map is used\n", config.error().message());
+            config = window::DefaultInputConfig();
+        }
+        Result<std::unique_ptr<window::Window>> opened = window::Window::Open({.title = "Biwa", .input = *config});
         if (opened) {
             shown = std::move(*opened);
         } else {

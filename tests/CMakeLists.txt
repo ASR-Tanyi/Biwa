@@ -113,7 +113,7 @@ biwa_add_test(gpu_test
 target_include_directories(gpu_test PRIVATE ${PROJECT_SOURCE_DIR}/src/gpu/src)  # "shaders.h"
 target_compile_definitions(gpu_test PRIVATE BIWA_SHADER_SOURCES="${PROJECT_SOURCE_DIR}/src/gpu/shaders")
 
-biwa_add_test(window_test SOURCES window/window_test.cpp DEPS window)
+biwa_add_test(window_test SOURCES window/input_test.cpp window/window_test.cpp DEPS window)
 
 biwa_add_test(shader_test
     SOURCES shader/translate_test.cpp

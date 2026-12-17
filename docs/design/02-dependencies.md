@@ -24,10 +24,10 @@
 | libopus 1.5.2 | `hwopus` (Opus decoding service); built static, the library only, without the 1.5 deep-learning extensions | BSD-3-Clause |
 | libvpx | VP9 movies, for games that decode VP9 through a path Biwa implements ([08](08-audio-input-media.md)) | BSD-3-Clause |
 | DejaVu Sans 2.37 | The runtime's stand-in for the console's shared fonts (`pl:u`), carried in the runtime's code. Its licence notice must go with any binary Biwa packages | Bitstream Vera Fonts licence (DejaVu changes public domain) |
-| SDL 2 | The game's window, its Vulkan surface, the keyboard and mouse read as a controller, and the audio device (`src/window`); built static with video, events and audio only | Zlib |
+| SDL 2 | The game's window, its Vulkan surface, the keyboard, mouse and game controllers read as the players' controllers, and the audio device (`src/window`); built static with video, events, joysticks and game controllers (XInput, RawInput, Windows.Gaming.Input and HIDAPI's drivers), the software renderer and audio | Zlib |
 | Capstone (AArch64 only) | Disassembly in the `biwa` command (`biwa lift --explain`) and in test failures. The runtime and game executables never link it: their reports give instruction words, which `biwa lift --explain` disassembles | BSD-3-Clause |
 
-Windows itself provides the Vulkan loader (installed with the GPU driver); the window, the keyboard and mouse, and audio (WASAPI) are reached through SDL 2.
+Windows itself provides the Vulkan loader (installed with the GPU driver); the window, the keyboard, mouse and game controllers, and audio (WASAPI) are reached through SDL 2.
 
 ## Ported code
 
