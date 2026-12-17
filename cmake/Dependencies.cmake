@@ -103,6 +103,36 @@ if(NOT WIN32)
 endif()
 FetchContent_MakeAvailable(sdl2)
 
+# Dear ImGui 1.93.1: the key-map editor's window (src/window), drawn with SDL's renderer. Built static:
+# the library with its SDL 2 and SDL_Renderer 2 backends, without its Win32 functions (SDL gives the
+# clipboard; nothing opens a shell).
+FetchContent_Declare(imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG 1ddd7ee13d12cf2663ca175141e38398fab39711  # v1.93.1
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+FetchContent_MakeAvailable(imgui)
+add_library(biwa_imgui STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl2.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer2.cpp)
+target_include_directories(biwa_imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+target_compile_definitions(biwa_imgui PUBLIC IMGUI_DISABLE_WIN32_FUNCTIONS IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+target_link_libraries(biwa_imgui PUBLIC SDL2::SDL2-static)
+
+# nanosvg (2026-07-10): the key-map editor's controller picture, parsed and rasterized (src/window,
+# which compiles its implementation). Header-only, with no releases, so pinned to a commit; only
+# fetched, not its own CMake project (SOURCE_SUBDIR names no CMakeLists.txt).
+FetchContent_Declare(nanosvg
+    GIT_REPOSITORY https://github.com/memononen/nanosvg.git
+    GIT_TAG 239e102ec2c691f2902e20ace2ed36ee4a35cfe6
+    SOURCE_SUBDIR none
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+FetchContent_MakeAvailable(nanosvg)
+add_library(biwa_nanosvg INTERFACE)
+target_include_directories(biwa_nanosvg SYSTEM INTERFACE ${nanosvg_SOURCE_DIR}/src)
+
 # libopus 1.5.2: Opus decoding for hwopus (src/rt). Built static, the decoder's library only: no
 # programs, tests, installation or the 1.5 deep-learning extensions (DRED, OSCE). Release asset
 # opus-1.5.2.tar.gz.

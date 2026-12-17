@@ -31,6 +31,7 @@ Result<lift::Module> LoadExefsModule(const std::filesystem::path& path);
 int RunBuild(Args args, std::ostream& out, std::ostream& err);
 int RunExtract(Args args, std::ostream& out, std::ostream& err);
 int RunInfo(Args args, std::ostream& out, std::ostream& err);
+int RunInput(Args args, std::ostream& out, std::ostream& err);
 int RunLift(Args args, std::ostream& out, std::ostream& err);
 int RunPort(Args args, std::ostream& out, std::ostream& err);
 int RunRomfs(Args args, std::ostream& out, std::ostream& err);
