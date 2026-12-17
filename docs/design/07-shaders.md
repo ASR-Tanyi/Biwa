@@ -104,7 +104,7 @@ indirect branches (BRX), which NVN's compiler writes for switches.
 | `shaders/records/<hash>.bin` (not yet) | Code hash + logged values | Never (it is input) |
 | `cache/shaders.bin`: each program's stages, translated (SPIR-V and the resources each reads) | SHA-256 of the translator's ID (Biwa's version, a hash of every source the translation is built from: `src/shader`, the ported recompiler, the dependencies' pins; the file's format), the stages' code and constants, the vertex stage's inputs, the depth mode and the device's float controls | Any change to those sources: a file of another translator is started again. A record damaged (a run stopped while writing it) ends what is read: the file is written again with the records before it |
 | `shaders/pipelines.bin` | Pipeline keys | A change to the key format |
-| `shaders/vk_pipeline_cache.bin` | Vulkan's own header (vendor, device, driver UUID) | Driver update |
+| `cache/pipeline_cache.bin`: Vulkan's pipeline cache, which every pipeline is made through | Biwa's version, the device's vendor and device IDs, the driver's version, Vulkan's pipeline cache UUID and the device's and driver's UUIDs (and Vulkan's own header inside) | A Biwa, driver or GPU of another version: the file is not given to the driver, and is written again. Written when the device ends, and before the process ends any other way (the game ending, the window closed, a stop) |
 
 All of these are made from the game, so they stay in the work folder and are never committed or shared. Deleting `<work>/cache` makes the next run a cold one.
 

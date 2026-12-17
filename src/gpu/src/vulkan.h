@@ -9,6 +9,7 @@
 #include <compare>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -61,6 +62,8 @@ struct Core {
     // where the device can (VK_EXT_external_memory_host): the alignment it needs, or 0.
     VkDeviceSize host_import_alignment = 0;
     std::map<SamplerDesc, VkSampler> samplers;  // made as draws need them, under the device's lock
+    // Vulkan's pipeline cache, which every pipeline is made through (internally synchronized).
+    VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
 
     Core() = default;
     ~Core();
@@ -101,7 +104,7 @@ struct PoolBacking final : Backing {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     std::byte* mapped = nullptr;
-    bool imported = false;  // the pool's own memory: `mapped` is its storage, and nothing is copied
+    bool imported = false;       // the pool's own memory: `mapped` is its storage, and nothing is copied
     std::uint64_t last_use = 0;  // the last submission that named it
     ~PoolBacking() override;
 };
@@ -273,6 +276,13 @@ struct Device::Impl {
         std::size_t next = 0;               // the next of `acquired`
     };
     std::optional<Swapchain> swapchain;
+
+    // The pipeline cache's file and the header that says whose it is (none without a cache folder),
+    // and what went wrong with it.
+    std::mutex cache_mutex;  // guards these, and writing the file
+    std::optional<std::filesystem::path> pipeline_cache_file;
+    std::vector<std::byte> pipeline_cache_header;
+    std::string cache_problem;
 
     Impl() = default;
     ~Impl();

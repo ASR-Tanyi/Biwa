@@ -174,7 +174,11 @@ gpu::Device* State::GpuIfAny() {
         Result<std::unique_ptr<gpu::Device>> made = gpu::Device::Create(gpu_options);
         if (made) {
             gpu = std::move(*made);
+            gpu_made = gpu.get();
             platform::WriteError(std::format("biwa: gpu: {}\n", gpu->description()));
+            if (const std::string problem = gpu->cache_problem(); !problem.empty()) {
+                platform::WriteError(std::format("biwa: pipeline cache: {}\n", problem));
+            }
         } else {
             gpu_error = made.error().message();
         }

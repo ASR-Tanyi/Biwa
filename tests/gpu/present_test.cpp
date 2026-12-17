@@ -52,7 +52,7 @@ class PresentTest : public ::testing::Test {
         biwa::gpu::Surface surface = biwa::gpu::HeadlessSurface(0, 0);
         surface.size = [this] { return size_; };
         biwa::Result<std::unique_ptr<Device>> made =
-            Device::Create(DeviceOptions{.surface = std::move(surface), .present_mode = mode});
+            Device::Create(DeviceOptions{.surface = std::move(surface), .present_mode = mode, .cache_dir = {}});
         if (!made) {
             ASSERT_TRUE(made.error().code() == Errc::kUnsupported || made.error().code() == Errc::kIo) << made.error();
             GTEST_SKIP() << made.error();

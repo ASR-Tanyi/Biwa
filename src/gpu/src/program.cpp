@@ -298,7 +298,7 @@ Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& pr
                       .module = backing->compute,
                       .pName = "main"},
             .layout = backing->layout};
-        if (const VkResult result = vk.vkCreateComputePipelines(core->device, VK_NULL_HANDLE, 1, &pipeline_info,
+        if (const VkResult result = vk.vkCreateComputePipelines(core->device, core->pipeline_cache, 1, &pipeline_info,
                                                                 nullptr, &backing->compute_pipeline);
             result != VK_SUCCESS) {
             return std::unexpected(VulkanError("vkCreateComputePipelines", result));
@@ -549,7 +549,7 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) 
     VkPipeline pipeline = VK_NULL_HANDLE;
     const Core& core = *program.core;
     if (const VkResult result =
-            core.vk.vkCreateGraphicsPipelines(core.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+            core.vk.vkCreateGraphicsPipelines(core.device, core.pipeline_cache, 1, &info, nullptr, &pipeline);
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkCreateGraphicsPipelines", result));
     }

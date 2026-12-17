@@ -441,7 +441,8 @@ TEST_F(SubmitTest, CopiesPoolsOnlyWhereItCannotUseThemAsItsOwn) {
     const bool imports = device_->stats().pool_bytes_in == 0x1000U;  // lavapipe does
     EXPECT_EQ(device_->stats().bytes_back, imports ? 64U : 128U);
     texture_ = std::make_shared<Texture>(texture_->desc());  // of the next device
-    biwa::Result<std::unique_ptr<Device>> copying = Device::Create(DeviceOptions{.surface = {}, .import_pools = false});
+    biwa::Result<std::unique_ptr<Device>> copying =
+        Device::Create(DeviceOptions{.surface = {}, .import_pools = false, .cache_dir = {}});
     ASSERT_TRUE(copying) << copying.error();
     PageMemory memory(0x1000);
     clear_and_read(**copying, std::make_shared<Pool>(memory.span()));

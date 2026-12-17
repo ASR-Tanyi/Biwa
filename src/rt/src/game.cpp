@@ -21,6 +21,7 @@
 #include <thread>
 #include <vector>
 
+#include "before_exit.h"
 #include "biwa/rt/address_space.h"
 #include "biwa/rt/audio.h"
 #include "biwa/rt/coverage.h"
@@ -69,6 +70,7 @@ class WindowInput {
                   if (shown.closed()) {
                       err << "biwa: the window was closed\n";
                       err.flush();
+                      BeforeExit();
                       std::fflush(nullptr);
                       std::_Exit(0);
                   }
@@ -334,13 +336,19 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
     }
     if (shown) {
         window::Window* const surface_of = shown.get();
-        (*graphics)->state().gpu_options = {
-            .surface =
-                gpu::Surface{.instance_extensions = shown->vulkan_instance_extensions(),
-                             .create = [surface_of](void* instance) { return surface_of->CreateSurface(instance); },
-                             .size = [surface_of] { return surface_of->size(); }},
-            .present_mode = present_mode};
+        (*graphics)->state().gpu_options.surface =
+            gpu::Surface{.instance_extensions = shown->vulkan_instance_extensions(),
+                         .create = [surface_of](void* instance) { return surface_of->CreateSurface(instance); },
+                         .size = [surface_of] { return surface_of->size(); }};
+        (*graphics)->state().gpu_options.present_mode = present_mode;
     }
+    // The device's caches, kept in the work folder for the next run and written before it ends.
+    (*graphics)->state().gpu_options.cache_dir = work / "cache";
+    SetBeforeExit([&state = (*graphics)->state()] {
+        if (gpu::Device* const made = state.gpu_made.load(); made != nullptr) {
+            made->SaveCaches();
+        }
+    });
     std::optional<WindowInput> input;
     if (shown) {
         input.emplace(kernel, *shown, err);
@@ -384,9 +392,11 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
     }
     if (kernel.RunningThreads() != 0) {  // svcExitProcess ends every thread; so does a stop
         err.flush();
+        BeforeExit();
         std::fflush(nullptr);
         std::_Exit(code_out);
     }
+    SetBeforeExit({});  // the device writes its caches as it ends
     StopWritingCoverage();
     InstallKernel(nullptr);
     nvn::InstallNvn(nullptr);
