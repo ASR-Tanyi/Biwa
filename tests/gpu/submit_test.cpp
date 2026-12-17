@@ -266,14 +266,14 @@ TEST_F(SubmitTest, RunsListsAsTheGameRecordedThem) {
     EXPECT_EQ(Texel(kReadback), kRedTexel);
     EXPECT_EQ(Texel(kReadback + 60), kRedTexel);
 
-    // The targets last until the next SetRenderTargets, across submissions; a submission waits for
-    // the one before, whose writes are then copied back.
+    // The targets last until the next SetRenderTargets, across submissions, which run in order
+    // though a submission no longer waits for the one before.
     auto other = std::make_shared<Texture>(biwa::gpu::TextureDesc{.width = 2, .height = 2});
     const std::uint64_t set = Submit({List({SetRenderTargets{.colors = {other}}})});
     const std::uint64_t cleared = Submit({List({ClearColor{.color = kBlue, .mask = 0xF}, ReadBack(other)})});
     EXPECT_EQ(cleared, set + 1);
-    EXPECT_EQ(device_->WaitFor(set, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kAlreadyDone);
     Finish(cleared);
+    EXPECT_EQ(device_->WaitFor(set, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kAlreadyDone);
     EXPECT_EQ(Texel(kReadback), kBlueTexel);
     EXPECT_EQ(Texel(kReadback + 12), kBlueTexel);
     EXPECT_EQ(Texel(kReadback + 16), kRedTexel);  // the 4 x 4 texture's second row, from before
@@ -447,6 +447,36 @@ TEST_F(SubmitTest, CopiesPoolsOnlyWhereItCannotUseThemAsItsOwn) {
     clear_and_read(**copying, std::make_shared<Pool>(memory.span()));
     EXPECT_EQ((*copying)->stats().pool_bytes_in, 0x1000U);
     EXPECT_EQ((*copying)->stats().bytes_back, 64U);
+}
+
+// Submissions overlap: the next is submitted while the last runs, two at once at most; one that
+// names a pool copied into the device's buffer waits for the last that named it first.
+TEST_F(SubmitTest, SubmitsWhileTheLastRunsAndWaitsOnlyForWhatItMust) {
+    // Many submissions of imported pools: none waits until two are running.
+    const auto clear = [&](const std::array<float, 4>& color) {
+        return Submit({List(
+            {SetRenderTargets{.colors = {texture_}}, ClearColor{.color = color, .mask = 0xF}, ReadBack(texture_)})});
+    };
+    std::uint64_t last = 0;
+    for (int i = 0; i < 8; ++i) {
+        last = clear(i % 2 == 0 ? kRed : kBlue);
+    }
+    Finish(last);
+    EXPECT_EQ(Texel(kReadback), kBlueTexel);  // the last, which ran last
+    // A copied pool: written back between the submissions that name it.
+    std::vector<std::byte> unaligned(0x1001);
+    const auto copied = std::make_shared<Pool>(std::span(unaligned).subspan(1));
+    const auto read_into = [&](const std::array<float, 4>& color) {
+        return Submit({List({SetRenderTargets{.colors = {texture_}}, ClearColor{.color = color, .mask = 0xF},
+                             CopyTextureToBuffer{.texture = texture_, .width = 4, .height = 4, .pool = copied}})});
+    };
+    read_into(kRed);
+    const std::uint64_t blue = read_into(kBlue);
+    Finish(blue);
+    std::uint32_t texel = 0;
+    std::memcpy(&texel, copied->storage().data(), sizeof texel);
+    EXPECT_EQ(texel, kBlueTexel);
+    EXPECT_EQ(device_->stats().bytes_back, 128U);  // both copies' texels, in order
 }
 
 TEST_F(SubmitTest, RefusesWhatItCannotRunYet) {

@@ -174,8 +174,9 @@ Status MakeSwapchain(Device::Impl& impl, bool srgb) {
         }
         return {};
     };
-    // An acquire semaphore is free again once the submission that waited on it is done, which one
-    // submission at a time makes so two presentations later: one more than the images is enough.
+    // An acquire semaphore is free again once the submission that waited on it is done: with at
+    // most two submissions running at once (kInFlight), that one is done three presentations later,
+    // and there are at least two images: one more than the images is enough.
     if (Status made = make(chain.rendered, count); !made) {
         return made;
     }
