@@ -5,6 +5,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -40,12 +41,24 @@ inline constexpr std::uint32_t kDefaultPerformanceConfiguration = 0x0002'0003;
 
 // The display (vi) and its layers, which am makes too (the application's); NVN's presents signal
 // its vsync event. Layer IDs count from 1; an open layer's binder in the relay service has its ID.
+// The console's display refreshes 60 times a second. Its vsyncs, on the host's clock, are the
+// multiples of that period from the clock's epoch: the vsync event (Kernel::StartVsync) is
+// signalled at them, and presentations are shown at them (nvn::NextVsync).
+inline constexpr std::chrono::nanoseconds kVsyncPeriod{16'666'667};
+// The first vsync at `time` or after it.
+inline std::chrono::steady_clock::time_point VsyncAtOrAfter(std::chrono::steady_clock::time_point time) {
+    const auto since = std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch());
+    const auto vsyncs = (since + kVsyncPeriod - std::chrono::nanoseconds(1)) / kVsyncPeriod;
+    return std::chrono::steady_clock::time_point(
+        std::chrono::duration_cast<std::chrono::steady_clock::duration>(vsyncs * kVsyncPeriod));
+}
+
 struct DisplayState {
     std::mutex mutex;
     std::uint64_t next_layer = 1;
     std::set<std::uint64_t> layers;
     std::set<std::uint64_t> open_layers;
-    std::shared_ptr<Event> vsync;        // made when a client first asks for it
+    std::shared_ptr<Event> vsync;        // made when a client first asks for it, signalled from then on
     std::shared_ptr<Event> buffer_free;  // the binders' native handle, always signaled
 };
 

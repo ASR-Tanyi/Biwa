@@ -6,13 +6,35 @@
 // default) and its resolution, docked; the application's layer from appletOE (ISelfController's
 // CreateManagedDisplayLayer), opened into a native window, a parcel whose flat binder object names
 // the layer's binder in "dispdrv"; the binder's reference count and native handle (a signaled
-// event) in the relay service; the vsync event, not signaled before anything is presented; a stray
+// event) in the relay service; the vsync event, signaled at each of the display's 60 vsyncs a
+// second whether or not anything is presented; a stray
 // layer on the other service's display, and both layers closed, destroyed and opened again.
 // Returns 0 when all is as the console does it, else the number of the check that failed.
 
 #include "vi.h"
 
 enum { kSuccess = 0, kTimedOut = 0xEA01 };
+
+static uint32_t WaitFor(uint32_t handle, uint64_t timeout_ns) {
+    register uint64_t x0 __asm__("x0");
+    register uint64_t x1 __asm__("x1") = (uint64_t)&handle;
+    register uint64_t x2 __asm__("x2") = 1;
+    register uint64_t x3 __asm__("x3") = timeout_ns;
+    __asm__ volatile("svc #0x18" : "=r"(x0), "+r"(x1) : "r"(x2), "r"(x3), "m"(handle) : "memory");
+    return (uint32_t)x0;
+}
+
+static uint32_t ClearEvent(uint32_t handle) {
+    register uint64_t x0 __asm__("x0") = handle;
+    __asm__ volatile("svc #0x12" : "+r"(x0) : : "memory");
+    return (uint32_t)x0;
+}
+
+static uint64_t Ticks(void) {  // the system counter, 19.2 MHz
+    uint64_t ticks;
+    __asm__ volatile("mrs %0, cntpct_el0" : "=r"(ticks));
+    return ticks;
+}
 
 #define CHECK(number, condition) \
     do {                         \
@@ -74,9 +96,15 @@ int main(void) {
     CHECK(31, reply.result == kSuccess && reply.ncopies == 1 && Poll(reply.copies[0]) == kSuccess);
     CHECK(32, CloseHandle(reply.copies[0]) == kSuccess);
 
-    // The vsync event: nothing presented yet.
+    // The vsync event, with nothing presented: signaled at each vsync, waited for and cleared six
+    // times in at least five vsyncs' time (the first may be signaled already).
     const uint32_t vsync = ViVsyncEvent(service, display);
-    CHECK(40, vsync != 0 && Poll(vsync) == kTimedOut);
+    CHECK(40, vsync != 0);
+    const uint64_t start = Ticks();
+    for (int i = 0; i < 6; ++i) {
+        CHECK(41, WaitFor(vsync, 1000000000ULL) == kSuccess && ClearEvent(vsync) == kSuccess);
+    }
+    CHECK(42, Ticks() - start >= 5 * 19200000ULL / 60);
 
     // A stray layer on the manager's display service, its own binder; both layers closed and
     // destroyed, the application's opened again.

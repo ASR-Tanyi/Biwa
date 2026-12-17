@@ -235,7 +235,7 @@ class DisplayService final : public ServiceObject {
                 }
                 return;
             }
-            case 5202: {  // GetDisplayVsyncEvent(u64 display) -> the vsync event, which presents signal
+            case 5202: {  // GetDisplayVsyncEvent(u64 display) -> the vsync event, signalled at each vsync
                 CheckDisplay(ctx, ctx.In<std::uint64_t>(0));
                 std::shared_ptr<Event> event;
                 {
@@ -246,6 +246,7 @@ class DisplayService final : public ServiceObject {
                     }
                     event = display.vsync;
                 }
+                ctx.kernel().StartVsync(event);
                 ctx.OutCopyHandle(event->readable);
                 return;
             }
@@ -290,18 +291,6 @@ std::uint64_t CreateManagedLayer(Kernel& kernel) {
     const std::uint64_t layer = display.next_layer++;
     display.layers.insert(layer);
     return layer;
-}
-
-void SignalVsync(Kernel& kernel) {
-    std::shared_ptr<Event> vsync;
-    {
-        DisplayState& display = kernel.system().display;
-        const std::scoped_lock lock(display.mutex);
-        vsync = display.vsync;
-    }
-    if (vsync) {
-        kernel.Signal(*vsync);
-    }
 }
 
 }  // namespace biwa::rt::services

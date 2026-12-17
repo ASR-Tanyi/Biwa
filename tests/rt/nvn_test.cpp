@@ -2577,7 +2577,8 @@ TEST_F(NvnTest, GivesAWindowsTexturesInTurn) {
 }
 
 // Presentations are shown at the console's vsyncs on the host's clock: `interval` vsyncs after the
-// last, at once when more than a vsync late (counting on from then), or at once for interval 0.
+// last, at the next vsync when more than a vsync late (counting on from then), or at once for
+// interval 0. The vsyncs are the multiples of the period from the clock's epoch.
 TEST(NvnVsyncTest, ShowsPresentationsAtTheConsolesVsyncs) {
     using std::chrono::steady_clock;
     const steady_clock::time_point start{std::chrono::seconds(100)};
@@ -2585,11 +2586,17 @@ TEST(NvnVsyncTest, ShowsPresentationsAtTheConsolesVsyncs) {
     EXPECT_EQ(nvn::NextVsync(start, start + std::chrono::milliseconds(5), 2), start + (2 * nvn::kVsyncPeriod));
     // Late by less than a vsync: still that vsync, so the cadence holds.
     EXPECT_EQ(nvn::NextVsync(start, start + std::chrono::milliseconds(30), 1), start + nvn::kVsyncPeriod);
-    // Later: at once.
+    // Later: at the next vsync.
     const steady_clock::time_point late = start + std::chrono::milliseconds(40);
-    EXPECT_EQ(nvn::NextVsync(start, late, 1), late);
+    const steady_clock::time_point next = biwa::rt::VsyncAtOrAfter(late);
+    EXPECT_EQ(nvn::NextVsync(start, late, 1), next);
     EXPECT_EQ(nvn::NextVsync(start, late, 0), late);
-    EXPECT_EQ(nvn::NextVsync(steady_clock::time_point{}, late, 1), late);  // the first
+    EXPECT_EQ(nvn::NextVsync(steady_clock::time_point{}, late, 1), next);  // the first
+    EXPECT_GE(next, late);
+    EXPECT_LT(next - late, nvn::kVsyncPeriod);
+    EXPECT_EQ(next.time_since_epoch() % nvn::kVsyncPeriod, steady_clock::duration::zero());
+    EXPECT_EQ(biwa::rt::VsyncAtOrAfter(next), next);
+    EXPECT_EQ(biwa::rt::VsyncAtOrAfter(next + std::chrono::nanoseconds(1)), next + nvn::kVsyncPeriod);
 }
 
 TEST_F(NvnTest, LeavesDispatchWithItsSlotsWhenGone) {

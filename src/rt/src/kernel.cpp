@@ -8,10 +8,12 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -82,6 +84,38 @@ std::int32_t Signed(std::uint64_t value) { return static_cast<std::int32_t>(stat
 }
 
 }  // namespace
+
+// StartVsync's thread, which signals the event at each vsync until it is stopped.
+struct Kernel::VsyncThread {
+    VsyncThread(Kernel& kernel, std::shared_ptr<Event> event)
+        : thread([this, &kernel, event = std::move(event)] {
+              std::unique_lock lock(mutex);
+              auto next = VsyncAtOrAfter(std::chrono::steady_clock::now());
+              while (!wake.wait_until(lock, next, [this] { return stopping; })) {
+                  kernel.Signal(*event);
+                  // The next vsync, or the first still to come where the host slept through some
+                  // (the event cannot count them).
+                  next = VsyncAtOrAfter(std::max(next + kVsyncPeriod, std::chrono::steady_clock::now()));
+              }
+          }) {}
+    ~VsyncThread() {
+        {
+            const std::scoped_lock lock(mutex);
+            stopping = true;
+        }
+        wake.notify_one();
+        thread.join();
+    }
+    VsyncThread(const VsyncThread&) = delete;
+    VsyncThread& operator=(const VsyncThread&) = delete;
+    VsyncThread(VsyncThread&&) = delete;
+    VsyncThread& operator=(VsyncThread&&) = delete;
+
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool stopping = false;
+    std::thread thread;  // last: started once the rest is made
+};
 
 Kernel::Kernel(const ProcessInfo& process)
     : process_(process), memory_(kAddressSpace), handles_(process.handle_table_size) {}
@@ -196,6 +230,7 @@ std::shared_ptr<KernelObject> Kernel::ObjectForIpc(std::uint32_t handle) const {
 }
 
 Kernel::~Kernel() {
+    vsync_.reset();  // stopped before what it signals goes
     {
         const std::scoped_lock lock(mutex_);
         for (const std::shared_ptr<Thread>& thread : threads_) {
@@ -384,6 +419,13 @@ void Kernel::Signal(Event& event) {
     if (!event.readable->signaled) {
         event.readable->signaled = true;
         Notify(*event.readable);
+    }
+}
+
+void Kernel::StartVsync(std::shared_ptr<Event> event) {
+    const std::scoped_lock lock(mutex_);
+    if (!vsync_) {
+        vsync_ = std::make_unique<VsyncThread>(*this, std::move(event));
     }
 }
 

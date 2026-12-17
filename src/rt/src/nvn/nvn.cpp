@@ -166,7 +166,7 @@ std::chrono::steady_clock::time_point NextVsync(std::chrono::steady_clock::time_
         return now;
     }
     const std::chrono::steady_clock::time_point due = last + (interval * kVsyncPeriod);
-    return due + kVsyncPeriod < now ? now : due;
+    return due + kVsyncPeriod < now ? VsyncAtOrAfter(now) : due;
 }
 
 gpu::Device* State::GpuIfAny() {

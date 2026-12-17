@@ -309,6 +309,10 @@ class Kernel {
     void SignalEvent(BiwaCpu& c);
     // Signals and clears `event` as svcSignalEvent and svcClearEvent do, for services.
     void Signal(Event& event);
+    // Signals `event` at each of the display's vsyncs from now on (VsyncAtOrAfter), on a host
+    // thread, as the console's display does whether or not anything is presented: the display's
+    // vsync event, once a client asks for it. Once; the kernel stops it as it ends.
+    void StartVsync(std::shared_ptr<Event> event);
     void Clear(Event& event);
     // svcClearEvent (0x12): w0 = either handle of an event; clearing a clear event succeeds.
     void ClearEvent(BiwaCpu& c);
@@ -508,6 +512,8 @@ class Kernel {
     };
     std::vector<Moved> moved_;
     std::uint64_t heap_size_ = 0;
+    struct VsyncThread;
+    std::unique_ptr<VsyncThread> vsync_;  // StartVsync's (the lock guards starting it)
 };
 
 // Makes rt_svc go to `kernel` (biwa/rt/dispatch.h, SetSupervisorCall); null for none, so SVCs stop
