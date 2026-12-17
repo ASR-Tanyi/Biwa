@@ -152,6 +152,23 @@ class Device {
         std::uint64_t pipelines_at_draws = 0;
         std::uint64_t pipeline_compile_ns = 0;
         std::uint64_t pipeline_wait_ns = 0;
+        // Where the time goes: the GPU's time running submissions (from its timestamps, where its
+        // queue has them; for those retired), the host's recording them (waits left out), and what
+        // they did: draws and dispatches, renderings begun, barriers, copies of render targets made
+        // for draws that sample them (and their bytes), textures uploaded (and their bytes), and
+        // the bytes of textures' storage looked at (hashed) to know whether they changed.
+        std::uint64_t gpu_ns = 0;
+        std::uint64_t record_ns = 0;
+        std::uint64_t draws = 0;
+        std::uint64_t dispatches = 0;
+        std::uint64_t renderings = 0;
+        std::uint64_t barriers = 0;
+        std::uint64_t target_copies = 0;
+        std::uint64_t target_copy_bytes = 0;
+        std::uint64_t uploads = 0;
+        std::uint64_t upload_bytes = 0;
+        std::uint64_t hashed_bytes = 0;
+        std::uint64_t hash_ns = 0;
     };
     [[nodiscard]] Stats stats() const;
 

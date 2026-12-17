@@ -3,6 +3,7 @@
 
 #include "biwa/rt/game.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -197,6 +198,26 @@ class StatsReporter {
             if (device_ != nullptr) {
                 line += std::format(", {} samples queued, {} dropped", device_->queued(), dropped_now - dropped_before);
             }
+            // Where a frame's time goes: the GPU's running and the host's recording and hashing, in
+            // ms/s, and what a frame asks of the GPU.
+            const double frames = std::max(presents * seconds, 1.0);
+            const auto per_frame = [&](std::uint64_t after, std::uint64_t earlier) {
+                return static_cast<double>(after - earlier) / frames;
+            };
+            line += std::format(
+                "; GPU busy {:.0f} ms/s, recording {:.0f} ms/s, hashing textures {:.0f} ms/s ({:.0f} MB/s); a frame: "
+                "{:.0f} draws, {:.0f} dispatches, {:.0f} renderings, {:.0f} barriers, {:.1f} copies of render targets "
+                "({:.1f} MB), {:.1f} uploads ({:.1f} MB)",
+                per_second(gpu_now.gpu_ns, gpu_before.gpu_ns) / 1e6,
+                per_second(gpu_now.record_ns, gpu_before.record_ns) / 1e6,
+                per_second(gpu_now.hash_ns, gpu_before.hash_ns) / 1e6,
+                per_second(gpu_now.hashed_bytes, gpu_before.hashed_bytes) / 1e6,
+                per_frame(gpu_now.draws, gpu_before.draws), per_frame(gpu_now.dispatches, gpu_before.dispatches),
+                per_frame(gpu_now.renderings, gpu_before.renderings), per_frame(gpu_now.barriers, gpu_before.barriers),
+                per_frame(gpu_now.target_copies, gpu_before.target_copies),
+                per_frame(gpu_now.target_copy_bytes, gpu_before.target_copy_bytes) / 1e6,
+                per_frame(gpu_now.uploads, gpu_before.uploads),
+                per_frame(gpu_now.upload_bytes, gpu_before.upload_bytes) / 1e6);
             if (const std::shared_ptr<shader::TranslationCache> cache = graphics_.state().shader_cache) {
                 const shader::TranslationCache::Stats shaders = cache->stats();
                 line += std::format("; shaders (so far): {} translated in {:.0f} ms, {} from the cache", shaders.misses,

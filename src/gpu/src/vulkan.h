@@ -189,6 +189,7 @@ struct WriteBack {
 struct Pending {
     std::uint64_t number = 0;
     VkCommandBuffer commands = VK_NULL_HANDLE;
+    std::optional<std::uint32_t> timestamps;  // the first of its two queries, where the queue has them
     std::vector<std::shared_ptr<const CommandList>> lists;
     std::vector<WriteBack> write_backs;
     std::vector<std::shared_ptr<Pool>> staging;  // textures' texels on their way up
@@ -203,6 +204,11 @@ struct Device::Impl {
     std::mutex mutex;  // guards everything below, and the backings of what submissions name
     VkCommandPool command_pool = VK_NULL_HANDLE;
     VkSemaphore timeline = VK_NULL_HANDLE;  // signalled with each submission's number
+    // Timestamps at each submission's start and end, two queries for each of kTimestampSlots
+    // submissions in turn (none where the queue has no timestamps), and nanoseconds a tick.
+    static constexpr std::uint32_t kTimestampSlots = 16;
+    VkQueryPool timestamps = VK_NULL_HANDLE;
+    double timestamp_period = 0.0;
     std::uint64_t submitted = 0;
     std::uint64_t retired = 0;  // the last submission whose writes were copied back
     std::deque<Pending> pending;

@@ -967,6 +967,7 @@ class Translator {
                                           descriptors.writes.data());
         }
         vk_.vkCmdDispatch(commands_, dispatch.x, dispatch.y, dispatch.z);
+        ++impl_.stats.dispatches;
         StorageWritten();
         return {};
     }
@@ -1129,6 +1130,7 @@ class Translator {
             return ready;
         }
         vk_.vkCmdDraw(commands_, draw.count, draw.instances, draw.first, draw.first_instance);
+        ++impl_.stats.draws;
         return {};
     }
 
@@ -1440,6 +1442,9 @@ class Translator {
             .srcSubresource = layers, .dstSubresource = layers, .extent = {desc.width, desc.height, 1}};
         vk_.vkCmdCopyImage(commands_, (*source)->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (*destination)->image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        ++impl_.stats.target_copies;
+        impl_.stats.target_copy_bytes +=
+            std::uint64_t{desc.width} * desc.height * std::max(TexelBytes(desc.format), 4U);
         pending_.textures.push_back(entry.copy);
         return entry.copy;
     }
@@ -1720,7 +1725,11 @@ class Translator {
                                                             layout.size, storage.offset, pool.size()));
         }
         const std::span<const std::byte> bytes = pool.subspan(storage.offset, layout.size);
+        const auto hashing = std::chrono::steady_clock::now();
         const std::uint64_t hash = Hash(bytes);
+        impl_.stats.hash_ns += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - hashing).count());
+        impl_.stats.hashed_bytes += bytes.size();
         if (image.uploaded == hash) {
             return {};
         }
@@ -1765,6 +1774,8 @@ class Translator {
         Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         vk_.vkCmdCopyBufferToImage(commands_, (*buffer)->buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                    static_cast<std::uint32_t>(regions.size()), regions.data());
+        ++impl_.stats.uploads;
+        impl_.stats.upload_bytes += staging->storage().size();
         pending_.staging.push_back(std::move(staging));
         Remember(image);
         image.uploaded = hash;
@@ -1840,6 +1851,8 @@ class Translator {
         Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         vk_.vkCmdCopyBufferToImage(commands_, (*buffer)->buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                    static_cast<std::uint32_t>(regions.size()), regions.data());
+        ++impl_.stats.uploads;
+        impl_.stats.upload_bytes += staging->storage().size();
         pending_.staging.push_back(std::move(staging));
         Remember(image);
         image.uploaded = hash;
@@ -1889,6 +1902,8 @@ class Translator {
         Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         vk_.vkCmdCopyBufferToImage(commands_, (*buffer)->buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                                    &region);
+        ++impl_.stats.uploads;
+        impl_.stats.upload_bytes += staging->storage().size();
         pending_.staging.push_back(std::move(staging));
         Remember(image);
         image.uploaded = hash;
@@ -2098,6 +2113,7 @@ class Translator {
                                    .pDepthAttachment = has_depth ? &depth_stencil : nullptr,
                                    .pStencilAttachment = has_depth ? &depth_stencil : nullptr};
         vk_.vkCmdBeginRendering(commands_, &info);
+        ++impl_.stats.renderings;
         rendering_ = true;
         return {};
     }
@@ -2163,6 +2179,7 @@ class Translator {
         const VkDependencyInfo dependency{
             .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier};
         vk_.vkCmdPipelineBarrier2(commands_, &dependency);
+        ++impl_.stats.barriers;
         image.layout = layout;
     }
 
@@ -2175,6 +2192,7 @@ class Translator {
         const VkDependencyInfo dependency{
             .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &barrier};
         vk_.vkCmdPipelineBarrier2(commands_, &dependency);
+        ++impl_.stats.barriers;
     }
 
     Device::Impl& impl_;
@@ -2220,6 +2238,15 @@ void Device::Impl::Retire(std::uint64_t completed) {
             if (!buffer.imported) {  // an imported pool's bytes are where the device wrote them
                 std::memcpy(write.pool->storage().data() + write.offset, buffer.mapped + write.offset, write.size);
                 stats.bytes_back += write.size;
+            }
+        }
+        if (done.timestamps) {
+            std::array<std::uint64_t, 2> ticks{};
+            if (core->vk.vkGetQueryPoolResults(core->device, timestamps, *done.timestamps, 2, sizeof ticks,
+                                               ticks.data(), sizeof(std::uint64_t),
+                                               VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
+                ticks[1] >= ticks[0]) {
+                stats.gpu_ns += static_cast<std::uint64_t>(static_cast<double>(ticks[1] - ticks[0]) * timestamp_period);
             }
         }
         core->vk.vkFreeCommandBuffers(core->device, command_pool, 1, &done.commands);
@@ -2333,6 +2360,13 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
     if (const VkResult result = vk.vkBeginCommandBuffer(submission.commands, &begin); result != VK_SUCCESS) {
         return drop(VulkanError("vkBeginCommandBuffer", result));
     }
+    const auto recording = std::chrono::steady_clock::now();
+    if (impl.timestamps != VK_NULL_HANDLE) {
+        submission.timestamps = static_cast<std::uint32_t>((submission.number % Device::Impl::kTimestampSlots) * 2);
+        vk.vkCmdResetQueryPool(submission.commands, impl.timestamps, *submission.timestamps, 2);
+        vk.vkCmdWriteTimestamp2(submission.commands, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, impl.timestamps,
+                                *submission.timestamps);
+    }
     translator.emplace(impl, submission.commands, submission);
     for (const std::shared_ptr<const CommandList>& list : lists) {
         if (Status done = translator->Run(*list, 0); !done) {
@@ -2348,6 +2382,11 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
         submission.textures.push_back(present->texture);
     }
     translator->Finish();
+    if (submission.timestamps) {
+        vk.vkCmdWriteTimestamp2(submission.commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, impl.timestamps,
+                                *submission.timestamps + 1);
+    }
+    impl.stats.record_ns += Nanoseconds(std::chrono::steady_clock::now() - recording);
     if (const VkResult result = vk.vkEndCommandBuffer(submission.commands); result != VK_SUCCESS) {
         return drop(VulkanError("vkEndCommandBuffer", result));
     }

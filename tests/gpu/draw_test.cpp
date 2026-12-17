@@ -132,6 +132,25 @@ TEST_F(DrawTest, DrawsTheTriangleInItsUniformColour) {
 // corners (-1, -1), (1, -1), (-1, 1) in order), is drawn with no culling or its back culled while
 // counter-clockwise is the front, and culled as a front face, as a back face once clockwise is the
 // front, and with both faces culled.
+// --stats' counts: what the submissions asked of the GPU, the host's time recording them, and the
+// GPU's time running them (every device tested has timestamps on its graphics queue).
+TEST_F(DrawTest, CountsWhatItRecordsAndTheTimeItTakes) {
+    for (int i = 0; i < 2; ++i) {
+        const biwa::Result<std::uint64_t> number = Submit(Triangle(SetScissor{.width = kSize, .height = kSize}));
+        ASSERT_TRUE(number) << number.error();
+        ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    }
+    const Device::Stats stats = device_->stats();
+    EXPECT_EQ(stats.draws, 2U);
+    EXPECT_EQ(stats.dispatches, 0U);
+    EXPECT_EQ(stats.renderings, 4U);  // the clear's and the draw's: the uniforms' update between ends the first
+    EXPECT_GT(stats.barriers, 0U);
+    EXPECT_EQ(stats.target_copies, 0U);
+    EXPECT_EQ(stats.uploads, 0U);  // the target is the GPU's: nothing to upload
+    EXPECT_GT(stats.record_ns, 0U);
+    EXPECT_GT(stats.gpu_ns, 0U);
+}
+
 TEST_F(DrawTest, CullsFacesAsNvnWindsThem) {
     using biwa::gpu::CullFace;
     using biwa::gpu::SetCullState;
