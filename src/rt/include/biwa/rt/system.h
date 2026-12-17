@@ -62,9 +62,18 @@ struct SystemState {
     // The save data file systems open: their folders; one file system at a time may have each.
     std::mutex save_mutex;
     std::set<std::filesystem::path> open_saves;
-    // hid's shared memory (the input), made when a client first asks for it.
+    // hid's shared memory (the input), made when a client first asks for it, and what decides
+    // which of its npads are connected (all guarded by hid_mutex): the players the host has a
+    // controller for (player 1 until it says otherwise), the styles the application supports
+    // (HidNpadStyleTag bits) and the npads (bits 0-7 No1 to No8, 8 Handheld, 9 Other), the npads
+    // connected now (by index: No1 to No8, Handheld, Other), and each npad's style-set event.
     std::mutex hid_mutex;
     std::shared_ptr<SharedMemory> hid_memory;
+    std::array<bool, 8> hid_players = {true};
+    std::uint32_t hid_styles = ~0U;
+    std::uint32_t hid_npads = ~0U;
+    std::array<bool, 10> hid_connected{};
+    std::array<std::shared_ptr<Event>, 10> hid_style_events;
     // pl:u's shared memory (the shared fonts), made when a client first asks for it.
     std::mutex font_mutex;
     std::shared_ptr<SharedMemory> font_memory;

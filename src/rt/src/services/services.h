@@ -4,9 +4,11 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -65,9 +67,15 @@ struct NpadInput {
     std::int32_t stick_r_x = 0;
     std::int32_t stick_r_y = 0;
 };
-// Pushes a sample of player 1's controller into hid's shared memory (made first, if no client has
-// asked for it yet).
-void PushNpadInput(Kernel& kernel, const NpadInput& input);
+// Pushes a sample of a player's controller (`player` 0 to 7, player 1 to 8) into hid's shared
+// memory (made first, if no client has asked for it yet), or with none, says the player has no
+// controller. A player is connected as a Pro Controller while the host has a controller for it and
+// the application supports its npad; player 1 is the handheld console instead when the application
+// supports that and not Pro Controllers. Connecting and disconnecting signal the npad's style-set
+// event.
+void PushNpadInput(Kernel& kernel, std::size_t player, const std::optional<NpadInput>& input);
+// The same for players `first` to `first + inputs.size() - 1`, in one update of the memory.
+void PushNpadInputs(Kernel& kernel, std::size_t first, std::span<const std::optional<NpadInput>> inputs);
 
 // A log packet of lm (nn::diag's): "info: <text> (<file>:<line> <function>)".
 std::string FormatLogPacket(std::span<const std::byte> packet);

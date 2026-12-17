@@ -70,11 +70,12 @@ class WindowInput {
                       std::_Exit(0);
                   }
                   const window::Pad pad = shown.pad();
-                  services::PushNpadInput(kernel, {.buttons = pad.buttons,
-                                                   .stick_l_x = pad.stick_l_x,
-                                                   .stick_l_y = pad.stick_l_y,
-                                                   .stick_r_x = pad.stick_r_x,
-                                                   .stick_r_y = pad.stick_r_y});
+                  services::PushNpadInput(kernel, 0,
+                                          services::NpadInput{.buttons = pad.buttons,
+                                                              .stick_l_x = pad.stick_l_x,
+                                                              .stick_l_y = pad.stick_l_y,
+                                                              .stick_r_x = pad.stick_r_x,
+                                                              .stick_r_y = pad.stick_r_y});
                   next += kPeriod;
                   std::this_thread::sleep_until(next);
               }
