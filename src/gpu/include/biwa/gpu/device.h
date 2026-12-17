@@ -51,6 +51,10 @@ enum class PresentMode : std::uint8_t { kFifo, kMailbox, kImmediate };
 struct DeviceOptions {
     std::optional<Surface> surface;  // none: frames are kept as the last frame (headless)
     PresentMode present_mode = PresentMode::kFifo;
+    // Pools in page-aligned memory used as the device's memory where it can import host memory
+    // (no copies before submissions or back after); off: every pool through a buffer of the
+    // device's, copied whole before each submission that names it.
+    bool import_pools = true;
 };
 
 // Where a frame of `width` x `height` is shown in a window of `window_width` x `window_height`: as
