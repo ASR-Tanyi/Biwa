@@ -63,11 +63,13 @@ set(CAPSTONE_BUILD_CSTOOL OFF CACHE BOOL "" FORCE)
 set(CAPSTONE_INSTALL OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(capstone)
 
-# SDL 2.32.10: the game's window, its Vulkan surface, the keyboard and mouse the runtime reads as a
-# controller, and the audio device (src/window). Built static, with only what that needs: video,
-# events, the Vulkan surface and audio; no rendering, joysticks or haptics. Audio on Windows through
-# WASAPI (WinMM as SDL's fallback). On Linux, where Biwa only runs tests, just the offscreen and
-# dummy video drivers and the dummy audio driver.
+# SDL 2.32.10: the game's window, its Vulkan surface, the keyboard, mouse and game controllers the
+# runtime reads as the players' controllers, the key-map editor's window, and the audio device
+# (src/window). Built static, with only what that needs: video, events, the Vulkan surface, the
+# software renderer (the editor's), joysticks with SDL's game controller mappings (XInput, RawInput,
+# Windows.Gaming.Input and HIDAPI's drivers on Windows; the virtual joystick tests use) and audio; no
+# haptics. Audio on Windows through WASAPI (WinMM as SDL's fallback). On Linux, where Biwa only runs
+# tests, just the offscreen and dummy video drivers and the dummy audio driver.
 FetchContent_Declare(sdl2
     URL https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
     URL_HASH SHA256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
@@ -79,7 +81,7 @@ set(SDL_TEST OFF CACHE BOOL "" FORCE)
 set(SDL2_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
 set(SDL2_DISABLE_SDL2MAIN ON CACHE BOOL "" FORCE)
 set(SDL_WERROR OFF CACHE BOOL "" FORCE)
-foreach(subsystem RENDER JOYSTICK HAPTIC HIDAPI POWER SENSOR LOCALE MISC)
+foreach(subsystem HAPTIC POWER SENSOR LOCALE MISC)
     set(SDL_${subsystem} OFF CACHE BOOL "" FORCE)
 endforeach()
 set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
@@ -87,11 +89,15 @@ set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
 set(SDL_DIRECTX OFF CACHE BOOL "" FORCE)
 set(SDL_RENDER_D3D OFF CACHE BOOL "" FORCE)
 set(SDL_VULKAN ON CACHE BOOL "" FORCE)
+foreach(subsystem RENDER JOYSTICK HIDAPI HIDAPI_JOYSTICK VIRTUAL_JOYSTICK)
+    set(SDL_${subsystem} ON CACHE BOOL "" FORCE)
+endforeach()
+set(SDL_HIDAPI_LIBUSB OFF CACHE BOOL "" FORCE)
 set(SDL_AUDIO ON CACHE BOOL "" FORCE)
 set(SDL_DISKAUDIO OFF CACHE BOOL "" FORCE)
 if(NOT WIN32)
     foreach(driver X11 WAYLAND KMSDRM VIVANTE RPI
-            ALSA JACK ESD PIPEWIRE PULSEAUDIO ARTS NAS SNDIO OSS FUSIONSOUND LIBSAMPLERATE)
+            ALSA JACK ESD PIPEWIRE PULSEAUDIO ARTS NAS SNDIO OSS FUSIONSOUND LIBSAMPLERATE LIBUDEV)
         set(SDL_${driver} OFF CACHE BOOL "" FORCE)
     endforeach()
 endif()

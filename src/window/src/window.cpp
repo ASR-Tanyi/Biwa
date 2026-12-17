@@ -6,6 +6,7 @@
 #include <SDL.h>
 #include <SDL_vulkan.h>
 
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -14,17 +15,20 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include "gamepads.h"
+
 namespace biwa::window {
 
 namespace {
 
-// How often the pad is worked out from the keyboard and mouse.
+// How often the players' controllers are worked out from the keyboard, mouse and game controllers.
 constexpr std::chrono::microseconds kPadPeriod{8'333};  // 120 a second
 
 std::string SdlError(std::string_view what) { return std::format("{}: {}", what, SDL_GetError()); }
@@ -39,14 +43,18 @@ struct Window::Impl {
     std::atomic<bool> closed = false;
     std::atomic<std::uint64_t> size = 0;  // width in the high half, height in the low (0: minimized)
 
-    mutable std::mutex mutex;  // guards pad
-    Pad pad;
+    mutable std::mutex mutex;  // guards what follows
+    InputConfig config;
+    std::array<std::optional<Pad>, kPlayerCount> pads{};
+    std::vector<PadInfo> connected;
 
     // The thread's: whether the window has the mouse, and how far it moved since the pad was last
     // worked out.
     bool captured = false;
     double moved_x = 0.0;
     double moved_y = 0.0;
+    bool gamepads_started = false;
+    std::optional<Gamepads> gamepads;  // while the subsystem is started
     std::chrono::steady_clock::time_point last_pad = std::chrono::steady_clock::now();
 
     void Run(std::promise<std::string>& opened);
@@ -81,6 +89,10 @@ void Window::Impl::Run(std::promise<std::string>& opened) {
         return;
     }
     UpdateSize();
+    gamepads_started = StartGamepads();  // without them, the keyboard and mouse still work
+    if (gamepads_started) {
+        gamepads.emplace();
+    }
     opened.set_value({});
     while (!stop.load()) {
         SDL_Event event;
@@ -96,11 +108,21 @@ void Window::Impl::Run(std::promise<std::string>& opened) {
         }
     }
     Capture(false);
+    gamepads.reset();
+    if (gamepads_started) {
+        StopGamepads();
+    }
     SDL_DestroyWindow(window);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
 void Window::Impl::Handle(const SDL_Event& event) {
+    if (gamepads && gamepads->Handle(event)) {
+        std::vector<PadInfo> info = gamepads->info();
+        const std::scoped_lock lock(mutex);
+        connected = std::move(info);
+        return;
+    }
     switch (event.type) {
         case SDL_QUIT:
             closed = true;
@@ -180,19 +202,34 @@ void Window::Impl::UpdatePad() {
     last_pad = now;
     int count = 0;
     const std::uint8_t* const keys = SDL_GetKeyboardState(&count);
-    const HostInput input{.keys = std::span(keys, static_cast<std::size_t>(count)),
-                          .mouse_buttons = captured ? SDL_GetMouseState(nullptr, nullptr) : 0U,
-                          .mouse_dx = seconds > 0.0 ? moved_x / seconds : 0.0,
-                          .mouse_dy = seconds > 0.0 ? moved_y / seconds : 0.0};
+    HostInput input{.keys = std::span(keys, static_cast<std::size_t>(count)),
+                    .mouse_buttons = captured ? SDL_GetMouseState(nullptr, nullptr) : 0U,
+                    .mouse_dx = seconds > 0.0 ? moved_x / seconds : 0.0,
+                    .mouse_dy = seconds > 0.0 ? moved_y / seconds : 0.0};
     moved_x = 0.0;
     moved_y = 0.0;
-    const Pad mapped = MapInput(input);
+    std::vector<PadState> states;
+    std::vector<std::string> guids;
+    if (gamepads) {
+        for (std::size_t i = 0; i < gamepads->size(); ++i) {
+            states.push_back(gamepads->state(i));
+        }
+        guids = gamepads->guids();
+    }
     const std::scoped_lock lock(mutex);
-    pad = mapped;
+    const std::array<int, kPlayerCount> assigned = AssignPads(config, guids);
+    for (std::size_t i = 0; i < kPlayerCount; ++i) {
+        const Player& player = config.players.at(i);
+        const int pad_index = assigned.at(i);
+        input.pad = pad_index >= 0 ? &states.at(static_cast<std::size_t>(pad_index)) : nullptr;
+        pads.at(i) = player.keyboard || player.mouse || input.pad != nullptr ? std::optional(MapInput(player, input))
+                                                                             : std::nullopt;
+    }
 }
 
 Result<std::unique_ptr<Window>> Window::Open(Options options) {
     auto impl = std::make_unique<Impl>();
+    impl->config = options.input;
     impl->options = std::move(options);
     std::promise<std::string> opened;
     std::future<std::string> result = opened.get_future();
@@ -232,9 +269,24 @@ std::pair<std::uint32_t, std::uint32_t> Window::size() const {
     return {static_cast<std::uint32_t>(packed >> 32), static_cast<std::uint32_t>(packed)};
 }
 
-Pad Window::pad() const {
+std::array<std::optional<Pad>, kPlayerCount> Window::pads() const {
     const std::scoped_lock lock(impl_->mutex);
-    return impl_->pad;
+    return impl_->pads;
+}
+
+std::vector<PadInfo> Window::connected_pads() const {
+    const std::scoped_lock lock(impl_->mutex);
+    return impl_->connected;
+}
+
+void Window::SetInputConfig(const InputConfig& config) {
+    const std::scoped_lock lock(impl_->mutex);
+    impl_->config = config;
+}
+
+InputConfig Window::input_config() const {
+    const std::scoped_lock lock(impl_->mutex);
+    return impl_->config;
 }
 
 bool Window::closed() const { return impl_->closed.load(); }
