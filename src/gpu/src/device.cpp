@@ -10,17 +10,24 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <exception>
 #include <expected>
+#include <filesystem>
 #include <format>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "biwa/core/file.h"
+#include "biwa/core/record_file.h"
+#include "biwa/core/version.h"
 #include "vulkan.h"
 
 namespace biwa::gpu {
@@ -236,6 +243,9 @@ Error VulkanError(std::string_view what, VkResult result) {
 }
 
 Core::~Core() {
+    if (pipeline_cache != VK_NULL_HANDLE) {
+        vk.vkDestroyPipelineCache(device, pipeline_cache, nullptr);
+    }
     for (const auto& [desc, sampler] : samplers) {
         vk.vkDestroySampler(device, sampler, nullptr);
     }
@@ -334,6 +344,72 @@ Placement Letterbox(std::uint32_t width, std::uint32_t height, std::uint32_t win
     placement.y = (window_height - placement.height) / 2;
     return placement;
 }
+
+namespace {
+
+// What a cache of the device's must be kept for: this Biwa, and the device and driver (Vulkan's
+// pipeline cache UUID, and the device's and driver's UUIDs).
+std::vector<std::byte> DeviceIdentity(VkPhysicalDevice physical) {
+    VkPhysicalDeviceIDProperties ids{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+    VkPhysicalDeviceProperties2 properties{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &ids};
+    vkGetPhysicalDeviceProperties2(physical, &properties);
+    const VkPhysicalDeviceProperties& device = properties.properties;
+    std::string text = std::format("biwa {}; vendor {:#x}, device {:#x}, driver {:#x}; ", Version(), device.vendorID,
+                                   device.deviceID, device.driverVersion);
+    const auto hex = [&](std::span<const std::uint8_t> bytes) {
+        for (const std::uint8_t b : bytes) {
+            text += std::format("{:02x}", b);
+        }
+        text += ' ';
+    };
+    hex(device.pipelineCacheUUID);
+    hex(ids.deviceUUID);
+    hex(ids.driverUUID);
+    const auto bytes = std::as_bytes(std::span(text));
+    return {bytes.begin(), bytes.end()};
+}
+
+// Makes the device's pipeline cache: from its file in `dir` when the file is this Biwa's, device's
+// and driver's, else empty.
+Status OpenPipelineCache(Device::Impl& impl, VkPhysicalDevice physical,
+                         const std::optional<std::filesystem::path>& dir) {
+    Core& core = *impl.core;
+    std::vector<std::byte> initial;
+    if (dir) {
+        constexpr std::string_view kMagic = "BIWA pipeline cache 1; ";
+        const auto magic = std::as_bytes(std::span(kMagic));
+        impl.pipeline_cache_header.assign(magic.begin(), magic.end());
+        const std::vector<std::byte> identity = DeviceIdentity(physical);
+        impl.pipeline_cache_header.insert(impl.pipeline_cache_header.end(), identity.begin(), identity.end());
+        impl.pipeline_cache_file = *dir / "pipeline_cache.bin";
+        const RecordFile file(*impl.pipeline_cache_file, impl.pipeline_cache_header);
+        impl.cache_problem = file.problem();
+        if (file.records().size() == 1) {
+            initial = file.records().front();
+        }
+        if (!file.writable()) {
+            impl.pipeline_cache_file.reset();
+        }
+    }
+    VkPipelineCacheCreateInfo info{.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+                                   .initialDataSize = initial.size(),
+                                   .pInitialData = initial.data()};
+    VkResult result = core.vk.vkCreatePipelineCache(core.device, &info, nullptr, &core.pipeline_cache);
+    if (result != VK_SUCCESS && !initial.empty()) {  // the driver refused what it wrote: start empty
+        impl.cache_problem = "the driver did not take the pipeline cache's file: started again";
+        info.initialDataSize = 0;
+        info.pInitialData = nullptr;
+        initial.clear();
+        result = core.vk.vkCreatePipelineCache(core.device, &info, nullptr, &core.pipeline_cache);
+    }
+    if (result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkCreatePipelineCache", result));
+    }
+    impl.stats.pipeline_cache_loaded = initial.size();
+    return {};
+}
+
+}  // namespace
 
 Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     if (OpenLoader() != VK_SUCCESS) {
@@ -482,6 +558,9 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkCreateSemaphore", result));
     }
+    if (Status cache = OpenPipelineCache(*impl, best->device, options.cache_dir); !cache) {
+        return std::unexpected(std::move(cache).error());
+    }
     if (options.surface && core->surface != VK_NULL_HANDLE) {
         impl->swapchain.emplace();
         impl->swapchain->size = std::move(options.surface->size);
@@ -492,7 +571,45 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
 
 Device::Device(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
-Device::~Device() = default;
+Device::~Device() {
+    try {
+        SaveCaches();
+    } catch (const std::exception& e) {  // out of memory: the next run starts with less in its cache
+        std::fputs(e.what(), stderr);
+    }
+}
+
+void Device::SaveCaches() {
+    Impl& impl = *impl_;
+    const std::scoped_lock lock(impl.cache_mutex);
+    if (!impl.pipeline_cache_file) {
+        return;
+    }
+    const Core& core = *impl.core;
+    std::size_t size = 0;
+    std::vector<std::byte> data;
+    VkResult result = core.vk.vkGetPipelineCacheData(core.device, core.pipeline_cache, &size, nullptr);
+    if (result == VK_SUCCESS) {
+        data.resize(size);
+        result = core.vk.vkGetPipelineCacheData(core.device, core.pipeline_cache, &size, data.data());
+        data.resize(size);
+    }
+    if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
+        impl.cache_problem = VulkanError("vkGetPipelineCacheData", result).message();
+        return;
+    }
+    std::vector<std::byte> bytes = impl.pipeline_cache_header;
+    const std::vector<std::byte> framed = RecordFile::Framed(data);
+    bytes.insert(bytes.end(), framed.begin(), framed.end());
+    if (Status written = WriteFileAtomic(*impl.pipeline_cache_file, bytes); !written) {
+        impl.cache_problem = written.error().message();
+    }
+}
+
+std::string Device::cache_problem() const {
+    const std::scoped_lock lock(impl_->cache_mutex);
+    return impl_->cache_problem;
+}
 
 const std::string& Device::description() const { return impl_->description; }
 

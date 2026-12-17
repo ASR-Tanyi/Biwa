@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "before_exit.h"
 #include "biwa/a64/a64_sem.h"
 #include "biwa/platform/fault.h"
 #include "biwa/platform/virtual_memory.h"
@@ -285,6 +286,7 @@ void Kernel::RunThread(const std::shared_ptr<Thread>& thread) {
         Run(c, kThreadReturn);  // a thread whose entry returns ends as with svcExitThread
     } catch (const GuestStop& stop) {
         if (stop.kind == GuestStop::Kind::kExit) {  // the game ends, all its threads with it
+            BeforeExit();
             std::fflush(nullptr);
             std::_Exit(0);
         }
@@ -293,6 +295,7 @@ void Kernel::RunThread(const std::shared_ptr<Thread>& thread) {
             WriteStopReport(text, stop, c, thread->id);
             std::fflush(nullptr);
             platform::WriteError(text.view());
+            BeforeExit();
             std::_Exit(3);
         }
     }

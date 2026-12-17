@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -257,9 +258,10 @@ class State {
     gpu::Device& Gpu(std::string_view function);
     // The same, made if it can be, or none (for what can go on without one).
     gpu::Device* GpuIfAny();
-    std::unique_ptr<gpu::Device> gpu;  // once made, kept until the run ends
-    std::string gpu_error;             // why none could be made
-    gpu::DeviceOptions gpu_options;    // what the device is made with: the window's surface, if any
+    std::unique_ptr<gpu::Device> gpu;             // once made, kept until the run ends
+    std::atomic<gpu::Device*> gpu_made{nullptr};  // the same, for what reads it without the lock
+    std::string gpu_error;                        // why none could be made
+    gpu::DeviceOptions gpu_options;               // what the device is made with: the window's surface, if any
     // Where game programs' translations are kept between runs (none: translated each time).
     std::shared_ptr<shader::TranslationCache> shader_cache;
 

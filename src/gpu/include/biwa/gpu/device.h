@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -55,6 +56,9 @@ struct DeviceOptions {
     // (no copies before submissions or back after); off: every pool through a buffer of the
     // device's, copied whole before each submission that names it.
     bool import_pools = true;
+    // Where the device keeps its caches between runs (pipeline_cache.bin: Vulkan's pipeline cache,
+    // kept only for the same Biwa, device and driver); none: they last as long as the device.
+    std::optional<std::filesystem::path> cache_dir;
 };
 
 // Where a frame of `width` x `height` is shown in a window of `window_width` x `window_height`: as
@@ -133,8 +137,15 @@ class Device {
         std::uint64_t pool_copy_ns = 0;
         std::uint64_t wait_ns = 0;
         std::uint64_t bytes_back = 0;
+        std::uint64_t pipeline_cache_loaded = 0;  // bytes of Vulkan's pipeline cache read from the file
     };
     [[nodiscard]] Stats stats() const;
+
+    // Writes the caches to their files (with a cache folder): done when the device ends, and to be
+    // done when the run is about to end otherwise. Safe from any thread.
+    void SaveCaches();
+    // What went wrong with the cache files, if anything ("" when nothing did): for people.
+    [[nodiscard]] std::string cache_problem() const;
 
     struct Impl;  // in src/gpu/src/vulkan.h
 
