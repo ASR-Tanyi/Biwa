@@ -2,9 +2,11 @@
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
 // hid, the input an application reads (docs/design/08-audio-input-media.md, "Input"): its shared
-// memory, in the layout recent systems use (libnx's HidSharedMemory), with a Pro Controller
-// connected as player 1 (wired, as the console is docked), and the ring buffers its samples go
-// into. The service itself only hands the memory out and takes the application's settings.
+// memory, in the layout recent systems use (libnx's HidSharedMemory), with a wired Pro Controller
+// (the console is docked) connected for each player the host has a controller for, or the handheld
+// console for player 1 when the application supports that and not Pro Controllers, and the ring
+// buffers their samples go into. The service itself only hands the memory out and takes the
+// application's settings.
 
 #include <algorithm>
 #include <array>
@@ -13,8 +15,10 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -31,6 +35,11 @@ constexpr std::size_t kKeyboard = 0x3800;    // its ring buffer
 constexpr std::size_t kNpads = 0x9A00;       // NpadInternalState each, by index (No1 to No8 0-7)
 constexpr std::size_t kNpadSize = 0x5000;
 constexpr std::size_t kNpadCount = 10;  // No1 to No8, Handheld, Other
+constexpr std::size_t kPlayerCount = 8;
+constexpr std::size_t kIndexHandheld = 8;
+constexpr std::size_t kIndexOther = 9;
+constexpr std::uint32_t kIdHandheld = 0x20;
+constexpr std::uint32_t kIdOther = 0x10;
 
 // NpadCondition, which newer SDKs read (GetNpadJoyHoldType, GetLastActiveNpadController): the npad
 // last used and the Joy-Con hold type, each followed by a byte saying it is set (NpadNotConnected,
@@ -40,7 +49,6 @@ constexpr std::size_t kConditionLastActive = 0x0;
 constexpr std::size_t kConditionLastActiveSet = 0x4;
 constexpr std::size_t kConditionHoldType = 0x8;
 constexpr std::size_t kConditionHoldTypeSet = 0xC;
-constexpr std::uint32_t kNpadIdNo1 = 0;
 constexpr std::uint32_t kHoldVertical = 0;  // the default
 constexpr std::uint32_t kHoldHorizontal = 1;
 
@@ -64,13 +72,18 @@ constexpr std::size_t kNpadCommonLifos = 7;
 constexpr std::size_t kNpadCommonLifoSize = 0x350;
 constexpr std::size_t kNpadDeviceType = 0x4188;
 constexpr std::uint32_t kStyleFullKey = 1;
+constexpr std::uint32_t kStyleHandheld = 2;
 constexpr std::uint32_t kDeviceFullKey = 1;
+constexpr std::uint32_t kDeviceHandheld = (1U << 2) | (1U << 3);  // HandheldLeft, HandheldRight
 constexpr std::uint32_t kColorOk = 0;
 constexpr std::uint32_t kColorNoController = 2;
 constexpr std::uint32_t kProControllerBody = 0x2D2D2D;
 constexpr std::uint32_t kProControllerButtons = 0xE6E6E6;
-constexpr std::uint32_t kAttributeConnected = 1;
-constexpr std::uint32_t kAttributeWired = 2;
+constexpr std::uint32_t kJoyConBody = 0x828282;
+constexpr std::uint32_t kJoyConButtons = 0x0F0F0F;
+// NpadAttribute: connected and wired, and for the handheld console, each Joy-Con connected and wired.
+constexpr std::uint32_t kAttributesFullKey = 0x3;
+constexpr std::uint32_t kAttributesHandheld = 0x3F;
 
 constexpr std::size_t kNpadStateSize = 0x28;      // NpadCommonState
 constexpr std::size_t kKeyboardStateSize = 0x30;  // KeyboardState
@@ -114,7 +127,6 @@ void PushSample(std::span<std::byte> memory, std::size_t lifo, std::span<std::by
     __atomic_store_n(Word(memory, lifo + kLifoCount), std::min(count + 1, kLifoSize), __ATOMIC_RELEASE);
 }
 
-// NpadCommonState of player 1's Pro Controller.
 // The buttons hid adds for a stick held towards a side (HidNpadButton's StickLLeft, Up, Right,
 // Down from bit 16, then the right stick's), as a game's menus read them: past half the stick's
 // range (Biwa's threshold).
@@ -131,40 +143,131 @@ std::uint64_t StickButtons(const NpadInput& input) {
     return sides(input.stick_l_x, input.stick_l_y, 16) | sides(input.stick_r_x, input.stick_r_y, 20);
 }
 
-std::array<std::byte, kNpadStateSize> NpadState(const NpadInput& input) {
+// NpadCommonState: the input and the npad's attributes.
+std::array<std::byte, kNpadStateSize> NpadState(const NpadInput& input, std::uint32_t attributes) {
     std::array<std::byte, kNpadStateSize> state{};
     Put(std::span(state), 0x08, input.buttons | StickButtons(input));
     Put(std::span(state), 0x10, input.stick_l_x);
     Put(std::span(state), 0x14, input.stick_l_y);
     Put(std::span(state), 0x18, input.stick_r_x);
     Put(std::span(state), 0x1C, input.stick_r_y);
-    Put(std::span(state), 0x20, kAttributeConnected | kAttributeWired);
+    Put(std::span(state), 0x20, attributes);
     return state;
 }
 
-// The memory as the console has it when the application first sees it: every ring buffer
-// empty but for one sample, player 1 a Pro Controller at rest.
-std::shared_ptr<SharedMemory> MakeHidMemory() {
+// What an npad is connected as.
+enum class Connection : std::uint8_t { kNone, kFullKey, kHandheld };
+
+std::size_t NpadOffset(std::size_t index) { return kNpads + (index * kNpadSize); }
+
+// The ring buffer an npad's samples go into for what it is connected as.
+std::size_t NpadLifo(std::size_t index, Connection as) {
+    return NpadOffset(index) + kNpadFullKeyLifo + (as == Connection::kHandheld ? kNpadCommonLifoSize : 0);
+}
+
+// Where a player is (`player` 0 to 7) with what the application supports: its own npad as a Pro
+// Controller, or for player 1 the handheld console, or a Pro Controller as player 1 whatever it
+// says when it supports neither; none otherwise.
+struct Placement {
+    std::size_t npad;
+    Connection as;
+};
+std::optional<Placement> Place(const SystemState& system, std::size_t player) {
+    const bool full_key = (system.hid_styles & kStyleFullKey) != 0 && (system.hid_npads & (1U << player)) != 0;
+    const bool handheld = (system.hid_styles & kStyleHandheld) != 0 && (system.hid_npads & (1U << kIndexHandheld)) != 0;
+    if (full_key) {
+        return Placement{.npad = player, .as = Connection::kFullKey};
+    }
+    if (player == 0 && handheld) {
+        return Placement{.npad = kIndexHandheld, .as = Connection::kHandheld};
+    }
+    if (player == 0 && (system.hid_styles & (kStyleFullKey | kStyleHandheld)) == 0) {
+        return Placement{.npad = 0, .as = Connection::kFullKey};
+    }
+    return std::nullopt;
+}
+
+// Connects or disconnects an npad: its style, colours and device type, and a sample at rest (with
+// the attributes it has now) in its ring buffer.
+void SetConnection(std::span<std::byte> bytes, std::size_t index, Connection as, Connection was) {
+    const std::size_t npad = NpadOffset(index);
+    switch (as) {
+        case Connection::kNone:
+            Put(bytes, npad + kNpadStyleSet, std::uint32_t{0});
+            Put(bytes, npad + kNpadFullKeyColor, std::array<std::uint32_t, 3>{kColorNoController, 0, 0});
+            Put(bytes, npad + kNpadJoyColor, std::array<std::uint32_t, 5>{kColorNoController, 0, 0, 0, 0});
+            Put(bytes, npad + kNpadDeviceType, std::uint32_t{0});
+            break;
+        case Connection::kFullKey:
+            Put(bytes, npad + kNpadStyleSet, kStyleFullKey);
+            Put(bytes, npad + kNpadFullKeyColor,
+                std::array<std::uint32_t, 3>{kColorOk, kProControllerBody, kProControllerButtons});
+            Put(bytes, npad + kNpadJoyColor, std::array<std::uint32_t, 5>{kColorNoController, 0, 0, 0, 0});
+            Put(bytes, npad + kNpadDeviceType, kDeviceFullKey);
+            break;
+        case Connection::kHandheld:
+            Put(bytes, npad + kNpadStyleSet, kStyleHandheld);
+            Put(bytes, npad + kNpadFullKeyColor, std::array<std::uint32_t, 3>{kColorOk, kJoyConBody, kJoyConButtons});
+            Put(bytes, npad + kNpadJoyColor,
+                std::array<std::uint32_t, 5>{kColorOk, kJoyConBody, kJoyConButtons, kJoyConBody, kJoyConButtons});
+            Put(bytes, npad + kNpadDeviceType, kDeviceHandheld);
+            break;
+    }
+    const Connection lifo = as == Connection::kNone ? was : as;
+    const std::uint32_t attributes = as == Connection::kFullKey    ? kAttributesFullKey
+                                     : as == Connection::kHandheld ? kAttributesHandheld
+                                                                   : 0;
+    std::array<std::byte, kNpadStateSize> state = NpadState({}, attributes);
+    PushSample(bytes, NpadLifo(index, lifo), state);
+}
+
+// Connects the npads the players should be on and disconnects the rest, with hid_mutex held;
+// returns the style-set events to signal for those that changed.
+std::vector<std::shared_ptr<Event>> Reconcile(SystemState& system, std::span<std::byte> bytes) {
+    std::array<Connection, kNpadCount> want{};
+    for (std::size_t player = 0; player < kPlayerCount; ++player) {
+        if (const auto at = system.hid_players.at(player) ? Place(system, player) : std::nullopt) {
+            want.at(at->npad) = at->as;
+        }
+    }
+    std::vector<std::shared_ptr<Event>> changed;
+    for (std::size_t index = 0; index < kNpadCount; ++index) {
+        if ((want.at(index) != Connection::kNone) == system.hid_connected.at(index)) {
+            continue;
+        }
+        const Connection was = index == kIndexHandheld ? Connection::kHandheld : Connection::kFullKey;
+        SetConnection(bytes, index, want.at(index), was);
+        system.hid_connected.at(index) = want.at(index) != Connection::kNone;
+        if (system.hid_connected.at(index) && (index == 0 || index == kIndexHandheld)) {
+            Put(bytes, kNpadCondition + kConditionLastActive, index == 0 ? std::uint32_t{0} : kIdHandheld);
+        }
+        if (system.hid_style_events.at(index) != nullptr) {
+            changed.push_back(system.hid_style_events.at(index));
+        }
+    }
+    return changed;
+}
+
+// The memory as the console has it when the application first sees it, with hid_mutex held: every
+// ring buffer empty, the npads of the players the host has a controller for connected with a
+// sample at rest, and the keyboard and touch screen with one sample.
+std::shared_ptr<SharedMemory> MakeHidMemory(SystemState& system) {
     auto memory = std::make_shared<SharedMemory>(kHidMemorySize, kPermissionRead);
     const std::span<std::byte> bytes(memory->bytes);
     for (std::size_t npad = 0; npad < kNpadCount; ++npad) {
         for (std::size_t lifo = 0; lifo < kNpadCommonLifos; ++lifo) {
-            const std::size_t at = kNpads + (npad * kNpadSize) + kNpadFullKeyLifo + (lifo * kNpadCommonLifoSize);
+            const std::size_t at = NpadOffset(npad) + kNpadFullKeyLifo + (lifo * kNpadCommonLifoSize);
             Put(bytes, at + kLifoBufferCount, kLifoSize);
         }
+        Put(bytes, NpadOffset(npad) + kNpadFullKeyColor, kColorNoController);
+        Put(bytes, NpadOffset(npad) + kNpadJoyColor, kColorNoController);
     }
-    const std::size_t player1 = kNpads;
-    Put(bytes, player1 + kNpadStyleSet, kStyleFullKey);
-    Put(bytes, player1 + kNpadFullKeyColor,
-        std::array<std::uint32_t, 3>{kColorOk, kProControllerBody, kProControllerButtons});
-    Put(bytes, player1 + kNpadJoyColor, kColorNoController);
-    Put(bytes, player1 + kNpadDeviceType, kDeviceFullKey);
-    Put(bytes, kNpadCondition + kConditionLastActive, kNpadIdNo1);
+    Put(bytes, kNpadCondition + kConditionLastActive, std::uint32_t{0});
     Put(bytes, kNpadCondition + kConditionLastActiveSet, std::uint8_t{1});
     Put(bytes, kNpadCondition + kConditionHoldType, kHoldVertical);
     Put(bytes, kNpadCondition + kConditionHoldTypeSet, std::uint8_t{1});
-    std::array<std::byte, kNpadStateSize> npad = NpadState({});
-    PushSample(bytes, player1 + kNpadFullKeyLifo, npad);
+    system.hid_connected = {};
+    Reconcile(system, bytes);  // no events yet
     Put(bytes, kKeyboard + kLifoBufferCount, kLifoSize);
     std::array<std::byte, kKeyboardStateSize> keyboard{};
     PushSample(bytes, kKeyboard, keyboard);
@@ -174,33 +277,49 @@ std::shared_ptr<SharedMemory> MakeHidMemory() {
     return memory;
 }
 
-// An NpadIdType's npad in the shared memory: No1 to No8 (0-7), Other (0x10), Handheld (0x20);
-// stops for any other.
-std::size_t NpadAt(std::uint32_t id) {
-    constexpr std::uint32_t kOther = 0x10;
-    constexpr std::uint32_t kHandheld = 0x20;
-    constexpr std::size_t kIndexHandheld = 8;
-    constexpr std::size_t kIndexOther = 9;
-    std::size_t index = 0;
-    if (id < 8) {
-        index = id;
-    } else if (id == kHandheld) {
-        index = kIndexHandheld;
-    } else if (id == kOther) {
-        index = kIndexOther;
-    } else {
-        StopRequest(std::format("hid: npad ID {:#x}", id));
+// An NpadIdType's index: No1 to No8 (0-7), Handheld (0x20) 8, Other (0x10) 9; stops for any other.
+std::size_t NpadIndex(std::uint32_t id) {
+    if (id < kPlayerCount) {
+        return id;
     }
-    return kNpads + (index * kNpadSize);
+    if (id == kIdHandheld) {
+        return kIndexHandheld;
+    }
+    if (id == kIdOther) {
+        return kIndexOther;
+    }
+    StopRequest(std::format("hid: npad ID {:#x}", id));
 }
 
 std::shared_ptr<SharedMemory> HidMemory(Kernel& kernel) {
     SystemState& system = kernel.system();
     const std::scoped_lock lock(system.hid_mutex);
     if (system.hid_memory == nullptr) {
-        system.hid_memory = MakeHidMemory();
+        system.hid_memory = MakeHidMemory(system);
     }
     return system.hid_memory;
+}
+
+// Changes what decides which npads are connected (with hid_mutex held), then connects and
+// disconnects them to match and signals the style-set events of those that changed.
+void UpdateNpads(Kernel& kernel, const std::function<void(SystemState&)>& change,
+                 const std::function<void(SystemState&, std::span<std::byte>)>& then = {}) {
+    const std::shared_ptr<SharedMemory> memory = HidMemory(kernel);
+    std::vector<std::shared_ptr<Event>> changed;
+    {
+        SystemState& system = kernel.system();
+        const std::scoped_lock lock(system.hid_mutex);
+        change(system);
+        kernel.UpdateSharedMemory(*memory, [&](std::span<std::byte> bytes) {
+            changed = Reconcile(system, bytes);
+            if (then) {
+                then(system, bytes);
+            }
+        });
+    }
+    for (const std::shared_ptr<Event>& event : changed) {
+        kernel.Signal(*event);
+    }
 }
 
 class AppletResource final : public ServiceObject {
@@ -260,15 +379,45 @@ class HidServer final : public ServiceObject {
                 return;
             case 11:   // ActivateTouchScreen(u64 ARUID), and
             case 31:   // ActivateKeyboard(u64 ARUID): their ring buffers are written already
-            case 100:  // SetSupportedNpadStyleSet(u32 styles, u64 ARUID): player 1 is full key whatever it says
-            case 102:  // SetSupportedNpadIdType(u64 ARUID), the IDs in a pointer buffer: player 1 is among them
-            case 103:  // ActivateNpad(u64 ARUID): player 1 is connected already, also for
+            case 103:  // ActivateNpad(u64 ARUID): the npads are connected already, also for
             case 109:  // ActivateNpadWithRevision(s32 revision, u64 ARUID) of newer SDKs
                 return;
+            case 100: {  // SetSupportedNpadStyleSet(u32 styles, u64 ARUID)
+                const auto styles = ctx.In<std::uint32_t>(0);
+                UpdateNpads(ctx.kernel(), [&](SystemState& system) { system.hid_styles = styles; });
+                return;
+            }
+            case 102: {  // SetSupportedNpadIdType(u64 ARUID), the IDs (u32 each) in a pointer buffer
+                const std::vector<std::byte> ids = ctx.Read(ctx.Pointer(0));
+                if (ids.size() % 4 != 0) {
+                    StopRequest(std::format("hid SetSupportedNpadIdType: {:#x} bytes of IDs", ids.size()));
+                }
+                std::uint32_t npads = 0;
+                for (std::size_t i = 0; i < ids.size(); i += 4) {
+                    npads |= 1U << NpadIndex(Get<std::uint32_t>(ids, i));
+                }
+                UpdateNpads(ctx.kernel(), [&](SystemState& system) { system.hid_npads = npads; });
+                return;
+            }
             case 106: {  // AcquireNpadStyleSetUpdateEventHandle(u32 ID, u64 ARUID, u64), the client's process ID
-                // -> the event's readable end, signaled already: the styles are there to be read
-                auto event = std::make_shared<Event>();
-                ctx.kernel().Signal(*event);
+                // -> the npad's event's readable end, signaled when first acquired (the styles are
+                // there to be read) and whenever the npad connects or disconnects
+                const std::size_t index = NpadIndex(ctx.In<std::uint32_t>(0));
+                SystemState& system = ctx.kernel().system();
+                std::shared_ptr<Event> event;
+                bool made = false;
+                {
+                    const std::scoped_lock lock(system.hid_mutex);
+                    std::shared_ptr<Event>& slot = system.hid_style_events.at(index);
+                    made = slot == nullptr;
+                    if (made) {
+                        slot = std::make_shared<Event>();
+                    }
+                    event = slot;
+                }
+                if (made) {
+                    ctx.kernel().Signal(*event);
+                }
                 ctx.OutCopyHandle(event->readable);
                 return;
             }
@@ -327,7 +476,7 @@ class HidServer final : public ServiceObject {
                 ctx.OutObject(std::make_shared<ActiveVibrationDeviceList>());
                 return;
             case 124: {  // SetNpadJoyAssignmentModeDual(u32 ID, u64 ARUID), the client's process ID
-                const std::size_t npad = NpadAt(ctx.In<std::uint32_t>(0));
+                const std::size_t npad = NpadOffset(NpadIndex(ctx.In<std::uint32_t>(0)));
                 ctx.kernel().UpdateSharedMemory(*HidMemory(ctx.kernel()), [&](std::span<std::byte> bytes) {
                     Put(bytes, npad + kNpadJoyAssignmentMode, std::uint32_t{0});
                 });
@@ -341,11 +490,32 @@ class HidServer final : public ServiceObject {
 
 }  // namespace
 
-void PushNpadInput(Kernel& kernel, const NpadInput& input) {
-    const std::shared_ptr<SharedMemory> memory = HidMemory(kernel);
-    std::array<std::byte, kNpadStateSize> state = NpadState(input);
-    kernel.UpdateSharedMemory(*memory,
-                              [&](std::span<std::byte> bytes) { PushSample(bytes, kNpads + kNpadFullKeyLifo, state); });
+void PushNpadInputs(Kernel& kernel, std::size_t first, std::span<const std::optional<NpadInput>> inputs) {
+    if (first + inputs.size() > kPlayerCount) {
+        StopRequest(std::format("hid: players {} to {}", first + 1, first + inputs.size()));
+    }
+    UpdateNpads(
+        kernel,
+        [&](SystemState& system) {
+            for (std::size_t i = 0; i < inputs.size(); ++i) {
+                system.hid_players.at(first + i) = inputs[i].has_value();
+            }
+        },
+        [&](SystemState& system, std::span<std::byte> bytes) {
+            for (std::size_t i = 0; i < inputs.size(); ++i) {
+                const std::optional<Placement> at = inputs[i] ? Place(system, first + i) : std::nullopt;
+                if (!at || !system.hid_connected.at(at->npad)) {
+                    continue;
+                }
+                std::array<std::byte, kNpadStateSize> state =
+                    NpadState(*inputs[i], at->as == Connection::kHandheld ? kAttributesHandheld : kAttributesFullKey);
+                PushSample(bytes, NpadLifo(at->npad, at->as), state);
+            }
+        });
+}
+
+void PushNpadInput(Kernel& kernel, std::size_t player, const std::optional<NpadInput>& input) {
+    PushNpadInputs(kernel, player, std::span(&input, 1));
 }
 
 std::shared_ptr<ServiceObject> MakeHidServer() { return std::make_shared<HidServer>(); }

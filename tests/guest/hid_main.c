@@ -7,14 +7,17 @@
 // would (one before the memory is mapped): each read back from the newest entry of player 1's
 // full-key ring buffer with its buttons, sticks and sampling number (the entry's sequence word
 // twice it: even, as written whole), the ring buffer wrapping around and keeping the 17 newest; the keyboard's and
-// touch screen's ring buffers with their first sample. Returns 0 when all is as the console does it, else the number of
+// touch screen's ring buffers with their first sample. Then more players: player 2 connected only
+// once the application supports its npad and while biwatest says it has a controller, each time
+// signaling its style-set event; and player 1 the handheld console while the application supports
+// that and not Pro Controllers. Returns 0 when all is as the console does it, else the number of
 // the check that failed.
 
 #include "ipc.h"
 
 enum { kSuccess = 0, kRead = 1, kHidSize = 0x40000 };
 enum { kLifoEntries = 17, kNpadEntry = 0x30, kKeyboardEntry = 0x38, kTouchEntry = 0x298 };
-enum { kButtonA = 1, kButtonB = 2, kButtonX = 4, kConnectedWired = 3 };
+enum { kButtonA = 1, kButtonB = 2, kButtonX = 4, kConnectedWired = 3, kHandheldAttributes = 0x3F };
 
 #define CHECK(number, condition) \
     do {                         \
@@ -26,6 +29,8 @@ enum { kButtonA = 1, kButtonB = 2, kButtonX = 4, kConnectedWired = 3 };
 static const uint64_t kAt = 0x1100000000ULL;  // where the memory is mapped
 static const uint64_t kPlayer1 = 0x1100000000ULL + 0x9A00;
 static const uint64_t kFullKey = 0x1100000000ULL + 0x9A00 + 0x28;  // player 1's full-key ring buffer
+static const uint64_t kPlayer2 = 0x1100000000ULL + 0x9A00 + 0x5000;
+static const uint64_t kHandheld = 0x1100000000ULL + 0x9A00 + (8 * 0x5000);
 static const uint64_t kKeyboard = 0x1100000000ULL + 0x3800;
 static const uint64_t kTouch = 0x1100000000ULL + 0x400;
 
@@ -38,12 +43,33 @@ static uint32_t MapShared(uint32_t handle, uint64_t address, uint64_t size, uint
     return (uint32_t)x0;
 }
 
+static uint32_t ClearEvent(uint32_t handle) {
+    register uint64_t x0 __asm__("x0") = handle;
+    __asm__ volatile("svc #0x12" : "+r"(x0) : : "memory");
+    return (uint32_t)x0;
+}
+
 static uint64_t Load64(uint64_t address) { return *(const volatile uint64_t*)address; }
 static uint32_t Load32(uint64_t address) { return *(const volatile uint32_t*)address; }
 static int32_t LoadS32(uint64_t address) { return *(const volatile int32_t*)address; }
 
 // The entry `index` of player 1's full-key ring buffer.
 static uint64_t Npad(uint64_t index) { return kFullKey + 0x20 + (index * kNpadEntry); }
+
+// The newest entry of the ring buffer at `lifo` (an npad's).
+static uint64_t Newest(uint64_t lifo) { return lifo + 0x20 + (Load64(lifo + 0x10) * kNpadEntry); }
+
+// Pushes a sample of player `player` (0 to 7) through biwatest, or says it has no controller.
+static uint32_t PushPlayer(uint32_t test, uint32_t player, uint32_t present, uint64_t buttons) {
+    const Req plain = {.type = kCmifRequest};
+    const struct {
+        uint32_t player;
+        uint32_t present;
+        uint64_t buttons;
+        int32_t sticks[4];
+    } in = {player, present, buttons, {0, 0, 0, 0}};
+    return CallCmif(test, &plain, 18, &in, sizeof in, 0).result;
+}
 
 // Pushes a sample of player 1 through biwatest.
 static uint32_t Push(uint32_t test, uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
@@ -89,7 +115,7 @@ int main(void) {
     // What an application sends: activations, the styles and IDs it supports.
     CHECK(30, CallCmif(hid, &with_pid, 11, &aruid, 8, 0).result == kSuccess);
     CHECK(31, CallCmif(hid, &with_pid, 31, &aruid, 8, 0).result == kSuccess);
-    const struct {
+    struct {
         uint32_t styles;
         uint32_t pad;
         uint64_t aruid;
@@ -150,6 +176,43 @@ int main(void) {
     CHECK(61, Load64(kKeyboard + 0x20 + (Load64(kKeyboard + 0x10) * kKeyboardEntry)) == 2);
     CHECK(62, Load64(kTouch + 8) == kLifoEntries && Load64(kTouch + 0x18) == 1);
     CHECK(63, Load64(kTouch + 0x20 + (Load64(kTouch + 0x10) * kTouchEntry)) == 2);
+
+    // Player 2: its style-set event, cleared; a controller for it changes nothing while the
+    // application supports only No1 and Handheld.
+    const uint64_t no2_aruid[3] = {1, aruid, 0};
+    reply = CallCmif(hid, &with_pid, 106, no2_aruid, sizeof no2_aruid, 0);
+    CHECK(70, reply.result == kSuccess && reply.ncopies == 1 && Poll(reply.copies[0]) == kSuccess);
+    const uint32_t no2_event = reply.copies[0];
+    CHECK(71, ClearEvent(no2_event) == kSuccess && Poll(no2_event) != kSuccess);
+    CHECK(72, PushPlayer(test, 1, 1, kButtonB) == kSuccess && Load32(kPlayer2) == 0 && Poll(no2_event) != kSuccess);
+    // Supported: connected, a wired Pro Controller, with a sample at rest; the event signaled.
+    static const uint32_t three_ids[3] = {0, 1, 0x20};
+    with_ids.x[0] = (Buf){(uint64_t)three_ids, sizeof three_ids};
+    CHECK(73, CallCmif(hid, &with_ids, 102, &aruid, 8, 0).result == kSuccess && Poll(no2_event) == kSuccess);
+    CHECK(74, Load32(kPlayer2) == 1 && Load32(kPlayer2 + 8) == 0 && Load32(kPlayer2 + 0x4188) == 1);
+    const uint64_t player2_lifo = kPlayer2 + 0x28;
+    CHECK(75, Load64(player2_lifo + 0x18) == 1 && Load32(Newest(player2_lifo) + 40) == kConnectedWired);
+    CHECK(76, PushPlayer(test, 1, 1, kButtonB) == kSuccess && Load64(Newest(player2_lifo) + 16) == kButtonB &&
+                  Load64(player2_lifo + 0x18) == 2);
+    // Its controller gone: disconnected, the event signaled again, its last sample unconnected.
+    CHECK(77, ClearEvent(no2_event) == kSuccess && PushPlayer(test, 1, 0, 0) == kSuccess);
+    CHECK(78, Poll(no2_event) == kSuccess && Load32(kPlayer2) == 0 && Load32(kPlayer2 + 0x4188) == 0 &&
+                  Load32(Newest(player2_lifo) + 40) == 0);
+    CHECK(79, CloseHandle(no2_event) == kSuccess);
+
+    // Handheld only: player 1 is the handheld console (both Joy-Cons attached), and No1 is free.
+    styles.styles = 2;
+    CHECK(80, CallCmif(hid, &with_pid, 100, &styles, sizeof styles, 0).result == kSuccess);
+    CHECK(81, Load32(kPlayer1) == 0 && Load32(kHandheld) == 2 && Load32(kHandheld + 0x4188) == 0xC &&
+                  Load32(kHandheld + 0x14) == 0 && Load32(kAt + 0x3E200) == 0x20);
+    const uint64_t handheld_lifo = kHandheld + 0x28 + 0x350;
+    CHECK(82, Push(test, kButtonA, 0, 0, 0, 0) == kSuccess && Load64(Newest(handheld_lifo) + 16) == kButtonA &&
+                  Load32(Newest(handheld_lifo) + 40) == kHandheldAttributes);
+    // Pro Controllers again: player 1 back on No1.
+    styles.styles = 3;
+    CHECK(83, CallCmif(hid, &with_pid, 100, &styles, sizeof styles, 0).result == kSuccess);
+    CHECK(84, Load32(kPlayer1) == 1 && Load32(kHandheld) == 0 && Load32(kAt + 0x3E200) == 0);
+
     CHECK(64, CloseHandle(memory) == kSuccess && CloseHandle(resource) == kSuccess && CloseHandle(hid) == kSuccess);
     return 0;
 }

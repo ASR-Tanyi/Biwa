@@ -6,7 +6,7 @@
 // ways, the client's process ID, and objects (sessions or a domain's); and, for the services test
 // (tests/guest/services_main.c), the host's time to check time:u's clocks against and an object
 // that keeps a transfer memory; out pointers sized by the client's table, and in-objects; and, for
-// the input test (tests/guest/hid_main.c), samples of hid's player 1; and, for the GPU test
+// the input test (tests/guest/hid_main.c), samples of hid's players; and, for the GPU test
 // (tests/guest/gfx_main.c), the last frame NVN presented.
 
 #include <algorithm>
@@ -15,6 +15,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -183,12 +184,27 @@ class TestService final : public ServiceObject {
                 return;
             }
             case 16:  // (u64 buttons, s32 left stick x, y, right stick x, y) a sample of hid's player 1
-                PushNpadInput(ctx.kernel(), {.buttons = ctx.In<std::uint64_t>(0),
-                                             .stick_l_x = ctx.In<std::int32_t>(8),
-                                             .stick_l_y = ctx.In<std::int32_t>(12),
-                                             .stick_r_x = ctx.In<std::int32_t>(16),
-                                             .stick_r_y = ctx.In<std::int32_t>(20)});
+                PushNpadInput(ctx.kernel(), 0,
+                              NpadInput{.buttons = ctx.In<std::uint64_t>(0),
+                                        .stick_l_x = ctx.In<std::int32_t>(8),
+                                        .stick_l_y = ctx.In<std::int32_t>(12),
+                                        .stick_r_x = ctx.In<std::int32_t>(16),
+                                        .stick_r_y = ctx.In<std::int32_t>(20)});
                 return;
+            case 18: {  // (u32 player 0-7, u32 whether it has a controller, u64 buttons, s32 left stick
+                // x, y, right stick x, y) a sample of one of hid's players, or that it has none
+                const auto player = ctx.In<std::uint32_t>(0);
+                std::optional<NpadInput> input;
+                if (ctx.In<std::uint32_t>(4) != 0) {
+                    input = NpadInput{.buttons = ctx.In<std::uint64_t>(8),
+                                      .stick_l_x = ctx.In<std::int32_t>(16),
+                                      .stick_l_y = ctx.In<std::int32_t>(20),
+                                      .stick_r_x = ctx.In<std::int32_t>(24),
+                                      .stick_r_y = ctx.In<std::int32_t>(28)};
+                }
+                PushNpadInput(ctx.kernel(), player, input);
+                return;
+            }
             case 17: {  // (B texels) -> u32 width, u32 height, u64 presents: the GPU's last frame presented
                 gpu::Device* device = nullptr;
                 if (nvn::Nvn* const graphics = nvn::InstalledNvn(); graphics != nullptr) {
