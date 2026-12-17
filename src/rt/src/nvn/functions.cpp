@@ -2906,19 +2906,24 @@ std::int64_t CommandBufferGetCopyImageStride(Nvn& nvn, Address buffer) {
 }
 
 // A copy between a buffer and a region of a texture (one image, whole texels): the texture, the
-// rectangle, and the buffer's rows as texels apart (0: packed), from the command buffer's row
-// stride, which must hold whole texels and at least a row.
+// rectangle in one of its levels and layers, and the buffer's rows as texels apart (0: packed),
+// from the command buffer's row stride, which must hold whole texels and at least a row. A view
+// picks the level, and the first layer, to which the region's z adds (a 2D array's or cube's); a
+// view's format must be one of the same bytes a texel (the copy moves bytes), and its swizzle and
+// target change nothing a copy does.
 struct BufferCopy {
     const Texture* texture = nullptr;
     gpu::Rect rect{};
+    std::uint32_t level = 0;
+    std::uint32_t layer = 0;
     std::uint32_t row_length = 0;
     State::PoolOffset buffer{};
 };
 BufferCopy BufferCopyOf(State& state, Address commands, Address texture, Address view, Address region, Address address,
                         std::int32_t flags, std::string_view function) {
     const CommandBuffer& recording = state.Get<CommandBuffer>(Kind::kCommandBuffer, commands, function);
-    if (view != 0 || flags != 0) {
-        Stop(std::format("{}: texture views and copy flags ({:#x}) are not handled yet", function, flags));
+    if (flags != 0) {
+        Stop(std::format("{}: copy flags ({:#x}) are not handled yet", function, flags));
     }
     BufferCopy copy;
     copy.texture = &state.Get<Texture>(Kind::kTexture, texture, function);
@@ -2926,7 +2931,38 @@ BufferCopy BufferCopyOf(State& state, Address commands, Address texture, Address
     if (format.block != 1) {
         Stop(std::format("{}: copies of compressed textures are not handled yet", function));
     }
-    copy.rect = RegionRect(copy.texture->settings, region, function);
+    const ViewSettings chosen = view != 0 ? LoadView(view) : ViewSettings{};
+    if ((chosen.set & kViewFormat) != 0) {
+        const FormatInfo& as = FormatOf(chosen.format, function);
+        if (as.block != 1 || as.bytes != format.bytes) {
+            Stop(std::format("{}: a view of format {} on a texture of format {} (texels of {} and {} bytes)", function,
+                             chosen.format, copy.texture->settings.format, as.bytes, format.bytes));
+        }
+    }
+    if ((chosen.set & kViewDepthStencilMode) != 0) {
+        Stop(std::format("{}: a view with a depth-stencil mode", function));
+    }
+    copy.level = (chosen.set & kViewLevels) != 0 ? chosen.base_level : 0U;
+    const std::uint32_t base_layer = (chosen.set & kViewLayers) != 0 ? chosen.base_layer : 0U;
+    const auto where = Load<CopyRegion>(region);
+    const std::uint32_t level_width = std::max(copy.texture->settings.width >> std::min(copy.level, 31U), 1U);
+    const std::uint32_t level_height = std::max(copy.texture->settings.height >> std::min(copy.level, 31U), 1U);
+    const std::uint32_t layers = copy.texture->gpu->desc().layers;
+    if (where.x < 0 || where.y < 0 || where.z < 0 || where.width <= 0 || where.height <= 0 || where.depth != 1 ||
+        where.x + std::int64_t{where.width} > std::int64_t{level_width} ||
+        where.y + std::int64_t{where.height} > std::int64_t{level_height} ||
+        copy.level >= copy.texture->gpu->desc().levels || base_layer + std::int64_t{where.z} >= std::int64_t{layers}) {
+        Stop(
+            std::format("{}: a region of {} x {} x {} at ({}, {}, {}) of level {} ({} x {}), from layer {}, of a "
+                        "texture of {} levels and {} layers",
+                        function, where.width, where.height, where.depth, where.x, where.y, where.z, copy.level,
+                        level_width, level_height, base_layer, copy.texture->gpu->desc().levels, layers));
+    }
+    copy.layer = base_layer + static_cast<std::uint32_t>(where.z);
+    copy.rect = {.x = static_cast<std::uint32_t>(where.x),
+                 .y = static_cast<std::uint32_t>(where.y),
+                 .width = static_cast<std::uint32_t>(where.width),
+                 .height = static_cast<std::uint32_t>(where.height)};
     const std::uint64_t row_bytes = std::uint64_t{format.bytes} * copy.rect.width;
     const auto stride = static_cast<std::uint64_t>(recording.copy_row_stride);
     if (stride != 0 && (stride % format.bytes != 0 || stride < row_bytes || stride / format.bytes > 0xFFFF'FFFFU)) {
@@ -2954,7 +2990,9 @@ void CommandBufferCopyTextureToBuffer(Nvn& nvn, Address buffer, Address texture,
                                                         .height = copy.rect.height,
                                                         .pool = std::move(copy.buffer.pool),
                                                         .offset = copy.buffer.offset,
-                                                        .row_length = copy.row_length});
+                                                        .row_length = copy.row_length,
+                                                        .level = copy.level,
+                                                        .layer = copy.layer});
 }
 void CommandBufferCopyBufferToTexture(Nvn& nvn, Address buffer, Address source, Address texture, Address view,
                                       Address region, std::int32_t flags) {
@@ -2970,7 +3008,9 @@ void CommandBufferCopyBufferToTexture(Nvn& nvn, Address buffer, Address source, 
                                                         .x = copy.rect.x,
                                                         .y = copy.rect.y,
                                                         .width = copy.rect.width,
-                                                        .height = copy.rect.height});
+                                                        .height = copy.rect.height,
+                                                        .level = copy.level,
+                                                        .layer = copy.layer});
 }
 void CommandBufferBarrier(Nvn& nvn, Address buffer, std::int32_t /*barriers*/) {
     const Lock lock(StateOf(nvn).mutex);

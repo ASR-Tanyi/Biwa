@@ -400,6 +400,8 @@ struct CopyTextureToBuffer {
     std::uint64_t offset = 0;
     bool bottom_up = false;
     std::uint32_t row_length = 0;
+    std::uint32_t level = 0;  // the texture's level and layer the rectangle is in
+    std::uint32_t layer = 0;
 };
 // Copies texels from a pool, its rows `row_length` texels apart (0: packed), into a rectangle of a
 // texture, whose texels are the GPU's from then on.
@@ -412,6 +414,8 @@ struct CopyBufferToTexture {
     std::uint32_t y = 0;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
+    std::uint32_t level = 0;  // the texture's level and layer the rectangle is in
+    std::uint32_t layer = 0;
 };
 // Sets every texel of a texture to a colour, whatever the render targets are.
 struct ClearTexture {

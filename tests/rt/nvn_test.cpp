@@ -1615,16 +1615,16 @@ TEST_F(NvnTest, StopsAtCopiesItDoesNotHandle) {
     };
     set_region({0, 0, 0, 16, 8, 1});
     const std::uint64_t destination = kPoolStorage + 0x1000;
-    EXPECT_EQ(Stops("nvnCommandBufferCopyTextureToBuffer", {commands, texture, At(0x380), region, destination, 0}),
-              "[nvn] nvnCommandBufferCopyTextureToBuffer: texture views and copy flags (0x0) are not handled yet");
     EXPECT_EQ(Stops("nvnCommandBufferCopyTextureToBuffer", {commands, texture, 0, region, destination, 1}),
-              "[nvn] nvnCommandBufferCopyTextureToBuffer: texture views and copy flags (0x1) are not handled yet");
+              "[nvn] nvnCommandBufferCopyTextureToBuffer: copy flags (0x1) are not handled yet");
     set_region({1, 0, 0, 16, 8, 1});
     EXPECT_EQ(Stops("nvnCommandBufferCopyTextureToBuffer", {commands, texture, 0, region, destination, 0}),
-              "[nvn] nvnCommandBufferCopyTextureToBuffer: a region of 16 x 8 x 1 at (1, 0, 0) of a texture of 16 x 8");
+              "[nvn] nvnCommandBufferCopyTextureToBuffer: a region of 16 x 8 x 1 at (1, 0, 0) of level 0 (16 x 8), "
+              "from layer 0, of a texture of 1 levels and 1 layers");
     set_region({0, 0, 0, 16, 8, 2});
     EXPECT_EQ(Stops("nvnCommandBufferCopyTextureToBuffer", {commands, texture, 0, region, destination, 0}),
-              "[nvn] nvnCommandBufferCopyTextureToBuffer: a region of 16 x 8 x 2 at (0, 0, 0) of a texture of 16 x 8");
+              "[nvn] nvnCommandBufferCopyTextureToBuffer: a region of 16 x 8 x 2 at (0, 0, 0) of level 0 (16 x 8), "
+              "from layer 0, of a texture of 1 levels and 1 layers");
     set_region({0, 0, 0, 16, 8, 1});
     EXPECT_EQ(
         Stops("nvnCommandBufferCopyTextureToBuffer",
@@ -1700,6 +1700,72 @@ TEST_F(NvnTest, RecordsCopiesWithTheCommandBuffersRowStride) {
     EXPECT_EQ(out.row_length, 0x40U);
     EXPECT_EQ(std::get<biwa::gpu::CopyTextureToBuffer>(list[2]).row_length, 0U);
     EXPECT_EQ(std::get<biwa::gpu::CopyBufferToTexture>(list[3]).offset, kPoolSize - 0x320);
+}
+
+// A view picks the level and first layer of a copy, the region's z a layer after it; a view's format
+// of the same bytes a texel is no matter, one of other bytes or a depth-stencil mode stops.
+TEST_F(NvnTest, RecordsCopiesOfAViewsLevelAndLayer) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t builder = At(0x880);
+    Call("nvnTextureBuilderSetDevice", {builder, device});
+    Call("nvnTextureBuilderSetDefaults", {builder});
+    Call("nvnTextureBuilderSetTarget", {builder, 4});  // a 2D array
+    Call("nvnTextureBuilderSetFormat", {builder, 37});
+    Call("nvnTextureBuilderSetSize3D", {builder, 16, 8, 3});
+    Call("nvnTextureBuilderSetLevels", {builder, 2});
+    Call("nvnTextureBuilderSetStorage", {builder, pool, 0});
+    const std::uint64_t texture = At(0xA00);
+    ASSERT_EQ(Call("nvnTextureInitialize", {texture, builder}), 1U);
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    const std::uint64_t view = At(0x500);
+    Call("nvnTextureViewSetDefaults", {view});
+    Call("nvnTextureViewSetLevels", {view, 1, 1});
+    Call("nvnTextureViewSetLayers", {view, 1, 2});
+    Call("nvnTextureViewSetFormat", {view, 56});  // RGBA8 sRGB: the same bytes
+    const std::uint64_t region = At(0x300);
+    const std::array<std::int32_t, 6> rectangle = {1, 2, 1, 7, 2, 1};  // layer 1 + 1, level 1 is 8 x 4
+    std::memcpy(sem_host(region), rectangle.data(), sizeof rectangle);
+    const std::uint64_t buffer = kPoolStorage + 0x1000;
+    Call("nvnCommandBufferCopyTextureToBuffer", {commands, texture, view, region, buffer, 0});
+    Call("nvnCommandBufferCopyBufferToTexture", {commands, buffer, texture, view, region, 0});
+    // Past the level, past the layers, another format's bytes, a depth-stencil mode.
+    const std::array<std::int32_t, 6> wide = {2, 0, 0, 7, 1, 1};
+    std::memcpy(sem_host(region), wide.data(), sizeof wide);
+    EXPECT_EQ(Stops("nvnCommandBufferCopyTextureToBuffer", {commands, texture, view, region, buffer, 0}),
+              "[nvn] nvnCommandBufferCopyTextureToBuffer: a region of 7 x 1 x 1 at (2, 0, 0) of level 1 (8 x 4), from "
+              "layer 1, of a texture of 2 levels and 3 layers");
+    const std::array<std::int32_t, 6> deep = {0, 0, 2, 1, 1, 1};
+    std::memcpy(sem_host(region), deep.data(), sizeof deep);
+    EXPECT_NE(Stops("nvnCommandBufferCopyTextureToBuffer", {commands, texture, view, region, buffer, 0})
+                  .find("from layer 1, of a texture of 2 levels and 3 layers"),
+              std::string::npos);
+    std::memcpy(sem_host(region), rectangle.data(), sizeof rectangle);
+    Call("nvnTextureViewSetFormat", {view, 13});  // RG8: two bytes a texel
+    EXPECT_NE(Stops("nvnCommandBufferCopyTextureToBuffer", {commands, texture, view, region, buffer, 0})
+                  .find("a view of format 13 on a texture of format 37"),
+              std::string::npos);
+    Call("nvnTextureViewSetDefaults", {view});
+    Call("nvnTextureViewSetDepthStencilMode", {view, 1});
+    EXPECT_EQ(Stops("nvnCommandBufferCopyTextureToBuffer", {commands, texture, view, region, buffer, 0}),
+              "[nvn] nvnCommandBufferCopyTextureToBuffer: a view with a depth-stencil mode");
+    EXPECT_EQ(Stops("nvnCommandBufferCopyTextureToBuffer", {commands, texture, 0, region, buffer, 1}),
+              "[nvn] nvnCommandBufferCopyTextureToBuffer: copy flags (0x1) are not handled yet");
+    const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
+    const std::vector<biwa::gpu::Command>& list = nvn_->state().lists.at(handle)->commands;
+    ASSERT_EQ(list.size(), 2U);
+    const auto& out = std::get<biwa::gpu::CopyTextureToBuffer>(list[0]);
+    EXPECT_EQ(out.level, 1U);
+    EXPECT_EQ(out.layer, 2U);
+    EXPECT_EQ(out.x, 1U);
+    EXPECT_EQ(out.y, 2U);
+    EXPECT_EQ(out.width, 7U);
+    EXPECT_EQ(out.height, 2U);
+    const auto& in = std::get<biwa::gpu::CopyBufferToTexture>(list[1]);
+    EXPECT_EQ(in.level, 1U);
+    EXPECT_EQ(in.layer, 2U);
 }
 
 // Programs name Biwa's own shaders by control data; anything else stops, as do draws Biwa cannot

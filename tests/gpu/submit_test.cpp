@@ -415,6 +415,37 @@ TEST_F(SubmitTest, CopiesBetweenPoolsAndTexturesWithRowsApart) {
     }
 }
 
+// Copies into and out of a level and a layer other than the first: the rectangle in that image,
+// nothing else touched.
+TEST_F(SubmitTest, CopiesBetweenPoolsAndALevelAndLayerOfATexture) {
+    auto layered = std::make_shared<Texture>(biwa::gpu::TextureDesc{.width = 4, .height = 4, .levels = 2, .layers = 2});
+    constexpr std::uint64_t kSource = 0x400;
+    const std::array<std::uint32_t, 4> texels = {0xFF00'0001, 0xFF00'0002, 0xFF00'0003, 0xFF00'0004};
+    std::memcpy(storage_.data() + kSource, texels.data(), sizeof texels);
+    std::vector<std::byte> zeros(16);
+    Finish(Submit({List(
+        {UpdateBuffer{.pool = pool_, .offset = 0x800, .data = zeros},
+         CopyBufferToTexture{
+             .pool = pool_, .offset = 0x800, .texture = layered, .width = 2, .height = 2, .level = 1, .layer = 0},
+         CopyBufferToTexture{
+             .pool = pool_, .offset = kSource, .texture = layered, .width = 2, .height = 2, .level = 1, .layer = 1},
+         CopyTextureToBuffer{
+             .texture = layered, .width = 2, .height = 2, .pool = pool_, .offset = kReadback, .level = 1, .layer = 1},
+         CopyTextureToBuffer{.texture = layered,
+                             .x = 1,
+                             .y = 1,
+                             .width = 1,
+                             .height = 1,
+                             .pool = pool_,
+                             .offset = 0x900,
+                             .level = 1,
+                             .layer = 0}})}));
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        EXPECT_EQ(Texel(kReadback + (std::uint64_t{4} * i)), texels.at(i)) << i;
+    }
+    EXPECT_EQ(Texel(0x900), 0U);  // layer 0 of level 1: what was copied there, not layer 1's
+}
+
 // A pool whose memory is not page-aligned, or any pool on a device told not to import them, goes
 // through a buffer of the device's: copied whole before the submission, its texels written by the
 // device copied back after. A page-aligned pool on a device that imports host memory is the
@@ -493,7 +524,15 @@ TEST_F(SubmitTest, RefusesWhatItCannotRunYet) {
     EXPECT_EQ(refused({UpdateBuffer{.pool = pool_, .offset = 2, .data = std::vector<std::byte>(4)}}).code(),
               Errc::kUnsupported);
     EXPECT_EQ(refused({CopyTextureToBuffer{.texture = texture_, .x = 2, .width = 3, .height = 1, .pool = pool_}}),
-              biwa::Error(Errc::kInvalidArgument, "a copy of 3 x 1 texels at (2, 0) of a texture of 4 x 4"));
+              biwa::Error(Errc::kInvalidArgument,
+                          "a copy of 3 x 1 texels at (2, 0) of level 0 (4 x 4), layer 0 of a texture of 1 levels, 1 "
+                          "layers"));
+    EXPECT_EQ(
+        refused({CopyTextureToBuffer{.texture = texture_, .width = 1, .height = 1, .pool = pool_, .level = 1}}).code(),
+        Errc::kInvalidArgument);
+    EXPECT_EQ(
+        refused({CopyBufferToTexture{.pool = pool_, .texture = texture_, .width = 1, .height = 1, .layer = 1}}).code(),
+        Errc::kInvalidArgument);
     EXPECT_EQ(
         refused({CopyTextureToBuffer{.texture = texture_, .width = 4, .height = 4, .pool = pool_, .offset = 0xFC4}})
             .code(),
