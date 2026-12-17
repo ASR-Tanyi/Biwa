@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
-// Programs on the device: their shaders (Biwa's own, or translated) as shader modules, a layout with
-// push descriptors for the uniform buffers they read, and a graphics pipeline per set of colour
-// target formats and vertex input, with dynamic rendering and the viewport and scissor as dynamic
-// state.
+// Programs on the device: their shaders (Biwa's own, or translated) as a shape the pipeline store
+// keeps (pipelines.h): shader modules and a layout with push descriptors for what they read, and a
+// graphics pipeline per set of colour target formats, vertex input and the rest of a PipelineKey,
+// with dynamic rendering and the viewport, scissor, depth and stencil state as dynamic state.
 
 #include <algorithm>
 #include <array>
@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "pipelines.h"
 #include "shaders.h"
 #include "vulkan.h"
 
@@ -50,17 +51,6 @@ VkShaderStageFlags StageFlags(Stage stage) {
             break;
     }
     return VK_SHADER_STAGE_VERTEX_BIT;
-}
-
-Result<VkShaderModule> MakeModule(const Core& core, std::span<const std::uint32_t> spirv, std::string_view name) {
-    const VkShaderModuleCreateInfo info{
-        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = spirv.size_bytes(), .pCode = spirv.data()};
-    VkShaderModule module = VK_NULL_HANDLE;
-    if (const VkResult result = core.vk.vkCreateShaderModule(core.device, &info, nullptr, &module);
-        result != VK_SUCCESS) {
-        return std::unexpected(VulkanError(std::format("vkCreateShaderModule ({})", name), result));
-    }
-    return module;
 }
 
 // One stage of a program, Biwa's own or translated, as the device makes it.
@@ -189,19 +179,6 @@ const BuiltinShader* FindShader(Shader id) {
     return found != kShaders.end() ? &*found : nullptr;
 }
 
-ProgramBacking::~ProgramBacking() {
-    const VolkDeviceTable& vk = core->vk;
-    for (const auto& [targets, pipeline] : pipelines) {
-        vk.vkDestroyPipeline(core->device, pipeline, nullptr);
-    }
-    vk.vkDestroyPipeline(core->device, compute_pipeline, nullptr);
-    vk.vkDestroyPipelineLayout(core->device, layout, nullptr);
-    vk.vkDestroyDescriptorSetLayout(core->device, set_layout, nullptr);
-    vk.vkDestroyShaderModule(core->device, compute, nullptr);
-    vk.vkDestroyShaderModule(core->device, fragment, nullptr);
-    vk.vkDestroyShaderModule(core->device, vertex, nullptr);
-}
-
 Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& program) {
     if (program.backing) {
         auto* backing = dynamic_cast<ProgramBacking*>(program.backing.get());
@@ -216,17 +193,17 @@ Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& pr
     }
     auto backing = std::make_unique<ProgramBacking>();
     backing->core = core;
-    std::vector<VkDescriptorSetLayoutBinding> bindings;
+    Shape shape;
     const auto take = [&](std::uint32_t binding, Stage stage,
                           VkDescriptorType type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) -> Status {
-        if (std::ranges::any_of(bindings, [&](const auto& taken) { return taken.binding == binding; })) {
+        if (std::ranges::any_of(shape.bindings, [&](const auto& taken) { return taken.binding == binding; })) {
             return Fail(Errc::kInvalidArgument, std::format("a program reading two resources at binding {}", binding));
         }
-        bindings.push_back(
-            {.binding = binding, .descriptorType = type, .descriptorCount = 1, .stageFlags = StageFlags(stage)});
+        shape.bindings.push_back({.binding = binding, .type = type, .stages = StageFlags(stage)});
         return {};
     };
     for (const StageSource& source : *sources) {
+        shape.stages.push_back({.stage = source.stage, .spirv = {source.spirv.begin(), source.spirv.end()}});
         for (const ProgramBacking::Uniform& uniform : source.uniforms) {
             if (Status taken = take(uniform.binding, source.stage); !taken) {
                 return std::unexpected(std::move(taken).error());
@@ -264,49 +241,38 @@ Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& pr
         }
     }
     backing->inputs.assign(sources->front().inputs.begin(), sources->front().inputs.end());
-
-    const VolkDeviceTable& vk = core->vk;
-    for (const StageSource& source : *sources) {
-        Result<VkShaderModule> module = MakeModule(*core, source.spirv, source.name);
-        if (!module) {
-            return std::unexpected(std::move(module).error());
+    Result<std::shared_ptr<ShapeBacking>> made = core->pipelines->ShapeFor(shape);
+    if (!made) {
+        return std::unexpected(std::move(made).error());
+    }
+    backing->shape = *std::move(made);
+    backing->layout = backing->shape->layout;
+    if (backing->shape->compute != VK_NULL_HANDLE) {
+        Result<VkPipeline> pipeline = core->pipelines->ComputePipeline(backing->shape);
+        if (!pipeline) {
+            return std::unexpected(std::move(pipeline).error());
         }
-        (source.stage == Stage::kVertex     ? backing->vertex
-         : source.stage == Stage::kFragment ? backing->fragment
-                                            : backing->compute) = *module;
+        backing->compute_pipeline = *pipeline;
     }
-    const VkDescriptorSetLayoutCreateInfo set_info{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-                                                   .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
-                                                   .bindingCount = static_cast<std::uint32_t>(bindings.size()),
-                                                   .pBindings = bindings.data()};
-    if (const VkResult result = vk.vkCreateDescriptorSetLayout(core->device, &set_info, nullptr, &backing->set_layout);
-        result != VK_SUCCESS) {
-        return std::unexpected(VulkanError("vkCreateDescriptorSetLayout", result));
-    }
-    const VkPipelineLayoutCreateInfo layout_info{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-                                                 .setLayoutCount = 1,
-                                                 .pSetLayouts = &backing->set_layout};
-    if (const VkResult result = vk.vkCreatePipelineLayout(core->device, &layout_info, nullptr, &backing->layout);
-        result != VK_SUCCESS) {
-        return std::unexpected(VulkanError("vkCreatePipelineLayout", result));
-    }
-    if (backing->compute != VK_NULL_HANDLE) {
-        const VkComputePipelineCreateInfo pipeline_info{
-            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-            .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                      .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-                      .module = backing->compute,
-                      .pName = "main"},
-            .layout = backing->layout};
-        if (const VkResult result = vk.vkCreateComputePipelines(core->device, core->pipeline_cache, 1, &pipeline_info,
-                                                                nullptr, &backing->compute_pipeline);
-            result != VK_SUCCESS) {
-            return std::unexpected(VulkanError("vkCreateComputePipelines", result));
-        }
-    }
-    ProgramBacking* const made = backing.get();
+    ProgramBacking* const result = backing.get();
     program.backing = std::move(backing);
-    return made;
+    return result;
+}
+
+Result<VkPipeline> MakeComputePipeline(const Core& core, const ShapeBacking& shape) {
+    const VkComputePipelineCreateInfo info{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                           .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                                                     .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                                                     .module = shape.compute,
+                                                     .pName = "main"},
+                                           .layout = shape.layout};
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    if (const VkResult result =
+            core.vk.vkCreateComputePipelines(core.device, core.pipeline_cache, 1, &info, nullptr, &pipeline);
+        result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkCreateComputePipelines", result));
+    }
+    return pipeline;
 }
 
 VkFormat VulkanFormat(Format format) {
@@ -423,9 +389,10 @@ VkPrimitiveTopology Topology(Primitive primitive) {
 }
 
 Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) {
-    if (const auto found = program.pipelines.find(key); found != program.pipelines.end()) {
-        return found->second;
-    }
+    return program.core->pipelines->Pipeline(program.shape, key);
+}
+
+Result<VkPipeline> MakeGraphicsPipeline(const Core& core, const ShapeBacking& program, const PipelineKey& key) {
     const std::vector<VkFormat>& formats = key.formats;
     const auto targets = static_cast<std::uint32_t>(formats.size());
     const std::array<VkPipelineShaderStageCreateInfo, 2> stages = {{
@@ -451,7 +418,7 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) 
     for (const VertexAttribute& attribute : key.vertex.attributes) {
         // Not every device reads every format from vertex buffers (A2B10G10R10 SNORM is optional).
         VkFormatProperties properties{};
-        vkGetPhysicalDeviceFormatProperties(program.core->physical, VulkanFormat(attribute.format), &properties);
+        vkGetPhysicalDeviceFormatProperties(core.physical, VulkanFormat(attribute.format), &properties);
         if ((properties.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) == 0) {
             return Fail(Errc::kUnsupported,
                         std::format("a vertex attribute in format {}, which the device does not read",
@@ -547,13 +514,11 @@ Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) 
                                             .pDynamicState = &dynamic,
                                             .layout = program.layout};
     VkPipeline pipeline = VK_NULL_HANDLE;
-    const Core& core = *program.core;
     if (const VkResult result =
             core.vk.vkCreateGraphicsPipelines(core.device, core.pipeline_cache, 1, &info, nullptr, &pipeline);
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkCreateGraphicsPipelines", result));
     }
-    program.pipelines.emplace(key, pipeline);
     return pipeline;
 }
 

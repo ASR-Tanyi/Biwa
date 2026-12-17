@@ -56,9 +56,14 @@ struct DeviceOptions {
     // (no copies before submissions or back after); off: every pool through a buffer of the
     // device's, copied whole before each submission that names it.
     bool import_pools = true;
-    // Where the device keeps its caches between runs (pipeline_cache.bin: Vulkan's pipeline cache,
-    // kept only for the same Biwa, device and driver); none: they last as long as the device.
+    // Where the device keeps its caches between runs, each kept only for the same Biwa, device and
+    // driver: pipeline_cache.bin, Vulkan's pipeline cache; pipelines.bin, a record of every
+    // pipeline made, which the next device makes again on worker threads from its start, before its
+    // draws need them. None: they last as long as the device.
     std::optional<std::filesystem::path> cache_dir;
+    // How many worker threads make recorded pipelines (0: half the host's hardware threads, at
+    // least one).
+    unsigned compile_threads = 0;
 };
 
 // Where a frame of `width` x `height` is shown in a window of `window_width` x `window_height`: as
@@ -138,6 +143,15 @@ class Device {
         std::uint64_t wait_ns = 0;
         std::uint64_t bytes_back = 0;
         std::uint64_t pipeline_cache_loaded = 0;  // bytes of Vulkan's pipeline cache read from the file
+        // Pipelines: those the record named when the device started, those its workers made (and
+        // could not), those made when a draw needed them and the host time that took, and the time
+        // draws waited for the workers.
+        std::uint64_t pipelines_recorded = 0;
+        std::uint64_t pipelines_ahead = 0;
+        std::uint64_t pipelines_ahead_failed = 0;
+        std::uint64_t pipelines_at_draws = 0;
+        std::uint64_t pipeline_compile_ns = 0;
+        std::uint64_t pipeline_wait_ns = 0;
     };
     [[nodiscard]] Stats stats() const;
 
@@ -146,6 +160,8 @@ class Device {
     void SaveCaches();
     // What went wrong with the cache files, if anything ("" when nothing did): for people.
     [[nodiscard]] std::string cache_problem() const;
+    // Waits until the workers have made every recorded pipeline.
+    void WaitForPipelinesAhead();
 
     struct Impl;  // in src/gpu/src/vulkan.h
 
