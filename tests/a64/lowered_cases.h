@@ -57,6 +57,17 @@ extern const unsigned biwa_lowered_fast_case_count;
 extern const BiwaLoweredSequence biwa_lowered_fast_sequences[];
 extern const unsigned biwa_lowered_fast_sequence_count;
 
+/* With the registers in C locals (phase 2): every case (exact, in two halves), and both kinds of
+   sequences. */
+extern const BiwaLoweredCase biwa_lowered_local_cases[];
+extern const unsigned biwa_lowered_local_case_count;
+extern const BiwaLoweredCase biwa_lowered_local_cases_2[];
+extern const unsigned biwa_lowered_local_case_count_2;
+extern const BiwaLoweredSequence biwa_lowered_local_sequences[];
+extern const unsigned biwa_lowered_local_sequence_count;
+extern const BiwaLoweredSequence biwa_lowered_local_fast_sequences[];
+extern const unsigned biwa_lowered_local_fast_sequence_count;
+
 #ifdef __cplusplus
 }
 #endif
