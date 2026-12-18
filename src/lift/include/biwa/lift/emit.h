@@ -21,6 +21,7 @@ namespace biwa::lift {
 struct EmitOptions {
     std::uint64_t base = 0;                          // where the module is in the guest's address space
     bool fast_fp = true;                             // the FP fast path (biwa/a64/a64_fast.h); false: strict_fp
+    bool strict_state = false;                       // phase 1: registers in `c`, flags always written
     std::string prefix = "f_";                       // of a lifted function's name, before its address
     std::string table = "biwa_functions";            // the function table (and `<table>_count`), for Emit
     std::map<std::uint64_t, std::string> takeovers;  // a function replaced by a host one

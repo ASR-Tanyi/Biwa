@@ -4,9 +4,12 @@
 #include "biwa/lift/emit.h"
 
 #include <algorithm>
+#include <bitset>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -26,6 +29,45 @@ constexpr std::string_view kDispatch = "__attribute__((musttail)) return rt_jump
 
 std::string Hex(std::uint64_t value) { return CallWriter::Hex(value); }
 std::string Label(std::uint64_t address) { return std::format("L_{:016x}", address); }
+
+using Registers = std::bitset<CallWriter::kRegisters>;
+
+// The registers phase 2 keeps in locals, and the flags among them.
+Registers Promoted() {
+    Registers registers;
+    for (unsigned reg = 0; reg < CallWriter::kRegisters; ++reg) {
+        registers.set(reg, CallWriter::Promoted(reg));
+    }
+    return registers;
+}
+Registers Flags() { return Registers().set(CallWriter::kFlags); }
+
+// Where code that keeps registers in locals (phase 2) meets code that reads or changes them in `c`,
+// and what is written back there and read again after (docs/design/04-cpu-recompiler.md,
+// "Registers in locals"). The flags are not kept across calls and returns: AAPCS64 leaves them
+// undefined there, and compiled code never reads them before setting them.
+enum class SyncKind : std::uint8_t {
+    kCall,      // BL, BLR, a guarded call: the registers but the flags written back; all read again
+    kContinue,  // SVC, a port's hook: all written back, all read again
+    kFpcr,      // MSR FPCR: the registers but the flags written back and read again (a barrier)
+    kExit,      // dispatch, a tail call, a trap: all written back
+    kReturn,    // RET to the caller: the registers but the flags written back
+};
+
+struct Sync {
+    SyncKind kind;
+    bool guarded = false;  // a guarded call, which may go on at the function's resume sites
+    Registers dirty;       // the locals that may differ from `c` before it
+    Registers write_back;
+    Registers reload;
+};
+
+// What an instruction does to the locals, in order: reads them, writes them, or meets `c`.
+struct Step {
+    enum class Type : std::uint8_t { kRead, kWrite, kSync } type;
+    Registers registers;   // kRead, kWrite
+    std::size_t sync = 0;  // kSync: the index in the function's syncs
+};
 
 // Writes the functions, one at a time, and what their branches become.
 class Emitter final : public a64::Terminators {
@@ -96,8 +138,16 @@ class Emitter final : public a64::Terminators {
         CallWriter writer;
         writer.terminators = this;
         writer.fast_fp = options_.fast_fp;
+        strict_ = options_.strict_state;
+        writer.locals = !strict_;
+        syncs_.clear();
+        traps_.clear();
+        branches_.clear();
+        steps_.assign(function.blocks.size(), {});
+        used_.reset();
         writer.text = std::format("BIWA_LIFTED_CODE void {}(BiwaCpu* restrict c, uint64_t ret) {{\n",
                                   FunctionName(base + function.entry, options_));
+        const std::size_t declarations = writer.text.size();  // where the locals go, once known
         // Blocks go in address order, so code an entry inside other code branches back to comes
         // before the entry's own block (an entry from coverage, such as a jump table's target).
         if (!function.blocks.empty() && function.blocks.front().begin != function.entry) {
@@ -116,6 +166,7 @@ class Emitter final : public a64::Terminators {
             if (labels_.contains(base + block.begin)) {
                 writer.text += Label(base + block.begin) + ":;\n";
             }
+            steps_block_ = &steps_[i];
             for (std::uint64_t at = block.begin; at < block.end; at += 4) {
                 Instruction(writer, at, at + 4 == block.end);
             }
@@ -125,17 +176,23 @@ class Emitter final : public a64::Terminators {
                 case BlockExit::kConditional:
                     if (!Follows(function, i)) {
                         writer.text += labels_.contains(next) ? std::format("goto {};\n", Label(next))
-                                                              : std::format("c->pc = {}; {}\n", Hex(next), kDispatch);
+                                                              : std::format("c->pc = {}; {}\n", Hex(next), Dispatch());
                     }
                     break;
                 case BlockExit::kOutOfRange:  // on to the code after it, as the CPU would go
-                    writer.text += std::format("c->pc = {}; {}\n", Hex(next), kDispatch);
+                    writer.text += std::format("c->pc = {}; {}\n", Hex(next), Dispatch());
                     break;
                 default:  // the last instruction branched, returned or trapped
                     break;
             }
+            Take(branches_);  // the dispatch at its end, a step of this block
         }
         writer.text += "}\n\n";
+        if (writer.locals) {
+            Analyze(function);
+            writer.text.insert(declarations, CallWriter::Declarations(used_));
+            writer.text = Fill(writer.text);
+        }
         emitted.code = std::move(writer.text);
         emitted_ = nullptr;
         return emitted;
@@ -160,9 +217,9 @@ class Emitter final : public a64::Terminators {
         if (last_ && block_->exit == BlockExit::kImport) {
             const auto import = options_.imports.find(options_.base + block_->target);
             if (import != options_.imports.end() && Callee(import->second)) {
-                return {"{ const uint64_t target = ",
-                        std::format("; if (target == {}) {} c->pc = target; {} }}", Hex(import->second),
-                                    TailCall(import->second), kDispatch)};
+                const std::string tail = Statement(TailCall(import->second));
+                return {"{ const uint64_t target = ", std::format("; if (target == {}) {} c->pc = target; {} }}",
+                                                                  Hex(import->second), tail, Dispatch())};
             }
         }
         if (last_ && block_->exit == BlockExit::kJumpTable && table_ != nullptr) {
@@ -174,37 +231,66 @@ class Emitter final : public a64::Terminators {
                 }
             }
             return {"{ const uint64_t target = ",
-                    std::format("; switch (target) {{ {}default: c->pc = target; {} }} }}", cases, kDispatch)};
+                    std::format("; switch (target) {{ {}default: c->pc = target; {} }} }}", cases, Dispatch())};
         }
-        return {"c->pc = ", std::format("; {}", kDispatch)};
+        return {"c->pc = ", std::format("; {}", Dispatch())};
     }
     // BL: a direct call, or dispatch. In a function with resume sites, a guarded call.
     [[nodiscard]] Around CallDirect(std::uint64_t target, std::uint64_t next) const override {
         const std::optional<std::string> callee = Callee(target);
-        if (!resume_sites_.empty()) {
-            return {std::format("{{ const uint64_t resume = rt_guarded_call(c, {}, {}, {}, {}); {} }}",
-                                callee.value_or("0"), Hex(target), Hex(next), Hex(owner_), Resume()),
-                    ""};
+        const bool guarded = !resume_sites_.empty();
+        const std::size_t sync = Record(SyncKind::kCall, guarded);
+        if (guarded) {
+            const std::string resume = Resume();
+            return {
+                std::format("{{ {}const uint64_t resume = rt_guarded_call(c, {}, {}, {}, {}); {}{} }}", Before(sync),
+                            callee.value_or("0"), Hex(target), Hex(next), Hex(owner_), After(sync), resume),
+                ""};
         }
         if (callee) {
-            return {std::format("{}(c, {});", *callee, Hex(next)), ""};
+            return {std::format("{}{}(c, {});{}", Before(sync), *callee, Hex(next), After(sync)), ""};
         }
-        return {std::format("rt_call(c, {}, {});", Hex(target), Hex(next)), ""};
+        return {std::format("{}rt_call(c, {}, {});{}", Before(sync), Hex(target), Hex(next), After(sync)), ""};
     }
     [[nodiscard]] Around CallIndirect(std::uint64_t next) const override {
-        if (!resume_sites_.empty()) {
-            return {"{ const uint64_t resume = rt_guarded_call(c, 0, ",
-                    std::format(", {}, {}); {} }}", Hex(next), Hex(owner_), Resume())};
+        const bool guarded = !resume_sites_.empty();
+        const std::size_t sync = Record(SyncKind::kCall, guarded);
+        if (strict_) {  // phase 1: the target read in the call
+            if (guarded) {
+                const std::string resume = Resume();
+                return {"{ const uint64_t resume = rt_guarded_call(c, 0, ",
+                        std::format(", {}, {}); {} }}", Hex(next), Hex(owner_), resume)};
+            }
+            return {"rt_call(c, ", std::format(", {});", Hex(next))};
         }
-        return {"rt_call(c, ", std::format(", {});", Hex(next))};
+        if (guarded) {
+            const std::string resume = Resume();
+            return {"{ const uint64_t target = ",
+                    std::format("; {}const uint64_t resume = rt_guarded_call(c, 0, target, {}, {}); {}{} }}",
+                                Before(sync), Hex(next), Hex(owner_), After(sync), resume)};
+        }
+        return {"{ const uint64_t target = ",
+                std::format("; {}rt_call(c, target, {});{} }}", Before(sync), Hex(next), After(sync))};
     }
     // RET: back to the caller when the target is the address it called from; anywhere else
     // (longjmp, the unwinder, a changed X30) through dispatch.
     [[nodiscard]] Around Return() const override {
-        return {"{ const uint64_t r = ", std::format("; if (r == ret) return; c->pc = r; {} }}", kDispatch)};
+        const std::size_t sync = Record(SyncKind::kReturn);
+        const std::string back = Statement(Before(sync) + "return;");
+        return {"{ const uint64_t r = ", std::format("; if (r == ret) {} c->pc = r; {} }}", back, Dispatch())};
     }
     [[nodiscard]] Around SupervisorCall(unsigned imm) const override {
-        return {std::format("c->pc = {}; rt_svc(c, {});", Hex(pc_ + 4), imm), ""};
+        const std::size_t sync = Record(SyncKind::kContinue);
+        return {std::format("c->pc = {}; {}rt_svc(c, {});{}", Hex(pc_ + 4), Before(sync), imm, After(sync)), ""};
+    }
+    // MSR FPCR: the registers written back before and read again after, so that no FP operation
+    // moves across it (docs/design/04-cpu-recompiler.md, "Fast path in lifted code").
+    [[nodiscard]] Around WriteFpcr() const override {
+        if (strict_) {
+            return Terminators::WriteFpcr();
+        }
+        const std::size_t sync = Record(SyncKind::kFpcr);
+        return {"{ const uint64_t fpcr = ", std::format("; {}BIWA_WRITE_FPCR(fpcr);{} }}", Before(sync), After(sync))};
     }
     [[nodiscard]] std::string Trap(a64::Trap trap) const override {
         return Stop(trap == a64::Trap::kBreakpoint ? "BIWA_TRAP_BREAKPOINT" : "BIWA_TRAP_ALIGNMENT");
@@ -223,6 +309,17 @@ class Emitter final : public a64::Terminators {
     const JumpTable* table_ = nullptr;
     std::uint64_t pc_ = 0;
     bool last_ = false;
+    // Phase 2: the function's syncs, each block's steps, and the registers it uses. The syncs the
+    // instruction being lowered makes before its writes (traps) and after them (branches, calls,
+    // MSR FPCR).
+    bool strict_ = false;  // phase 1 for the function being written (options.strict_state)
+    mutable std::vector<Sync> syncs_;
+    std::vector<std::vector<Step>> steps_;
+    std::vector<Step>* steps_block_ = nullptr;
+    Registers used_;
+    mutable std::vector<std::size_t> traps_;
+    mutable std::vector<std::size_t> branches_;
+    mutable bool trapping_ = false;  // in Stop: its sync is a trap's
 
     // Whether the block after block i in the function is where block i runs on to.
     static bool Follows(const Function& function, std::size_t i) {
@@ -236,24 +333,74 @@ class Emitter final : public a64::Terminators {
         std::memcpy(&word, module_.image.data() + at, 4);
         writer.text += std::format("/* {:#x}: {:08x} */\n", pc_, word);
         if (const auto hook = options_.hooks.find(pc_); hook != options_.hooks.end()) {
-            writer.text += std::format("c->pc = {}; {{ BIWA_HOST_FP_SCOPE(c); {}(c); }}\n", Hex(pc_), hook->second);
+            const std::size_t sync = Record(SyncKind::kContinue);
+            Take(branches_);  // before the instruction
+            writer.text += std::format("c->pc = {}; {}{{ BIWA_HOST_FP_SCOPE(c); {}(c); }}{}\n", Hex(pc_), Before(sync),
+                                       hook->second, After(sync));
             emitted_->hooks.insert(hook->second);
         }
+        writer.read_registers.reset();
+        writer.written_registers.reset();
         const std::optional<a64::Op> op = a64::Decode(word);
         if (!op) {
             writer.text += Stop("BIWA_TRAP_UNDEFINED") + "\n";
+            Take(traps_);
             return;
         }
         writer.text += "{\n";
-        if (a64::Lower(writer, *op, word, pc_) != a64::Lowered::kDone) {
+        bool done = a64::Lower(writer, *op, word, pc_) == a64::Lowered::kDone;
+        if (!done) {
             writer.text += Stop("BIWA_TRAP_UNDEFINED") + "\n";
         }
         writer.text += "}\n";
+        // The steps: reads, the traps (before any write), writes (unless it stopped), the rest.
+        const Registers promoted = Promoted();
+        used_ |= (writer.read_registers | writer.written_registers) & promoted;
+        if (steps_block_ != nullptr) {
+            steps_block_->push_back(Step{Step::Type::kRead, writer.read_registers & promoted});
+        }
+        Take(traps_);
+        if (done && steps_block_ != nullptr) {
+            steps_block_->push_back(Step{Step::Type::kWrite, writer.written_registers & promoted});
+        }
+        Take(branches_);
+    }
+
+    // The syncs made since the last call, as steps of the block, in the order they were made.
+    void Take(std::vector<std::size_t>& syncs) {
+        for (const std::size_t sync : syncs) {
+            if (steps_block_ != nullptr) {
+                steps_block_->push_back(Step{Step::Type::kSync, {}, sync});
+            }
+        }
+        syncs.clear();
+    }
+
+    // A sync of the function, with placeholders for its write-back (Before) and reload (After),
+    // which Fill replaces. Nothing in phase 1.
+    std::size_t Record(SyncKind kind, bool guarded = false) const {
+        syncs_.push_back(Sync{.kind = kind, .guarded = guarded, .dirty = {}, .write_back = {}, .reload = {}});
+        (trapping_ ? traps_ : branches_).push_back(syncs_.size() - 1);
+        return syncs_.size() - 1;
+    }
+    [[nodiscard]] std::string Before(std::size_t sync) const { return strict_ ? "" : std::format("\x1d{}b\x1d", sync); }
+    [[nodiscard]] std::string After(std::size_t sync) const { return strict_ ? "" : std::format("\x1d{}a\x1d", sync); }
+
+    // `code` as one statement: in braces when phase 2 wrote a write-back before it.
+    [[nodiscard]] std::string Statement(const std::string& code) const { return strict_ ? code : "{ " + code + " }"; }
+
+    // Dispatch from here: an exit.
+    [[nodiscard]] std::string Dispatch() const {
+        const std::size_t sync = Record(SyncKind::kExit);
+        return Before(sync) + std::string(kDispatch);
     }
 
     // A guest exception at this instruction: the runtime stops; the function returns if it does not.
     [[nodiscard]] std::string Stop(std::string_view kind) const {
-        return std::format("{{ c->pc = {}; rt_trap(c, {}); return; }}", Hex(pc_), kind);
+        trapping_ = true;
+        const std::size_t sync = Record(SyncKind::kExit);
+        trapping_ = false;
+        return std::format("{{ c->pc = {}; {}rt_trap(c, {}); return; }}", Hex(pc_), Before(sync), kind);
     }
 
     // After a guarded call: on to the resume site it returned, if any.
@@ -263,14 +410,208 @@ class Emitter final : public a64::Terminators {
             cases += std::format("case {}: goto {}; ", Hex(site), Label(site));
         }
         return std::format("if (resume != 0) {{ switch (resume) {{ {}default: c->pc = resume; {} }} }}", cases,
-                           kDispatch);
+                           Dispatch());
     }
 
     [[nodiscard]] std::string TailCall(std::uint64_t target) const {
         if (const std::optional<std::string> callee = Callee(target)) {
-            return std::format("__attribute__((musttail)) return {}(c, ret);", *callee);
+            const std::size_t sync = Record(SyncKind::kExit);
+            return std::format("{}__attribute__((musttail)) return {}(c, ret);", Before(sync), *callee);
         }
-        return std::format("c->pc = {}; {}", Hex(target), kDispatch);
+        return std::format("c->pc = {}; {}", Hex(target), Dispatch());
+    }
+
+    // The blocks each block goes on to, as its code does (gotos, its jump table), and the resume
+    // sites a guarded call in it may go on at; by index.
+    struct Edges {
+        std::vector<std::vector<std::size_t>> next;
+        std::vector<std::size_t> resume;  // the resume sites' blocks
+    };
+    [[nodiscard]] Edges EdgesOf(const Function& function) const {
+        const std::uint64_t base = options_.base;
+        std::map<std::uint64_t, std::size_t> at;
+        for (std::size_t i = 0; i < function.blocks.size(); ++i) {
+            at.emplace(base + function.blocks[i].begin, i);
+        }
+        Edges edges{.next = std::vector<std::vector<std::size_t>>(function.blocks.size()), .resume = {}};
+        const auto edge = [&](std::size_t from, std::uint64_t to) {
+            if (const auto found = at.find(to); found != at.end() && labels_.contains(to)) {
+                edges.next[from].push_back(found->second);
+            }
+        };
+        for (std::size_t i = 0; i < function.blocks.size(); ++i) {
+            const Block& block = function.blocks[i];
+            switch (block.exit) {
+                case BlockExit::kFallthrough:
+                case BlockExit::kConditional:
+                    if (Follows(function, i)) {
+                        edges.next[i].push_back(i + 1);
+                    } else {
+                        edge(i, base + block.end);
+                    }
+                    if (block.exit == BlockExit::kConditional) {
+                        edge(i, base + block.target);
+                    }
+                    break;
+                case BlockExit::kBranch:
+                    edge(i, base + block.target);
+                    break;
+                case BlockExit::kJumpTable:
+                    for (const JumpTable& table : function.jump_tables) {
+                        if (table.branch + 4 == block.end) {
+                            for (const std::uint64_t target : table.targets) {
+                                edge(i, base + target);
+                            }
+                        }
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+        for (const std::uint64_t site : resume_sites_) {
+            edges.resume.push_back(at.at(site));
+        }
+        return edges;
+    }
+
+    // Phase 2's analysis of the function's steps: forward, the locals that may differ from `c` at
+    // each sync (written since the last sync on some path); backward, the locals each sync must
+    // read again (those a later step reads, or writes back while they may still hold the value
+    // read here, before writing them).
+    void Analyze(const Function& function) {
+        const Edges edges = EdgesOf(function);
+        const std::size_t blocks = function.blocks.size();
+        const Registers flags = Flags();
+        const Registers all = Promoted();
+        // Forward: dirty at each block's start, from the function's entry (nothing dirty).
+        std::vector<Registers> dirty_in(blocks);
+        std::vector<bool> reached(blocks, false);
+        for (std::size_t i = 0; i < blocks; ++i) {
+            if (function.blocks[i].begin == function.entry) {
+                reached[i] = true;
+            }
+        }
+        for (const std::size_t site : edges.resume) {
+            reached[site] = true;  // after a guarded call's reload: nothing dirty
+        }
+        const auto forward = [&](std::size_t i, bool record) {
+            Registers dirty = dirty_in[i];
+            for (const Step& step : steps_[i]) {
+                if (step.type == Step::Type::kWrite) {
+                    dirty |= step.registers;
+                } else if (step.type == Step::Type::kSync) {
+                    Sync& sync = syncs_[step.sync];
+                    if (record) {
+                        sync.dirty |= dirty;
+                    }
+                    switch (sync.kind) {
+                        case SyncKind::kCall:
+                        case SyncKind::kContinue:
+                            dirty.reset();
+                            break;
+                        case SyncKind::kFpcr:
+                            dirty &= flags;
+                            break;
+                        default:  // an exit: what goes on past it is unchanged
+                            break;
+                    }
+                }
+            }
+            return dirty;
+        };
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (std::size_t i = 0; i < blocks; ++i) {
+                if (!reached[i]) {
+                    continue;
+                }
+                const Registers out = forward(i, false);
+                for (const std::size_t next : edges.next[i]) {
+                    const Registers in = dirty_in[next] | out;
+                    if (in != dirty_in[next] || !reached[next]) {
+                        dirty_in[next] = in;
+                        reached[next] = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for (std::size_t i = 0; i < blocks; ++i) {
+            (void)forward(i, true);
+        }
+        for (Sync& sync : syncs_) {
+            sync.write_back =
+                sync.dirty & (sync.kind == SyncKind::kExit || sync.kind == SyncKind::kContinue ? all : all & ~flags);
+        }
+        // Backward: live at each block's start.
+        std::vector<Registers> live_in(blocks);
+        const auto backward = [&](std::size_t i, bool record) {
+            Registers live;
+            for (const std::size_t next : edges.next[i]) {
+                live |= live_in[next];
+            }
+            for (auto step = steps_[i].rbegin(); step != steps_[i].rend(); ++step) {
+                switch (step->type) {
+                    case Step::Type::kRead:
+                        live |= step->registers;
+                        break;
+                    case Step::Type::kWrite:
+                        live &= ~step->registers;
+                        break;
+                    case Step::Type::kSync: {
+                        Sync& sync = syncs_[step->sync];
+                        if (sync.kind == SyncKind::kExit || sync.kind == SyncKind::kReturn) {
+                            live |= sync.write_back;
+                            break;
+                        }
+                        Registers after = live;
+                        if (sync.guarded) {
+                            for (const std::size_t site : edges.resume) {
+                                after |= live_in[site];
+                            }
+                        }
+                        const Registers reloaded = sync.kind == SyncKind::kFpcr ? all & ~flags : all;
+                        if (record) {
+                            sync.reload = after & reloaded;
+                        }
+                        live = (after & ~reloaded) | sync.write_back;
+                        break;
+                    }
+                }
+            }
+            return live;
+        };
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (std::size_t i = blocks; i-- > 0;) {
+                const Registers in = backward(i, false);
+                if (in != live_in[i]) {
+                    live_in[i] = in;
+                    changed = true;
+                }
+            }
+        }
+        for (std::size_t i = 0; i < blocks; ++i) {
+            (void)backward(i, true);
+        }
+    }
+
+    // `text` with each sync's placeholders replaced by its write-back and reload.
+    [[nodiscard]] std::string Fill(const std::string& text) const {
+        std::string out;
+        out.reserve(text.size() + text.size() / 4);
+        std::size_t from = 0;
+        for (std::size_t at = text.find('\x1d'); at != std::string::npos; at = text.find('\x1d', from)) {
+            const std::size_t end = text.find('\x1d', at + 1);
+            out.append(text, from, at - from);
+            const std::size_t sync = std::stoul(text.substr(at + 1, end - at - 2));
+            out += text[end - 1] == 'b' ? CallWriter::WriteBack(syncs_[sync].write_back)
+                                        : CallWriter::Reload(syncs_[sync].reload);
+            from = end + 1;
+        }
+        out.append(text, from);
+        return out;
     }
 };
 

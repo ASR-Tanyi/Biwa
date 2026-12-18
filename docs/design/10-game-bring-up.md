@@ -42,7 +42,7 @@ Ports live in their own repositories, since each names a game. This repository h
   "patches": [{ "module": "main", "offset": "0x234560", "words": ["0x52800020"] }],
   "nros": [{ "path": "/module/plugin.nro" }],
   "accept": [{ "service": "prepo:u", "command": 10101 }],
-  "runtime": { "core_model": false, "safepoints": false, "strict_fp": false, "nvn_api": "from-sdk",
+  "runtime": { "core_model": false, "safepoints": false, "strict_fp": false, "strict_state": false, "nvn_api": "from-sdk",
                "report_system_version": "from-cnmt", "shader_discovery": null }
 }
 ```
@@ -58,7 +58,7 @@ Ports live in their own repositories, since each names a game. This repository h
 | `patches` | Instruction words replaced before lifting, and in guest memory at start (a frame-rate limit, a resolution) |
 | `nros` | NROs in the RomFS, lifted ahead of time |
 | `accept` | Service commands this game may have answered with success, each one logged when it happens |
-| `runtime` | `core_model` and `safepoints` ([05](05-runtime-os.md)), `strict_fp` ([04](04-cpu-recompiler.md)); the NVN API version ([06](06-gpu-nvn-vulkan.md)) and system version to report; an optional shader discovery plugin ([07](07-shaders.md)) |
+| `runtime` | `core_model` and `safepoints` ([05](05-runtime-os.md)), `strict_fp` and `strict_state` ([04](04-cpu-recompiler.md)); the NVN API version ([06](06-gpu-nvn-vulkan.md)) and system version to report; an optional shader discovery plugin ([07](07-shaders.md)) |
 
 The profile is read strictly (`biwa/lift/port.h`), because a mistake in it would otherwise show up much later as a wrong lift:
 

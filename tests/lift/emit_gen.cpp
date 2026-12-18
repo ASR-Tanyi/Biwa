@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
 // lift_emit_gen <directory>: writes the test program's functions (emit_program.h) as C, strict
-// (emitted_strict.c) and with the FP fast path (emitted_fast.c), for the end-to-end test.
+// (emitted_strict.c) and with the FP fast path (emitted_fast.c), each also with the registers in
+// locals (emitted_locals_*.c), for the end-to-end test.
 
 #include <cstdio>
 #include <exception>
@@ -21,12 +22,15 @@ int main(int argc, char** argv) {
     try {
         const biwa::lift::Module module = biwa::test::Program();
         const biwa::lift::Analysis analysis = biwa::lift::Analyze(module, biwa::test::ProgramSeeds());
-        for (const bool fast : {false, true}) {
-            std::ofstream out(std::string(argv[1]) + (fast ? "/emitted_fast.c" : "/emitted_strict.c"),
-                              std::ios::binary);
-            out << biwa::lift::Emit(module, analysis, biwa::test::ProgramOptions(fast));
-            if (!out) {
-                return 1;
+        for (const bool strict_state : {true, false}) {
+            for (const bool fast : {false, true}) {
+                std::ofstream out(std::string(argv[1]) + (strict_state ? "/emitted_" : "/emitted_locals_") +
+                                      (fast ? "fast.c" : "strict.c"),
+                                  std::ios::binary);
+                out << biwa::lift::Emit(module, analysis, biwa::test::ProgramOptions(fast, strict_state));
+                if (!out) {
+                    return 1;
+                }
             }
         }
         return 0;

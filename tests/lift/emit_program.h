@@ -37,6 +37,8 @@ inline constexpr std::uint64_t kUndefined = 0xD40;      // a word that is no ins
 inline constexpr std::uint64_t kAddsThree = 0xE00;      // x0 += 1, x0 += 2
 inline constexpr std::uint64_t kFromCoverage = 0xE0C;   // in kAddsThree's FDE: x0 += 10, then back to its x0 += 2
 inline constexpr std::uint64_t kMaskedTable = 0xE20;    // w0 & 3 through kTableBytes: 1 + (w0 & 3), no CMP
+inline constexpr std::uint64_t kSumOfSquares = 0xF00;   // 1 + 4 + ... + x0^2, x19 and x20 kept across BL square
+inline constexpr std::uint64_t kFlagsAcrossBr = 0xF80;  // CMP x0, #5, then BR to code with no function: CSET EQ
 
 inline constexpr std::uint64_t kHook = 0x504;
 inline constexpr std::uint64_t kTableBytes = 0x1000;      // kTable's entries
@@ -46,7 +48,8 @@ inline constexpr std::uint64_t kMisboundSlot = 0x2028;    // kTail, though the b
 
 lift::Module Program();
 std::vector<lift::Entry> ProgramSeeds();
-// Strict or fast, with names that tell them apart.
-lift::EmitOptions ProgramOptions(bool fast);
+// Strict or fast, phase 2 (registers in locals) or phase 1 (strict_state), with names that tell them
+// apart.
+lift::EmitOptions ProgramOptions(bool fast, bool strict_state = true);
 
 }  // namespace biwa::test
