@@ -51,7 +51,7 @@ flowchart LR
   - branches, the instruction's last operation: `Jump`, `JumpIf`, `JumpIndirect`, `CallDirect`, `CallIndirect`, `Return`, so the emitter knows a call from a jump and a return from both.
   - `SupervisorCall` (SVC, after the exclusive monitor is cleared) and `Raise` (BRK); `ReadSystem` / `WriteSystem` for the system registers that need the emitter's own code: `MSR FPCR` (a barrier for FP code around it, MXCSR kept in step: rounding, and DAZ / FTZ in the fast path), `MRS FPSR` (the host's flags folded in first), `MSR FPSR` (the host's flags cleared), the counter (`CNTPCT_EL0` / `CNTVCT_EL0`, from the runtime) and the thread pointers.
 - Every read comes before the first write, so an instruction whose destination is also a source reads the old value in every backend. Flags are their own core call (`sem_addsub_flags` beside `sem_addsub`), so phase 2 can leave it out where nothing reads them.
-- The interpreter's backend reads and writes `BiwaCpu`. `CallWriter` writes phase 1's C one instruction at a time: `c->x[0] = sem_addsub(true, false, c->x[1], 16);`, an access as `const uint64_t t0 = sem_load(c->x[1], 3, 1);` before the writes, branches and traps as macros (`BIWA_CALL(0x2004ull, 0x1008ull);`) that the emitter, or a test, defines. Phase 2's backend writes the same calls on C locals, with no change to the lowering.
+- The interpreter's backend reads and writes `BiwaCpu`. `CallWriter` writes phase 1's C one instruction at a time: `c->x[0] = sem_addsub(true, false, c->x[1], 16);`, an access as `const uint64_t t0 = sem_load(c->x[1], 3, 1);` before the writes, branches and traps as macros (`BIWA_CALL(0x2004ull, 0x1008ull);`) that the emitter, or a test, defines. With `locals` (phase 2) it writes the same calls on the function's C locals (`x0 = sem_addsub(true, false, x1, 16);`), with no change to the lowering, and records the registers each instruction read and wrote for the emitter (below).
 - Every form the decoder knows is lowered (later extensions' forms are undefined), so the interpreter is `Step` and `Run` over `CpuBackend`. A vector core takes its operands as values and returns all of Vd; a form passes Vd's old value only when it keeps or combines it (TBX, BSL, MLA, the "2" narrowing forms, ...), a zero vector otherwise.
 
 ### CPU state
@@ -101,8 +101,8 @@ One C function per guest function: `void f_0000000008123450(BiwaCpu *restrict c,
 
 | Guest | Generated C |
 |---|---|
-| Register | Phase 1: `c->x[n]`. Phase 2: live registers held in C locals inside the function, written back before calls and exits |
-| Flags | Phase 1: computed at each flag-setting instruction. Phase 2: computed only when something reads them |
+| Register | Phase 1 (`strict_state`): `c->x[n]`. Phase 2: C locals inside the function, written back before calls and exits and read again after calls (below) |
+| Flags | Phase 1: computed and stored at each flag-setting instruction. Phase 2: a local like the registers, not written back at calls and returns, so Clang drops a computation nothing reads |
 | Load / store | `sem_load(addr, size, opc)`, `sem_store(addr, size, v)`: identity-mapped, volatile, `may_alias` and unaligned-safe, compiled to one `mov` |
 | `BL` known target | `c->x[30] = next; f_target(c, next);` then the next block. `X30` is always written: callees save it, and the unwinder and backtraces read it |
 | `BLR` | `c->x[30] = next; rt_call(c, target, next);` through dispatch |
@@ -126,6 +126,29 @@ One C function per guest function: `void f_0000000008123450(BiwaCpu *restrict c,
 | `MRS CNTPCT_EL0` | Host counter scaled to 19.2 MHz |
 
 Generated code is GNU C17 (`return f(c, ret);` of a `void` call, which `musttail` needs, is a GNU extension) compiled with `-fno-strict-aliasing`, so guest memory accesses and the CPU state never break type-based alias rules, and with `-fexceptions`, so a guest resume can unwind through it (below).
+
+### Registers in locals (phase 2)
+
+Phase 1 keeps every register in `c`. `restrict` lets Clang keep them in host registers between calls, but each guest access is volatile, and Clang reloads `c`'s fields after every one; every flag-setting instruction also packs and stores NZCV, even when only the next `B.cond` reads it. Phase 2, the default, keeps the guest registers (`X0`–`X30`, `SP`, NZCV, `V0`–`V31`) in C locals of each function: `uint64_t x19 = c->x[19];` at its start, then the lowering's calls on them. FPCR, FPSR and `TPIDR_EL0` stay in `c`.
+
+Where the function meets code that reads or changes the registers in `c`, it syncs:
+
+| Where | Written back to `c` before | Read again after |
+|---|---|---|
+| `BL`, `BLR`, a guarded call | what may have changed, but the flags | what is read later, the flags included (from `c`) |
+| `SVC`, a port's hook | what may have changed | what is read later |
+| `MSR FPCR` (a barrier: below) | what may have changed, but the flags | what is read later, but the flags |
+| Dispatch, a tail call, a trap | what may have changed | |
+| `RET` to the caller | what may have changed, but the flags | |
+
+- What "may have changed" and "is read later" comes from two passes over the function's blocks, at instruction level since a call is in the middle of a block: forward, the registers written since the last sync on some path (from the function's entry and from the resume sites, where nothing has: a guarded call reads everything it needs again before it goes there); backward, the registers a later instruction reads, or a later sync writes back while they may still hold the value read here, before anything writes them. So a call writes back only what the function changed and reads again only what it uses after; a register written on one path is written back where the paths meet, and read again after the call so that the value written back is never stale.
+- The flags are not kept across calls and returns: AAPCS64 leaves NZCV undefined after a call and on entry, and compiled code never reads it before setting it. So a call or return does not write the flags back, and the local's computation is dead unless a `B.cond`, `CSEL` and the like, a dispatch, a tail call, a trap, an SVC or a hook reads it; Clang removes it then. Dispatch and tail calls write them back: their target may be code in the middle of a function (a jump table's case run by the interpreter, an entry from coverage) that reads flags set before the branch. A test (`WritesTheFlagsBackForDispatch`) branches to code with no function that reads them.
+- The emitter writes placeholders while it lowers a function and fills them in once the passes have run (`Emitter::Analyze`, `Fill`), so it lowers each instruction once.
+- Resumes: the guest's unwinder (lifted code too) writes the registers it restores back to `c` before its final branch, as every exit does, and the guarded call that catches the resume reads them all again before it goes to the landing pad. Frames that the host unwinds in between had written back what they changed before their calls.
+- What a report shows: a data abort in lifted code (a host access violation) reports the registers as they were in `c` at the function's last sync; a trap writes them back first. The interpreter's are exact.
+- `strict_state` (a profile switch, [10](10-game-bring-up.md)) writes phase 1's C: every register in `c`, the flags stored at every flag-setting instruction. For a game that relies on flags across calls, or to bisect.
+
+The differential test writes every lowered form and every sequence again with its registers in locals, written back at each way out and around `MSR FPCR` ([09](09-testing-and-debugging.md)); the emitter's end-to-end test runs its program in both phases, with a loop that keeps values in callee-saved registers across calls.
 
 ## Floating point and SIMD
 
@@ -151,7 +174,7 @@ The exact model below is what the interpreter and the slow path implement. Lifte
 - Values are bit-exact for every `FPCR`: the rounding mode comes from MXCSR, which follows `FPCR` at run time, and the `DN` / `FZ` cases the host gets wrong go to the exact helper. Integer saturation sets `QC` exactly.
 - The emitter computes into a temporary and writes `Vd` only after the check, so the slow path still has the original operands when `Vd` is also a source.
 - The fast path is compiled without `FENV_ACCESS`, so Clang may vectorise and schedule it. Two consequences:
-  - An `FPCR` write is a barrier: live registers are written back to `c` before the runtime call that sets MXCSR and read again after it, so no operation moves across it. Clang may fold constant expressions assuming round-to-nearest; guest code rarely computes on two constants.
+  - An `FPCR` write is a barrier: registers that may have changed are written back to `c` before the runtime call that sets MXCSR and those read later are read again after it, so no operation moves across it. The call must be out of line (`biwa_write_fpcr_fast`): Clang sees through an inline one, forwards the reload from the write-back, and moves FP operations across it (the differential test caught this when its harness used the inline core). Clang may fold constant expressions assuming round-to-nearest; guest code rarely computes on two constants (the differential test meets one: `UCVTF` of an `FCMGE`'s mask, constant -1 or 0, folded in round to nearest whatever `FPCR` says).
   - `FPSR`'s cumulative flags are best effort: they come from MXCSR's view (no `IDC`; x86's rules for `UFC` and `IXC`), and an operation whose result is never used may not run at all.
 - `strict_fp` (a profile switch, and always the interpreter) sends every operation through the exact helpers with `FENV_ACCESS`, so `FPSR` is bit-exact too. Differential tests run both ways.
 - Host code that guest code calls (an SVC's handler, a port's takeover or hook, later the GPU's adapters) runs in the host's default FP environment, not the guest's: `rt_host_enter` folds the flags guest code raised into `FPSR` and sets round to nearest without DAZ, FTZ or flags; `rt_host_leave` gives the guest's environment back, without the flags host code raised. Takeovers are entered through `f_takeover_<name>`, which the executable's tables define around the port's function; lifted code and the interpreter put each hook call between the two, and the runtime its SVC handler (`biwa::rt::HostFp`). Generated C uses them as a scope (`BIWA_HOST_FP_SCOPE`, Clang's cleanup attribute), so the guest's environment also comes back when an exception unwinds through it. It costs two MXCSR writes a call.
@@ -214,7 +237,7 @@ C++ exceptions, `longjmp`, and fibers resume at a guest address with a guest `SP
 ## Performance plan
 
 1. Correct first: registers in the struct, flags always computed, every indirect branch through dispatch. From the start: `restrict` state, direct calls between modules, and the FP fast path (it bounds code size as much as it saves time).
-2. Registers in locals, flag liveness: measured on real games before and after.
+2. Registers in locals, flag liveness (above): measured on a retail game before and after ([11](11-roadmap.md)).
 3. Guided by profiles on real hardware: hottest functions at `-O3`, hand-written semantic fast paths, possibly per-module LTO.
 4. Guest accesses are volatile (above). Each is still one `mov`, but the compiler can no longer merge, forward or remove them: a store to `[sp, #off]` and its reload stay two memory accesses. Profiles decide whether some may be relaxed, for example stack accesses the function never lets escape; until then correctness comes first.
 
@@ -222,6 +245,6 @@ Compile time matters: a large game's main module can turn into hundreds of megab
 
 ## Open questions
 
-- Whether some game code relies on flags or registers surviving across calls in ways the C calling discipline breaks. A strict mode (all state in the struct, full flags) stays available to test that.
+- Whether some game code relies on flags surviving calls or returns, which phase 2 does not keep (AAPCS64 does not either). `strict_state` (all state in the struct, flags always stored) stays available to test that.
 - What the `RET` compare costs on real games; it is one predictable branch per return.
 - Fibers: games that use `nn::os` fibers need them as host fibers (`CreateFiber`) holding a guest stack.

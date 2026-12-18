@@ -4,6 +4,7 @@
 #include "lift/emit_program.h"
 
 #include <cstring>
+#include <string>
 #include <utility>
 
 namespace biwa::test {
@@ -117,6 +118,27 @@ lift::Module Program() {
         {0xE50, 0xD65F03C0},  // ret
         {0xE54, 0x52800080},  // mov w0, #4
         {0xE58, 0xD65F03C0},  // ret
+        {0xF00, 0xA9BE7BFD},  // sum_of_squares: stp x29, x30, [sp, #-32]!
+        {0xF04, 0x910003FD},  // mov x29, sp
+        {0xF08, 0xA90153F3},  // stp x19, x20, [sp, #16]
+        {0xF0C, 0xAA0003F3},  // mov x19, x0
+        {0xF10, 0xAA1F03F4},  // mov x20, xzr
+        {0xF14, 0xB40000D3},  // cbz x19, 0xF2C
+        {0xF18, 0xAA1303E0},  // loop: mov x0, x19
+        {0xF1C, 0x97FFFC79},  // bl square
+        {0xF20, 0x8B000294},  // add x20, x20, x0
+        {0xF24, 0xF1000673},  // subs x19, x19, #1
+        {0xF28, 0x54FFFF81},  // b.ne loop
+        {0xF2C, 0xAA1403E0},  // mov x0, x20
+        {0xF30, 0xA94153F3},  // ldp x19, x20, [sp, #16]
+        {0xF34, 0xA8C27BFD},  // ldp x29, x30, [sp], #32
+        {0xF38, 0xD65F03C0},  // ret
+        {0xF80, 0xF100141F},  // flags_across_br: cmp x0, #5
+        {0xF84, 0x10000061},  // adr x1, 0xF90 (inside the FDE: no function)
+        {0xF88, 0xD61F0020},  // br x1
+        {0xF8C, 0xD4200000},  // brk #0
+        {0xF90, 0x9A9F17E0},  // cset x0, eq: the interpreter reads the flags CMP set
+        {0xF94, 0xD65F03C0},  // ret
     };
     lift::Module module;
     module.image.resize(kProgramSize);
@@ -133,12 +155,13 @@ lift::Module Program() {
         const std::uint64_t address = kProgramBase + target;  // as rtld would have written it
         std::memcpy(&module.image[slot], &address, 8);
     }
-    module.fdes = {{kMain, 0x2C, 0},          {kSquare, 8, 0},        {kTable, 0x4C, 0},
-                   {kJumper, 0x18, 0},        {kTaken, 8, 0},         {kHooked, 0xC, 0},
-                   {kFpcr, 0x20, 0},          {kTail, 8, 0},          {kOutOfRange, 8, 0},
-                   {kAfter, 0xC, 0},          {kTailTaken, 8, 0},     {kCallsImports, 0x18, 0},
-                   {kCallsIndirect, 0x14, 0}, {kBreaks, 8, 0},        {kUndefined, 8, 0},
-                   {kAddsThree, 0x14, 0},     {kMaskedTable, 0x3C, 0}};
+    module.fdes = {{kMain, 0x2C, 0},          {kSquare, 8, 0},         {kTable, 0x4C, 0},
+                   {kJumper, 0x18, 0},        {kTaken, 8, 0},          {kHooked, 0xC, 0},
+                   {kFpcr, 0x20, 0},          {kTail, 8, 0},           {kOutOfRange, 8, 0},
+                   {kAfter, 0xC, 0},          {kTailTaken, 8, 0},      {kCallsImports, 0x18, 0},
+                   {kCallsIndirect, 0x14, 0}, {kBreaks, 8, 0},         {kUndefined, 8, 0},
+                   {kAddsThree, 0x14, 0},     {kMaskedTable, 0x3C, 0}, {kSumOfSquares, 0x3C, 0},
+                   {kFlagsAcrossBr, 0x18, 0}};
     return module;
 }
 
@@ -154,12 +177,13 @@ std::vector<lift::Entry> ProgramSeeds() {
     return seeds;
 }
 
-lift::EmitOptions ProgramOptions(bool fast) {
+lift::EmitOptions ProgramOptions(bool fast, bool strict_state) {
     lift::EmitOptions options;
     options.base = kProgramBase;
     options.fast_fp = fast;
-    options.prefix = fast ? "fast_f_" : "strict_f_";
-    options.table = fast ? "fast_functions" : "strict_functions";
+    options.strict_state = strict_state;
+    options.prefix = std::string(strict_state ? "" : "locals_") + (fast ? "fast_f_" : "strict_f_");
+    options.table = std::string(strict_state ? "" : "locals_") + (fast ? "fast_functions" : "strict_functions");
     options.takeovers = {{kProgramBase + kTaken, "test_takeover"}};
     options.hooks = {{kProgramBase + kHook, "test_hook"}};
     // The third slot holds kTail at run time: the guard must notice.

@@ -27,6 +27,10 @@ extern const BiwaLiftedFunction strict_functions[];
 extern const unsigned strict_functions_count;
 extern const BiwaLiftedFunction fast_functions[];
 extern const unsigned fast_functions_count;
+extern const BiwaLiftedFunction locals_strict_functions[];
+extern const unsigned locals_strict_functions_count;
+extern const BiwaLiftedFunction locals_fast_functions[];
+extern const unsigned locals_fast_functions_count;
 
 // MXCSR as the hook and the takeover last saw it.
 unsigned g_hook_csr = 0;
@@ -107,6 +111,7 @@ Outcome RunWith(std::span<const BiwaLiftedFunction> functions, bool strict, std:
     Outcome run;
     run.cpu.x[0] = x0;
     run.cpu.x[30] = kStop;
+    run.cpu.sp = kProgramBase + biwa::test::kProgramSize;  // a stack at the top of the program's data
     run.cpu.pc = kProgramBase + entry;
     try {
         biwa::rt::Run(run.cpu, kStop);
@@ -118,7 +123,9 @@ Outcome RunWith(std::span<const BiwaLiftedFunction> functions, bool strict, std:
     return run;
 }
 
-std::string Differences(const Outcome& reference, const Outcome& lifted, bool fast) {
+// The flags only with `flags` (phase 2 leaves them undefined after calls and returns, as AAPCS64
+// does).
+std::string Differences(const Outcome& reference, const Outcome& lifted, bool fast, bool flags) {
     std::string out;
     const auto field = [&](std::string_view name, std::uint64_t a, std::uint64_t b) {
         if (a != b) {
@@ -129,10 +136,12 @@ std::string Differences(const Outcome& reference, const Outcome& lifted, bool fa
         field(std::format("x{}", i), reference.cpu.x[i], lifted.cpu.x[i]);
     }
     field("sp", reference.cpu.sp, lifted.cpu.sp);
-    field("nzcv", reference.cpu.nzcv, lifted.cpu.nzcv);
+    if (flags) {
+        field("nzcv", reference.cpu.nzcv, lifted.cpu.nzcv);
+    }
     field("fpcr", reference.cpu.fpcr, lifted.cpu.fpcr);
-    const std::uint32_t flags = fast ? ~std::uint32_t{0x9F} : ~std::uint32_t{0};  // the fast path's are best effort
-    field("fpsr", reference.cpu.fpsr & flags, lifted.cpu.fpsr & flags);
+    const std::uint32_t ieee = fast ? ~std::uint32_t{0x9F} : ~std::uint32_t{0};  // the fast path's are best effort
+    field("fpsr", reference.cpu.fpsr & ieee, lifted.cpu.fpsr & ieee);
     for (unsigned i = 0; i < 32; ++i) {
         if (std::memcmp(reference.cpu.v[i], lifted.cpu.v[i], 16) != 0) {
             out += std::format("v{} differs\n", i);
@@ -156,18 +165,25 @@ class RuntimeLiftedTest : public testing::Test {
     }
     void TearDown() override { biwa::rt::SetSupervisorCall(nullptr); }
 
-    // Runs `entry` lifted (strict and fast) and on the interpreter; returns the fast run.
+    // Runs `entry` lifted (strict and fast, registers in `c` and in locals) and on the
+    // interpreter; returns the fast run with registers in locals.
     static Outcome Compare(std::uint64_t entry, std::uint64_t x0) {
         const Outcome reference = RunWith(kTakeoverOnly, true, entry, x0);
         Outcome fast;
-        for (const bool is_fast : {false, true}) {
-            const Outcome lifted = is_fast
-                                       ? RunWith(std::span(fast_functions, fast_functions_count), false, entry, x0)
-                                       : RunWith(std::span(strict_functions, strict_functions_count), true, entry, x0);
-            EXPECT_EQ(Differences(reference, lifted, is_fast), "")
-                << std::format("entry {:#x}, x0 {}, {}", entry, x0, is_fast ? "fast" : "strict");
-            if (is_fast) {
-                fast = lifted;
+        for (const bool locals : {false, true}) {
+            for (const bool is_fast : {false, true}) {
+                const std::span<const BiwaLiftedFunction> functions =
+                    locals ? (is_fast ? std::span(locals_fast_functions, locals_fast_functions_count)
+                                      : std::span(locals_strict_functions, locals_strict_functions_count))
+                           : (is_fast ? std::span(fast_functions, fast_functions_count)
+                                      : std::span(strict_functions, strict_functions_count));
+                const Outcome lifted = RunWith(functions, !is_fast, entry, x0);
+                EXPECT_EQ(Differences(reference, lifted, is_fast, !locals), "")
+                    << std::format("entry {:#x}, x0 {}, {}, {}", entry, x0, is_fast ? "fast" : "strict",
+                                   locals ? "registers in locals" : "strict_state");
+                if (is_fast && locals) {
+                    fast = lifted;
+                }
             }
         }
         return fast;
@@ -177,8 +193,9 @@ class RuntimeLiftedTest : public testing::Test {
 };
 
 TEST_F(RuntimeLiftedTest, RunsTheProgramAsTheInterpreterDoes) {
-    for (const std::uint64_t entry : {biwa::test::kMain, biwa::test::kTable, biwa::test::kCallsImports,
-                                      biwa::test::kCallsIndirect, biwa::test::kTailTaken, biwa::test::kFpcr}) {
+    for (const std::uint64_t entry :
+         {biwa::test::kMain, biwa::test::kTable, biwa::test::kCallsImports, biwa::test::kCallsIndirect,
+          biwa::test::kTailTaken, biwa::test::kFpcr, biwa::test::kSumOfSquares, biwa::test::kFlagsAcrossBr}) {
         for (const std::uint64_t x0 : {0u, 1u, 3u, 5u}) {
             Compare(entry, x0);
         }

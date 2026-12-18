@@ -453,6 +453,7 @@ int Build(const Options& options, std::ostream& out, std::ostream& err) {
     // What every module's code may name: all lifted functions, takeovers, hooks and bound slots.
     lift::EmitOptions shared;
     shared.fast_fp = !port->runtime.strict_fp;
+    shared.strict_state = port->runtime.strict_state;
     shared.takeovers = linked->takeovers;
     shared.imports = linked->slots;
     for (std::size_t i = 0; i < lifted.size(); ++i) {

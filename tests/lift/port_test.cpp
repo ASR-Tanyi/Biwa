@@ -73,7 +73,7 @@ TEST(PortTest, ReadsEveryField) {
         "patches": [{"module": "sdk", "offset": "0x234560", "words": ["0x52800020", "0xD65F03C0"]}],
         "nros": [{"path": "/module/plugin.nro"}],
         "accept": [{"service": "prepo:u", "command": 10101}],
-        "runtime": {"core_model": true, "safepoints": false, "strict_fp": true, "nvn_api": "from-sdk",
+        "runtime": {"core_model": true, "safepoints": false, "strict_fp": true, "strict_state": true, "nvn_api": "from-sdk",
                     "report_system_version": "16.0.0", "shader_discovery": "plugin"}
     })"));
     const biwa::Result<Port> port = ParsePort(json);
@@ -115,6 +115,7 @@ TEST(PortTest, ReadsEveryField) {
     EXPECT_TRUE(port->runtime.core_model);
     EXPECT_FALSE(port->runtime.safepoints);
     EXPECT_TRUE(port->runtime.strict_fp);
+    EXPECT_TRUE(port->runtime.strict_state);
     EXPECT_EQ(port->runtime.report_system_version, "16.0.0");
     EXPECT_EQ(port->runtime.shader_discovery, "plugin");
 }
@@ -127,6 +128,7 @@ TEST(PortTest, LeavesOutOptionalFields) {
     EXPECT_TRUE(port->patches.empty());
     EXPECT_FALSE(port->runtime.core_model);
     EXPECT_FALSE(port->runtime.strict_fp);
+    EXPECT_FALSE(port->runtime.strict_state);
     EXPECT_EQ(port->runtime.nvn_api, "from-sdk");
     EXPECT_EQ(port->runtime.report_system_version, "from-cnmt");
     EXPECT_FALSE(port->runtime.shader_discovery);

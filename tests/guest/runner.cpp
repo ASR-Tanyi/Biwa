@@ -143,7 +143,8 @@ std::string Differences(const Outcome& lifted, const Outcome& interpreted) {
     }
     field("sp", lifted.cpu.sp, interpreted.cpu.sp);
     field("pc", lifted.cpu.pc, interpreted.cpu.pc);
-    field("nzcv", lifted.cpu.nzcv, interpreted.cpu.nzcv);
+    // Not the flags: lifted code leaves them undefined after a return, as AAPCS64 does, and does not
+    // write them back there (registers in locals; docs/design/04-cpu-recompiler.md).
     field("fpcr", lifted.cpu.fpcr, interpreted.cpu.fpcr);
     const std::uint32_t flags = biwa_strict_fp != 0 ? ~std::uint32_t{0} : ~std::uint32_t{0x9F};  // best effort
     field("fpsr", lifted.cpu.fpsr & flags, interpreted.cpu.fpsr & flags);

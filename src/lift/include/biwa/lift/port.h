@@ -82,6 +82,7 @@ struct PortRuntime {
     bool core_model = false;
     bool safepoints = false;
     bool strict_fp = false;
+    bool strict_state = false;  // lifted code keeps every register in the CPU state, flags always written
     std::string nvn_api = "from-sdk";
     std::string report_system_version = "from-cnmt";
     std::optional<std::string> shader_discovery;

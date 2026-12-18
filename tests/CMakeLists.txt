@@ -75,16 +75,19 @@ if(NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(lift_emit_gen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(lift_emit_gen PRIVATE biwa::lift)
     biwa_warnings(lift_emit_gen)
-    set(emitted ${CMAKE_CURRENT_BINARY_DIR}/emitted_strict.c ${CMAKE_CURRENT_BINARY_DIR}/emitted_fast.c)
+    set(emitted ${CMAKE_CURRENT_BINARY_DIR}/emitted_strict.c ${CMAKE_CURRENT_BINARY_DIR}/emitted_fast.c
+        ${CMAKE_CURRENT_BINARY_DIR}/emitted_locals_strict.c ${CMAKE_CURRENT_BINARY_DIR}/emitted_locals_fast.c)
     add_custom_command(OUTPUT ${emitted}
         COMMAND lift_emit_gen ${CMAKE_CURRENT_BINARY_DIR}
         DEPENDS lift_emit_gen
         COMMENT "Writing the emitter's test program as C"
         VERBATIM)
     # With the project's warnings as errors, but for GNU C (the emitter's `return f(c, ret);` in a
-    # void function) and functions that never read `ret`.
+    # void function), functions that never read `ret`, and negative offsets as the lowering writes
+    # them (`sem_address(sp, -32)`; lifted code is not built with -Wsign-conversion either).
     set_source_files_properties(${emitted} PROPERTIES
-        COMPILE_OPTIONS "-O2;-march=x86-64-v3;-fno-strict-aliasing;-fexceptions;-Wno-pedantic;-Wno-unused-parameter")
+        COMPILE_OPTIONS
+        "-O2;-march=x86-64-v3;-fno-strict-aliasing;-fexceptions;-Wno-pedantic;-Wno-unused-parameter;-Wno-sign-conversion")
     biwa_add_test(lift_emit_test
         SOURCES lift/emit_e2e_test.cpp lift/emit_program.cpp ${emitted}
         DEPS lift)

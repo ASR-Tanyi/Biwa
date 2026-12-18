@@ -258,11 +258,12 @@ Status ReadPatch(const Object& object, PortPatch& patch) {
 }
 
 Status ReadRuntime(const Object& object, PortRuntime& runtime) {
-    BIWA_RETURN_IF_ERROR(
-        object.Keys({"core_model", "safepoints", "strict_fp", "nvn_api", "report_system_version", "shader_discovery"}));
+    BIWA_RETURN_IF_ERROR(object.Keys({"core_model", "safepoints", "strict_fp", "strict_state", "nvn_api",
+                                      "report_system_version", "shader_discovery"}));
     BIWA_RETURN_IF_ERROR(object.Bool("core_model", runtime.core_model));
     BIWA_RETURN_IF_ERROR(object.Bool("safepoints", runtime.safepoints));
     BIWA_RETURN_IF_ERROR(object.Bool("strict_fp", runtime.strict_fp));
+    BIWA_RETURN_IF_ERROR(object.Bool("strict_state", runtime.strict_state));
     if (object.Has("nvn_api")) {
         BIWA_RETURN_IF_ERROR(object.String("nvn_api", runtime.nvn_api));
     }

@@ -2,9 +2,12 @@
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
 // The emitter end to end: the test program (emit_program.h), emitted as C strict and with the FP
-// fast path and built with the flags of lifted code (emitted_*.c), runs at its fixed address with a
-// small runtime (dispatch through the function table, the interpreter where it has no function,
-// a hook, a takeover, SVCs and traps), and must leave the CPU as the interpreter alone does.
+// fast path, each with the registers in `c` (phase 1, strict_state) and in locals (phase 2), and
+// built with the flags of lifted code (emitted_*.c), runs at its fixed address with a small runtime
+// (dispatch through the function table, the interpreter where it has no function, a hook, a
+// takeover, SVCs and traps), and must leave the CPU as the interpreter alone does: in phase 2 but
+// for the flags, which calls and returns leave undefined (AAPCS64) and phase 2 does not write back
+// there.
 
 #include <gtest/gtest.h>
 #include <sys/mman.h>
@@ -28,6 +31,10 @@ extern const BiwaLiftedFunction strict_functions[];
 extern const unsigned strict_functions_count;
 extern const BiwaLiftedFunction fast_functions[];
 extern const unsigned fast_functions_count;
+extern const BiwaLiftedFunction locals_strict_functions[];
+extern const unsigned locals_strict_functions_count;
+extern const BiwaLiftedFunction locals_fast_functions[];
+extern const unsigned locals_fast_functions_count;
 }
 
 namespace {
@@ -210,6 +217,7 @@ BiwaCpu Start(std::uint64_t entry, std::uint64_t x0) {
     BiwaCpu cpu{};
     cpu.x[0] = x0;
     cpu.x[30] = kStop;
+    cpu.sp = kProgramBase + biwa::test::kProgramSize;  // a stack at the top of the program's data
     cpu.pc = kProgramBase + entry;
     return cpu;
 }
@@ -228,11 +236,26 @@ Outcome Reference(std::uint64_t entry, std::uint64_t x0) {
     return run;
 }
 
-Outcome Lifted(bool fast, std::uint64_t entry, std::uint64_t x0) {
+// How the program was emitted.
+struct Variant {
+    bool fast;
+    bool locals;
+};
+
+std::span<const BiwaLiftedFunction> FunctionsOf(Variant variant) {
+    if (variant.locals) {
+        return variant.fast ? std::span(locals_fast_functions, locals_fast_functions_count)
+                            : std::span(locals_strict_functions, locals_strict_functions_count);
+    }
+    return variant.fast ? std::span(fast_functions, fast_functions_count)
+                        : std::span(strict_functions, strict_functions_count);
+}
+
+Outcome Lifted(Variant variant, std::uint64_t entry, std::uint64_t x0) {
     static Outcome run;  // set across the longjmp
+    const bool fast = variant.fast;
     run = Outcome{.cpu = Start(entry, x0)};
-    g_functions =
-        fast ? std::span(fast_functions, fast_functions_count) : std::span(strict_functions, strict_functions_count);
+    g_functions = FunctionsOf(variant);
     g_fast = fast;
     g_lifted = true;
     g_counts = {};
@@ -259,8 +282,10 @@ Outcome Lifted(bool fast, std::uint64_t entry, std::uint64_t x0) {
     return run;
 }
 
-// The differences between two runs; pc only matters at a trap (lifted code keeps it at branches).
-std::string Differences(const Outcome& reference, const Outcome& lifted, bool fast) {
+// The differences between two runs; pc only matters at a trap (lifted code keeps it at branches),
+// the flags not in phase 2.
+std::string Differences(const Outcome& reference, const Outcome& lifted, Variant variant) {
+    const bool fast = variant.fast;
     std::string out;
     const auto field = [&](std::string_view name, std::uint64_t a, std::uint64_t b) {
         if (a != b) {
@@ -271,7 +296,9 @@ std::string Differences(const Outcome& reference, const Outcome& lifted, bool fa
         field(std::format("x{}", i), reference.cpu.x[i], lifted.cpu.x[i]);
     }
     field("sp", reference.cpu.sp, lifted.cpu.sp);
-    field("nzcv", reference.cpu.nzcv, lifted.cpu.nzcv);
+    if (!variant.locals) {
+        field("nzcv", reference.cpu.nzcv, lifted.cpu.nzcv);
+    }
     field("fpcr", reference.cpu.fpcr, lifted.cpu.fpcr);
     // The fast path's IEEE flags are best effort.
     const std::uint32_t flags = fast ? ~std::uint32_t{0x9F} : ~std::uint32_t{0};
@@ -291,16 +318,21 @@ std::string Differences(const Outcome& reference, const Outcome& lifted, bool fa
     return out;
 }
 
-// Runs `entry` from x0 lifted (strict and fast) and in the interpreter; returns the fast run.
+// Runs `entry` from x0 lifted (strict and fast, phase 1 and 2) and in the interpreter; returns the
+// fast run of phase 2, which games use.
 Outcome Compare(std::uint64_t entry, std::uint64_t x0) {
     const Outcome reference = Reference(entry, x0);
     Outcome fast;
-    for (const bool is_fast : {false, true}) {
-        const Outcome lifted = Lifted(is_fast, entry, x0);
-        EXPECT_EQ(Differences(reference, lifted, is_fast), "")
-            << std::format("entry {:#x}, x0 {}, {}", entry, x0, is_fast ? "fast" : "strict");
-        if (is_fast) {
-            fast = lifted;
+    for (const bool locals : {false, true}) {
+        for (const bool is_fast : {false, true}) {
+            const Variant variant{.fast = is_fast, .locals = locals};
+            const Outcome lifted = Lifted(variant, entry, x0);
+            EXPECT_EQ(Differences(reference, lifted, variant), "")
+                << std::format("entry {:#x}, x0 {}, {}, {}", entry, x0, is_fast ? "fast" : "strict",
+                               locals ? "registers in locals" : "strict_state");
+            if (is_fast && locals) {
+                fast = lifted;
+            }
         }
     }
     return fast;
@@ -393,6 +425,26 @@ TEST_F(EmitEndToEndTest, ChangesTheRoundingModeMidBlock) {
     EXPECT_EQ(run.cpu.x[0], std::bit_cast<std::uint64_t>(upwards));
     EXPECT_NE(run.cpu.x[0], std::bit_cast<std::uint64_t>(nearest));
     EXPECT_EQ(run.cpu.fpcr, 0u);
+}
+
+// Values kept in locals across calls in a loop: x19 and x20 live through each BL, written back
+// before it and read again after it, the stack frame saved and restored through guest memory.
+TEST_F(EmitEndToEndTest, KeepsRegistersAcrossCallsInALoop) {
+    for (const std::uint64_t x0 : {0u, 1u, 4u, 10u}) {
+        const Outcome run = Compare(biwa::test::kSumOfSquares, x0);
+        EXPECT_EQ(run.cpu.x[0], x0 * (x0 + 1) * (2 * x0 + 1) / 6);
+        EXPECT_EQ(run.cpu.sp, kProgramBase + biwa::test::kProgramSize);
+    }
+}
+
+// Flags set before a BR to code with no function: written back for the interpreter, which reads
+// them.
+TEST_F(EmitEndToEndTest, WritesTheFlagsBackForDispatch) {
+    for (const std::uint64_t x0 : {4u, 5u}) {
+        const Outcome run = Compare(biwa::test::kFlagsAcrossBr, x0);
+        EXPECT_EQ(run.cpu.x[0], x0 == 5 ? 1u : 0u);
+        EXPECT_EQ(run.counts.interpreted, 1u);
+    }
 }
 
 }  // namespace
