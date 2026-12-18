@@ -55,7 +55,9 @@ if(NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     biwa_warnings(a64_lowered_gen)
     set(lowered_cases
         ${CMAKE_CURRENT_BINARY_DIR}/lowered_cases.c ${CMAKE_CURRENT_BINARY_DIR}/lowered_sequences.c
-        ${CMAKE_CURRENT_BINARY_DIR}/lowered_fast_cases.c ${CMAKE_CURRENT_BINARY_DIR}/lowered_fast_sequences.c)
+        ${CMAKE_CURRENT_BINARY_DIR}/lowered_fast_cases.c ${CMAKE_CURRENT_BINARY_DIR}/lowered_fast_sequences.c
+        ${CMAKE_CURRENT_BINARY_DIR}/lowered_local_cases.c ${CMAKE_CURRENT_BINARY_DIR}/lowered_local_cases_2.c
+        ${CMAKE_CURRENT_BINARY_DIR}/lowered_local_sequences.c ${CMAKE_CURRENT_BINARY_DIR}/lowered_local_fast_sequences.c)
     add_custom_command(OUTPUT ${lowered_cases}
         COMMAND a64_lowered_gen ${CMAKE_CURRENT_BINARY_DIR}
         DEPENDS a64_lowered_gen

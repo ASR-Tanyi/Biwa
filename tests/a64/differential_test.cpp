@@ -179,19 +179,20 @@ auto Guarded(BiwaCpu& cpu, Run run, bool fast = false) {
     return result;
 }
 
-TEST(A64DifferentialTest, LiftedCodeMatchesTheInterpreter) {
+// Runs each case from random states in the interpreter and lifted; state, memory and outcome must
+// match.
+void CheckCases(std::span<const BiwaLoweredCase> cases, std::string_view seed) {
     const GuestMemory memory;
     ASSERT_TRUE(memory.Mapped()) << std::format("cannot map the cases' memory at {:#x}", BIWA_CASE_MEMORY);
-    ASSERT_GT(biwa_lowered_case_count, 1000u);
-    std::mt19937_64 rng(std::hash<std::string>{}("LiftedCodeMatchesTheInterpreter"));
+    std::mt19937_64 rng(std::hash<std::string_view>{}(seed));
     const std::span<std::uint8_t> window = memory.Window();
     const std::vector<std::uint8_t> initial(memory.All().begin(), memory.All().end());
     std::vector<std::uint8_t> before(window.size());
     std::vector<std::uint8_t> interpreted_memory(window.size());
     std::size_t runs = 0;
     std::size_t failures = 0;
-    for (unsigned i = 0; i < biwa_lowered_case_count && failures < 20; ++i) {
-        const BiwaLoweredCase& lowered = biwa_lowered_cases[i];
+    for (std::size_t i = 0; i < cases.size() && failures < 20; ++i) {
+        const BiwaLoweredCase& lowered = cases[i];
         const Op op = biwa::a64::Decode(lowered.word).value_or(Op::NOP);
         ASSERT_EQ(biwa::a64::Decode(lowered.word), op);
         for (int k = 0; k < kStatesPerCase; ++k) {
@@ -218,13 +219,28 @@ TEST(A64DifferentialTest, LiftedCodeMatchesTheInterpreter) {
             }
         }
     }
-    EXPECT_GT(runs, std::size_t{biwa_lowered_case_count} * 4);
+    EXPECT_GT(runs, cases.size() * 4);
     // No store left the window, where it would have escaped both the restore and the comparison.
     const std::size_t low = BIWA_CASE_MEMORY_SIZE / 2 - kWindow;
     const std::size_t high = BIWA_CASE_MEMORY_SIZE / 2 + kWindow;
     EXPECT_TRUE(std::equal(initial.begin(), initial.begin() + static_cast<std::ptrdiff_t>(low), memory.All().begin()));
     EXPECT_TRUE(std::equal(initial.begin() + static_cast<std::ptrdiff_t>(high), initial.end(),
                            memory.All().begin() + static_cast<std::ptrdiff_t>(high)));
+}
+
+TEST(A64DifferentialTest, LiftedCodeMatchesTheInterpreter) {
+    ASSERT_GT(biwa_lowered_case_count, 1000u);
+    CheckCases({biwa_lowered_cases, biwa_lowered_case_count}, "LiftedCodeMatchesTheInterpreter");
+}
+
+// Every form again with its registers in C locals (phase 2): read from the CPU state first,
+// written back at the end, at branches, traps and SVCs.
+TEST(A64DifferentialTest, LiftedCodeWithRegistersInLocalsMatchesTheInterpreter) {
+    ASSERT_EQ(biwa_lowered_local_case_count + biwa_lowered_local_case_count_2, biwa_lowered_case_count);
+    CheckCases({biwa_lowered_local_cases, biwa_lowered_local_case_count},
+               "LiftedCodeWithRegistersInLocalsMatchesTheInterpreter");
+    CheckCases({biwa_lowered_local_cases_2, biwa_lowered_local_case_count_2},
+               "LiftedCodeWithRegistersInLocalsMatchesTheInterpreter, second half");
 }
 
 // FPSR in the fast path: its cumulative IEEE flags (IOC, DZC, OFC, UFC, IXC, IDC) are best effort,
@@ -317,6 +333,19 @@ TEST(A64DifferentialTest, FastPathValuesMatchTheInterpreter) {
 TEST(A64DifferentialTest, FastPathSequencesMatchTheInterpreter) {
     ASSERT_GT(biwa_lowered_fast_sequence_count, 100u);
     CheckSequences({biwa_lowered_fast_sequences, biwa_lowered_fast_sequence_count}, true,
+                   "FastPathSequencesMatchTheInterpreter");
+}
+
+// The sequences with their registers in locals, written back and read again around MSR FPCR: values
+// and flags carried in locals from one instruction to the next, the FP environment changing between.
+TEST(A64DifferentialTest, SequencesWithRegistersInLocalsMatchTheInterpreter) {
+    ASSERT_EQ(biwa_lowered_local_sequence_count, biwa_lowered_sequence_count);
+    CheckSequences({biwa_lowered_local_sequences, biwa_lowered_local_sequence_count}, false,
+                   "SequencesWithRegistersInLocalsMatchTheInterpreter");
+    // From the fast sequences' own states: other states can meet the fast path's known limit, a
+    // constant folded assuming round to nearest (an FCMGE's mask converted by UCVTF; doc 04).
+    ASSERT_EQ(biwa_lowered_local_fast_sequence_count, biwa_lowered_fast_sequence_count);
+    CheckSequences({biwa_lowered_local_fast_sequences, biwa_lowered_local_fast_sequence_count}, true,
                    "FastPathSequencesMatchTheInterpreter");
 }
 

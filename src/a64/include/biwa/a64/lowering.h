@@ -267,11 +267,16 @@ struct Terminators {
     [[nodiscard]] virtual Around Return() const;                                              // RET
     [[nodiscard]] virtual Around SupervisorCall(unsigned imm) const;                          // SVC
     [[nodiscard]] virtual std::string Trap(Trap trap) const;  // the statement that raises it (BRK, ...)
+    [[nodiscard]] virtual Around WriteFpcr() const;           // MSR FPCR, around the value
 };
 
-// A backend that writes each instruction as phase 1's C, one instruction at a time: registers are
-// `c->x[n]`, `c->sp`, `c->nzcv` and `sem_v(c, n)`; a write is an assignment (`sem_set_v` for a
-// vector register): `c->x[0] = sem_addsub(true, false, c->x[1], 16);`. Accesses and stores are
+// A backend that writes each instruction as C, one instruction at a time. In phase 1 registers are
+// `c->x[n]`, `c->sp`, `c->nzcv` and `sem_v(c, n)`, and a write is an assignment (`sem_set_v` for a
+// vector register): `c->x[0] = sem_addsub(true, false, c->x[1], 16);`. With `locals` (phase 2)
+// they are the function's C locals `x0` ... `x30`, `sp`, `nzcv` and `v0` ... `v31`
+// (`x0 = sem_addsub(true, false, x1, 16);`), which whoever writes the function declares, writes
+// back to `c` and reads again around what reads or changes `c` (Declarations, WriteBack and
+// Reload; biwa/lift/emit.h). FPCR, FPSR and TPIDR_EL0 stay in `c`. Accesses and stores are
 // statements in order, an access's value a temporary `tN`. When a later write's value reads a
 // register an earlier write of the same instruction changes, the values go to temporaries
 // first. Branches and traps are written as macros (BIWA_JUMP, BIWA_CALL, BIWA_RETURN,
@@ -301,17 +306,71 @@ struct CallWriter {
     // The FP fast path (a64_fast.h): the exact FP cores written as their sem_fast_ versions, which
     // give the same values; strict_fp and the differential test's exact cases leave it off.
     bool fast_fp = false;
+    // Registers as C locals (phase 2), not in `c`.
+    bool locals = false;
+    // Every register read and written since it was last cleared (kFpcr ... included), for whoever
+    // keeps them in locals.
+    std::bitset<kRegisters> read_registers;
+    std::bitset<kRegisters> written_registers;
+
+    // Whether register `reg` (an index above) is one `locals` keeps as a C local.
+    static constexpr bool Promoted(unsigned reg) { return reg < kFpcr; }
+    // The C local of register `reg`, and of its type.
+    static std::string LocalName(unsigned reg) {
+        if (reg < kSp) {
+            return std::format("x{}", reg);
+        }
+        if (reg == kSp) {
+            return "sp";
+        }
+        if (reg == kFlags) {
+            return "nzcv";
+        }
+        return std::format("v{}", reg - kV0);
+    }
+    // The declarations of the locals of `registers`, each with its value in `c`. The flags may be
+    // set and never read (CMP, then RET: calls and returns do not write them back).
+    static std::string Declarations(const std::bitset<kRegisters>& registers) {
+        std::string text;
+        for (unsigned reg = 0; reg < kFpcr; ++reg) {
+            if (registers.test(reg)) {
+                text += std::format("{} {}{} = {};\n", reg < kV0 ? (reg == kFlags ? "uint32_t" : "uint64_t") : "SemVec",
+                                    LocalName(reg), reg == kFlags ? " __attribute__((unused))" : "", InState(reg));
+            }
+        }
+        return text;
+    }
+    // The locals of `registers` stored to `c`, and read from it again; on one line.
+    static std::string WriteBack(const std::bitset<kRegisters>& registers) {
+        std::string text;
+        for (unsigned reg = 0; reg < kFpcr; ++reg) {
+            if (registers.test(reg)) {
+                text += reg < kV0 ? std::format("{} = {}; ", InState(reg), LocalName(reg))
+                                  : std::format("sem_set_v(c, {}, {}); ", reg - kV0, LocalName(reg));
+            }
+        }
+        return text;
+    }
+    static std::string Reload(const std::bitset<kRegisters>& registers) {
+        std::string text;
+        for (unsigned reg = 0; reg < kFpcr; ++reg) {
+            if (registers.test(reg)) {
+                text += std::format("{} = {}; ", LocalName(reg), InState(reg));
+            }
+        }
+        return text;
+    }
 
     static Value Const(std::uint64_t value) { return Value{Literal(value), "uint64_t"}; }
     Value ReadX(unsigned n) {
         if (n == 31) {
             return Value{"0", "uint64_t"};
         }
-        return Read(std::format("c->x[{}]", n), "uint64_t", n);
+        return Read(Register(n), "uint64_t", n);
     }
-    Value ReadXsp(unsigned n) { return n == 31 ? Read("c->sp", "uint64_t", kSp) : ReadX(n); }
-    Value ReadFlags() { return Read("c->nzcv", "uint32_t", kFlags); }
-    Value ReadV(unsigned n) { return Read(std::format("sem_v(c, {})", n), "SemVec", kV0 + n); }
+    Value ReadXsp(unsigned n) { return n == 31 ? Read(Register(kSp), "uint64_t", kSp) : ReadX(n); }
+    Value ReadFlags() { return Read(Register(kFlags), "uint32_t", kFlags); }
+    Value ReadV(unsigned n) { return Read(Register(kV0 + n), "SemVec", kV0 + n); }
 
     template <class R, class... Params, class... Args>
     Value Call(Semantic<R (*)(Params...)> semantic, const Args&... args) {
@@ -347,21 +406,25 @@ struct CallWriter {
 
     void WriteX(unsigned d, Value value) {
         if (d != 31) {
-            Write(std::format("c->x[{}] = ", d), ";", d, std::move(value));
+            Write(Register(d) + " = ", ";", d, std::move(value));
         } else if (value.access) {
             Write("(void)", ";", kNone, std::move(value));  // an access's value, unused
         }
     }
     void WriteXsp(unsigned d, Value value) {
         if (d == 31) {
-            Write("c->sp = ", ";", kSp, std::move(value));
+            Write(Register(kSp) + " = ", ";", kSp, std::move(value));
         } else {
             WriteX(d, std::move(value));
         }
     }
-    void WriteFlags(Value value) { Write("c->nzcv = ", ";", kFlags, std::move(value)); }
+    void WriteFlags(Value value) { Write(Register(kFlags) + " = ", ";", kFlags, std::move(value)); }
     void WriteV(unsigned d, Value value) {
-        Write(std::format("sem_set_v(c, {}, ", d), ");", kV0 + d, std::move(value));
+        if (locals) {
+            Write(LocalName(kV0 + d) + " = ", ";", kV0 + d, std::move(value));
+        } else {
+            Write(std::format("sem_set_v(c, {}, ", d), ");", kV0 + d, std::move(value));
+        }
     }
 
     void Jump(std::uint64_t target) { Branch(Ends().Jump(target), Value{}); }
@@ -394,9 +457,11 @@ struct CallWriter {
     }
     void WriteSystem(SystemRegister r, Value value) {
         switch (r) {
-            case SystemRegister::kFpcr:
-                Write("BIWA_WRITE_FPCR(", ");", kFpcr, std::move(value));
+            case SystemRegister::kFpcr: {
+                Terminators::Around around = Ends().WriteFpcr();
+                Write(std::move(around.before), std::move(around.after), kFpcr, std::move(value));
                 break;
+            }
             case SystemRegister::kFpsr:
                 Write("BIWA_WRITE_FPSR(", ");", kFpsr, std::move(value));
                 break;
@@ -477,10 +542,26 @@ struct CallWriter {
     std::bitset<kRegisters> written_;
     unsigned temporaries_ = 0;  // unique in the whole text
 
+    // Register `reg` (a promoted one) as C: its local, or its place in `c`.
+    [[nodiscard]] std::string Register(unsigned reg) const { return locals ? LocalName(reg) : InState(reg); }
+    static std::string InState(unsigned reg) {
+        if (reg < kSp) {
+            return std::format("c->x[{}]", reg);
+        }
+        if (reg == kSp) {
+            return "c->sp";
+        }
+        if (reg == kFlags) {
+            return "c->nzcv";
+        }
+        return std::format("sem_v(c, {})", reg - kV0);
+    }
+
     Value Read(std::string expression, std::string_view type, unsigned reg) {
         if (written_.test(reg)) {
             throw std::logic_error("lowering reads a register after writing it: " + expression);
         }
+        read_registers.set(reg);
         Value read{std::move(expression), type};
         read.reads.set(reg);
         return read;
@@ -488,6 +569,7 @@ struct CallWriter {
     void Write(std::string before, std::string after, unsigned reg, Value value) {
         if (reg != kNone) {
             written_.set(reg);
+            written_registers.set(reg);
         }
         pending_.push_back(Pending{std::move(before), std::move(after), reg, std::move(value)});
     }
@@ -560,6 +642,7 @@ inline Terminators::Around Terminators::Return() const { return {"BIWA_RETURN(",
 inline Terminators::Around Terminators::SupervisorCall(unsigned imm) const {
     return {std::format("BIWA_SVC({});", CallWriter::Literal(imm)), ""};
 }
+inline Terminators::Around Terminators::WriteFpcr() const { return {"BIWA_WRITE_FPCR(", ");"}; }
 inline std::string Terminators::Trap(a64::Trap trap) const {
     return trap == a64::Trap::kBreakpoint ? "BIWA_BREAKPOINT();" : "BIWA_ALIGNMENT_FAULT();";
 }

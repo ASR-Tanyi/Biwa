@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -46,6 +47,38 @@ TEST(A64LoweringTest, WritesTheOperationsAsC) {
     EXPECT_EQ(AsC(0xEA020020),
               "c->x[0] = sem_logical(true, 3, false, c->x[1], c->x[2]);\n"
               "c->nzcv = sem_nz(true, sem_logical(true, 3, false, c->x[1], c->x[2]));\n");  // ands x0, x1, x2
+}
+
+// Phase 2: the same calls on the function's locals, and the registers each instruction read and
+// wrote, for whoever declares them, writes them back and reads them again.
+TEST(A64LoweringTest, WritesRegistersAsLocals) {
+    const auto as_locals = [](std::uint32_t word) {
+        biwa::a64::CallWriter writer;
+        writer.locals = true;
+        const std::optional<Op> op = biwa::a64::Decode(word);
+        EXPECT_TRUE(op && biwa::a64::Lower(writer, *op, word, 0x1000) == Lowered::kDone);
+        return writer;
+    };
+    using biwa::a64::CallWriter;
+    const CallWriter adds = as_locals(0xB1000821);  // adds x1, x1, #2
+    EXPECT_EQ(adds.text,
+              "const uint64_t t0 = sem_addsub(true, false, x1, 2);\n"
+              "const uint32_t t1 = sem_addsub_flags(true, false, x1, 2);\n"
+              "x1 = t0;\n"
+              "nzcv = t1;\n");
+    EXPECT_EQ(adds.read_registers.to_ullong(), 1ULL << 1);
+    EXPECT_EQ(adds.written_registers.to_ullong(), (1ULL << 1) | (1ULL << CallWriter::kFlags));
+    EXPECT_EQ(as_locals(0x9100003F).text, "sp = sem_addsub(true, false, x1, 0);\n");  // mov sp, x1
+    EXPECT_EQ(as_locals(0x4EA21C20).text,
+              "v0 = sem_vlogic(2, true, v1, v2, sem_vzero());\n");    // orr v0.16b, v1.16b, v2.16b
+    EXPECT_EQ(as_locals(0xD51B4400).text, "BIWA_WRITE_FPCR(x0);\n");  // msr fpcr, x0: FPCR stays in c
+    std::bitset<CallWriter::kRegisters> registers;
+    registers.set(3).set(CallWriter::kSp).set(CallWriter::kFlags).set(CallWriter::kV0 + 2).set(CallWriter::kFpcr);
+    EXPECT_EQ(CallWriter::Declarations(registers),
+              "uint64_t x3 = c->x[3];\nuint64_t sp = c->sp;\nuint32_t nzcv __attribute__((unused)) = c->nzcv;\n"
+              "SemVec v2 = sem_v(c, 2);\n");
+    EXPECT_EQ(CallWriter::WriteBack(registers), "c->x[3] = x3; c->sp = sp; c->nzcv = nzcv; sem_set_v(c, 2, v2); ");
+    EXPECT_EQ(CallWriter::Reload(registers), "x3 = c->x[3]; sp = c->sp; nzcv = c->nzcv; v2 = sem_v(c, 2); ");
 }
 
 TEST(A64LoweringTest, WritesLoadsAndStoresAsC) {
