@@ -170,9 +170,19 @@ class StatsReporter {
         const std::scoped_lock lock(state.mutex);
         return state.gpu ? state.gpu->stats() : gpu::Device::Stats{};
     }
+    struct Presents {
+        std::array<std::uint64_t, 4> by_interval{};
+        std::uint64_t sleep_ns = 0;
+    };
+    [[nodiscard]] Presents PresentStats() const {
+        nvn::State& state = graphics_.state();
+        const std::scoped_lock lock(state.mutex);
+        return {.by_interval = state.presents_by_interval, .sleep_ns = state.present_sleep_ns.load()};
+    }
 
     void Report() {
         gpu::Device::Stats gpu_before = GpuStats();
+        Presents presents_before = PresentStats();
         std::uint64_t audio_before = AudioFramesRendered();
         std::uint64_t dropped_before = device_ != nullptr ? device_->dropped() : 0;
         auto before = std::chrono::steady_clock::now();
@@ -181,6 +191,7 @@ class StatsReporter {
             const auto now = std::chrono::steady_clock::now();
             const double seconds = std::chrono::duration<double>(now - before).count();
             const gpu::Device::Stats gpu_now = GpuStats();
+            const Presents presents_now = PresentStats();
             const std::uint64_t audio_now = AudioFramesRendered();
             const std::uint64_t dropped_now = device_ != nullptr ? device_->dropped() : 0;
             const auto per_second = [&](std::uint64_t after, std::uint64_t earlier) {
@@ -198,6 +209,14 @@ class StatsReporter {
             if (device_ != nullptr) {
                 line += std::format(", {} samples queued, {} dropped", device_->queued(), dropped_now - dropped_before);
             }
+            // How the game paces itself: the present intervals it asked for (vsyncs a frame), and the
+            // time presenting slept for vsync, the frame's spare time.
+            line += std::format("; presents at interval 0/1/2/more: {}/{}/{}/{}, sleeping {:.0f} ms/s for vsync",
+                                presents_now.by_interval[0] - presents_before.by_interval[0],
+                                presents_now.by_interval[1] - presents_before.by_interval[1],
+                                presents_now.by_interval[2] - presents_before.by_interval[2],
+                                presents_now.by_interval[3] - presents_before.by_interval[3],
+                                per_second(presents_now.sleep_ns, presents_before.sleep_ns) / 1e6);
             // Where a frame's time goes: the GPU's running and the host's recording and hashing, in
             // ms/s, and what a frame asks of the GPU.
             const double frames = std::max(presents * seconds, 1.0);
@@ -232,6 +251,7 @@ class StatsReporter {
             line += '\n';
             err_ << line << std::flush;
             gpu_before = gpu_now;
+            presents_before = presents_now;
             audio_before = audio_now;
             dropped_before = dropped_now;
             before = now;

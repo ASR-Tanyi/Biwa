@@ -268,6 +268,10 @@ class State {
 
     // The vsync the last presentation was shown at, on the host's clock (NextVsync).
     std::chrono::steady_clock::time_point vsync{};
+    // For --stats: the presentations at each present interval the game asked for (0, 1, 2, more),
+    // and the time they slept until their vsync.
+    std::array<std::uint64_t, 4> presents_by_interval{};
+    std::atomic<std::uint64_t> present_sleep_ns{0};
 
    private:
     template <class T>

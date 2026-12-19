@@ -1502,8 +1502,14 @@ void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t i
         presenting.submitted = *number;
         state.vsync = NextVsync(state.vsync, std::chrono::steady_clock::now(), presented_to.present_interval);
         shown = state.vsync;
+        ++state.presents_by_interval.at(static_cast<std::size_t>(std::clamp(presented_to.present_interval, 0, 3)));
     }
+    const auto sleeping = std::chrono::steady_clock::now();
     std::this_thread::sleep_until(shown);  // without the lock: other threads go on
+    if (shown > sleeping) {
+        StateOf(nvn).present_sleep_ns += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - sleeping).count());
+    }
 }
 
 // ---- Programs: the game's shaders, translated (docs/design/07-shaders.md), or Biwa's own for its
