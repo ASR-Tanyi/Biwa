@@ -974,7 +974,11 @@ class Translator {
         if (!impl_.state.compute_program) {
             return Fail(Errc::kInvalidArgument, "a dispatch with no compute program bound");
         }
-        Result<ProgramBacking*> program = ProgramOf(impl_.core, *impl_.state.compute_program);
+        Result<Program*> run = RunProgram(*impl_.state.compute_program);
+        if (!run) {
+            return std::unexpected(std::move(run).error());
+        }
+        Result<ProgramBacking*> program = ProgramOf(impl_.core, **run);
         if (!program) {
             return std::unexpected(std::move(program).error());
         }
@@ -1340,9 +1344,24 @@ class Translator {
             // A depth texture is sampled through its depth; a shadow sample compares with it, with a
             // sampler that compares, and only that.
             const bool depth = bound->texture->desc().format == Format::kDepth24Stencil8;
-            if (bound->view.stencil) {
-                return Fail(Errc::kUnsupported, depth ? "sampling a depth-stencil texture's stencil"
-                                                      : "sampling the stencil of a texture with none");
+            if (bound->view.stencil && !depth) {
+                return Fail(Errc::kInvalidArgument, "sampling the stencil of a texture with none");
+            }
+            // A stencil is sampled as the unsigned integers it is (the program's variant for it), the
+            // nearest texel: integer formats are not filtered.
+            if (bound->view.stencil != sampled.texture.integer) {
+                return Fail(Errc::kInvalidArgument, std::format("texture {} of stage {} sampled as {}, bound as {}",
+                                                                sampled.texture.index, static_cast<int>(sampled.stage),
+                                                                sampled.texture.integer ? "integers" : "floats",
+                                                                bound->view.stencil ? "a stencil" : "floats"));
+            }
+            if (sampled.texture.integer) {
+                bound->sampler.min = Filter::kNearest;
+                bound->sampler.mag = Filter::kNearest;
+                if (bound->sampler.mip) {
+                    bound->sampler.mip = Filter::kNearest;
+                }
+                bound->sampler.anisotropy = 1.0F;
             }
             if (sampled.texture.depth && !depth) {
                 return Fail(Errc::kInvalidArgument, "a shadow sample of a texture with no depth");
@@ -1517,31 +1536,57 @@ class Translator {
         return image.storage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
 
-    // The program a draw runs: the bound one, or that one with its vertex stage translated again for
-    // the kinds of the vertex attributes it reads, where they are not all floats (as integer formats
-    // reach a vertex shader only as integers, and a location the draw has no attribute at reads
-    // (0, 0, 0, 1)), made the first time a draw needs it.
-    Result<Program*> DrawnProgram(Program& bound) {
-        if (!bound.translated()) {
+    // The program a draw or dispatch runs: the bound one, or that one translated again (a variant,
+    // made the first time one needs it) where a vertex stage reads vertex attributes that are not all
+    // floats (as integer formats reach a vertex shader only as integers, and a location the draw has
+    // no attribute at reads (0, 0, 0, 1)), or a stage samples a depth-stencil texture's stencil (as
+    // unsigned integers).
+    Result<Program*> RunProgram(Program& bound) {
+        const std::optional<TranslatedStage>& compute_stage = bound.compute();
+        const std::optional<std::array<TranslatedStage, kGraphicsStages>>& graphics = bound.translated();
+        std::span<const TranslatedStage> stages;
+        if (compute_stage) {
+            stages = std::span(&*compute_stage, 1);
+        } else if (graphics) {
+            stages = *graphics;
+        } else {
             return &bound;
         }
-        InputKinds kinds{};
-        bool floats = true;
+        const bool compute = compute_stage.has_value();
+        ProgramVariant variant;
+        bool plain = true;
         std::optional<std::uint32_t> missing;
-        for (const std::uint32_t location : bound.translated()->at(0).inputs) {
-            if (location >= kVertexAttributes) {
-                continue;  // refused as the draw begins
+        if (!compute) {
+            for (const std::uint32_t location : stages[0].inputs) {
+                if (location >= kVertexAttributes) {
+                    continue;  // refused as the draw begins
+                }
+                const auto attribute =
+                    std::ranges::find(impl_.state.vertex_attributes, location, &VertexAttribute::location);
+                variant.inputs.at(location) = attribute != impl_.state.vertex_attributes.end()
+                                                  ? InputKindOf(attribute->format)
+                                                  : InputKind::kNone;
+                if (variant.inputs.at(location) == InputKind::kNone && !missing) {
+                    missing = location;
+                }
+                plain = plain && variant.inputs.at(location) == InputKind::kFloat;
             }
-            const auto attribute =
-                std::ranges::find(impl_.state.vertex_attributes, location, &VertexAttribute::location);
-            kinds.at(location) =
-                attribute != impl_.state.vertex_attributes.end() ? InputKindOf(attribute->format) : InputKind::kNone;
-            if (kinds.at(location) == InputKind::kNone && !missing) {
-                missing = location;
-            }
-            floats = floats && kinds.at(location) == InputKind::kFloat;
         }
-        if (floats) {
+        for (std::size_t i = 0; i < stages.size(); ++i) {
+            const Stage stage = compute ? Stage::kCompute : (i == 0 ? Stage::kVertex : Stage::kFragment);
+            std::vector<std::uint32_t>& integers = variant.integer_textures.at(i);
+            for (const StageTexture& texture : stages[i].textures) {
+                const std::optional<BindTexture>& bind =
+                    impl_.state.textures.at(static_cast<std::uint32_t>(stage)).at(texture.index);
+                if (!texture.image && bind && bind->view.stencil) {
+                    integers.push_back(texture.index);
+                }
+            }
+            std::ranges::sort(integers);
+            integers.erase(std::ranges::unique(integers).begin(), integers.end());
+            plain = plain && integers.empty();
+        }
+        if (plain) {
             return &bound;
         }
         if (!bound.retranslate()) {
@@ -1550,26 +1595,42 @@ class Translator {
                             std::format("a draw whose vertex shader reads location {}, where no vertex attribute is",
                                         *missing));
             }
-            return Fail(Errc::kUnsupported, "integer vertex attributes for a vertex stage that reads floats");
+            const bool stencil =
+                std::ranges::any_of(variant.integer_textures, [](const auto& indices) { return !indices.empty(); });
+            return Fail(Errc::kUnsupported, stencil ? "a stencil sampled by a program that samples floats only"
+                                                    : "integer vertex attributes for a vertex stage that reads floats");
         }
         Result<ProgramBacking*> backing = ProgramOf(impl_.core, bound);
         if (!backing) {
             return std::unexpected(std::move(backing).error());
         }
-        std::map<InputKinds, std::shared_ptr<Program>>& variants = (*backing)->variants;
-        if (const auto found = variants.find(kinds); found != variants.end()) {
+        std::map<ProgramVariant, std::shared_ptr<Program>>& variants = (*backing)->variants;
+        if (const auto found = variants.find(variant); found != variants.end()) {
             return found->second.get();
         }
-        Result<std::vector<std::uint32_t>> spirv = bound.retranslate()(kinds);
+        Result<std::vector<std::vector<std::uint32_t>>> spirv = bound.retranslate()(variant);
         if (!spirv) {
             return std::unexpected(std::move(spirv).error());
         }
-        TranslatedStage vertex = bound.translated()->at(0);
-        vertex.spirv = std::move(*spirv);
-        std::erase_if(vertex.inputs, [&](std::uint32_t location) {
-            return location < kVertexAttributes && kinds.at(location) == InputKind::kNone;
+        if (spirv->size() != stages.size()) {
+            return Fail(Errc::kInvalidArgument,
+                        std::format("{} stages translated again for a program of {}", spirv->size(), stages.size()));
+        }
+        std::vector<TranslatedStage> again(stages.begin(), stages.end());
+        for (std::size_t i = 0; i < again.size(); ++i) {
+            again[i].spirv = std::move(spirv->at(i));
+            for (StageTexture& texture : again[i].textures) {
+                texture.integer =
+                    !texture.image && std::ranges::binary_search(variant.integer_textures.at(i), texture.index);
+            }
+        }
+        if (compute) {
+            return variants.emplace(variant, std::make_shared<Program>(std::move(again[0]))).first->second.get();
+        }
+        std::erase_if(again[0].inputs, [&](std::uint32_t location) {
+            return location < kVertexAttributes && variant.inputs.at(location) == InputKind::kNone;
         });
-        return variants.emplace(kinds, std::make_shared<Program>(std::move(vertex), bound.translated()->at(1)))
+        return variants.emplace(variant, std::make_shared<Program>(std::move(again[0]), std::move(again[1])))
             .first->second.get();
     }
 
@@ -1583,7 +1644,7 @@ class Translator {
         if (!state.viewport || !state.scissor) {
             return Fail(Errc::kInvalidArgument, "a draw before the viewport and the scissor were set");
         }
-        Result<Program*> drawn = DrawnProgram(*state.program);
+        Result<Program*> drawn = RunProgram(*state.program);
         if (!drawn) {
             return std::unexpected(std::move(drawn).error());
         }

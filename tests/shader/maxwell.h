@@ -52,6 +52,14 @@ inline constexpr std::uint64_t Tex(std::uint32_t dest, std::uint32_t coords, std
            (std::uint64_t{0xF} << 31) | (std::uint64_t{type} << 28) | (kRz << 20) | kPt | (std::uint64_t{coords} << 8) |
            dest;
 }
+// I2F.F32.U32 Rd, Rb: the unsigned integer in Rb as a float. FMUL Rd, Ra, Rb.
+inline constexpr std::uint64_t I2fU32(std::uint32_t dest, std::uint32_t source) {
+    return (std::uint64_t{0x5CB8} << 48) | (std::uint64_t{source} << 20) | kPt | (std::uint64_t{2} << 10) |
+           (std::uint64_t{2} << 8) | dest;
+}
+inline constexpr std::uint64_t Fmul(std::uint32_t dest, std::uint32_t a, std::uint32_t b) {
+    return (std::uint64_t{0x5C68} << 48) | (std::uint64_t{b} << 20) | kPt | (std::uint64_t{a} << 8) | dest;
+}
 // TEX.DC Rd, (Rc, Rc+1), Rref: a shadow sample of the bound 2D texture whose handle is at `offset`,
 // comparing the float in `reference` with its depth.
 inline constexpr std::uint64_t TexDc(std::uint32_t dest, std::uint32_t coords, std::uint32_t offset,

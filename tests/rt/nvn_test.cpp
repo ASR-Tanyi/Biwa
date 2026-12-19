@@ -1859,12 +1859,14 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
         std::array<std::byte, 0x200> code{};
         std::memcpy(code.data(), sem_host(kPoolStorage + 0x1000), code.size());
         std::memset(sem_host(kPoolStorage + 0x1000), 0, code.size());
-        biwa::gpu::InputKinds kinds{};
-        kinds.at(0) = biwa::gpu::InputKind::kUnsignedInt;
-        const biwa::Result<std::vector<std::uint32_t>> again = gpu->retranslate()(kinds);
+        biwa::gpu::ProgramVariant variant;
+        variant.inputs.at(0) = biwa::gpu::InputKind::kUnsignedInt;
+        const biwa::Result<std::vector<std::vector<std::uint32_t>>> again = gpu->retranslate()(variant);
         std::memcpy(sem_host(kPoolStorage + 0x1000), code.data(), code.size());
         ASSERT_TRUE(again) << again.error();
-        EXPECT_EQ(*again, vertex.spirv);
+        ASSERT_EQ(again->size(), 2U);
+        EXPECT_EQ(again->at(0), vertex.spirv);
+        EXPECT_EQ(again->at(1), fragment.spirv);
     }
     // NVNshaderDataExt: 24 bytes a stage.
     const std::uint64_t ext = At(0x480);

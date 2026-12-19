@@ -292,15 +292,15 @@ TEST_F(TranslatedDrawTest, ReadsIntegerVertexAttributesAsIntegers) {
     ASSERT_TRUE(floats) << floats.error();
     int retranslated = 0;
     const Program::Retranslate retranslate =
-        [&](const biwa::gpu::InputKinds& kinds) -> biwa::Result<std::vector<std::uint32_t>> {
+        [&](const biwa::gpu::ProgramVariant& variant) -> biwa::Result<std::vector<std::vector<std::uint32_t>>> {
         ++retranslated;
-        EXPECT_EQ(kinds.at(0), biwa::gpu::InputKind::kFloat);
-        EXPECT_EQ(kinds.at(1), biwa::gpu::InputKind::kUnsignedInt);
+        EXPECT_EQ(variant.inputs.at(0), biwa::gpu::InputKind::kFloat);
+        EXPECT_EQ(variant.inputs.at(1), biwa::gpu::InputKind::kUnsignedInt);
         biwa::Result<std::vector<biwa::shader::Translated>> integers = translate(biwa::shader::InputType::kUnsignedInt);
         if (!integers) {
             return std::unexpected(std::move(integers).error());
         }
-        return std::move(integers->front().spirv);
+        return std::vector<std::vector<std::uint32_t>>{(*integers)[0].spirv, (*integers)[1].spirv};
     };
     const auto program = [&](const Program::Retranslate& again) {
         return std::make_shared<Program>(
@@ -418,13 +418,13 @@ TEST_F(TranslatedDrawTest, ReadsLocationsWithNoAttributeAsZeroZeroZeroOne) {
     const auto program = std::make_shared<Program>(
         biwa::gpu::TranslatedStage{.spirv = (*floats)[0].spirv, .inputs = (*floats)[0].inputs},
         biwa::gpu::TranslatedStage{.spirv = (*floats)[1].spirv},
-        [&](const biwa::gpu::InputKinds& kinds) -> biwa::Result<std::vector<std::uint32_t>> {
-            EXPECT_EQ(kinds.at(1), biwa::gpu::InputKind::kNone);
+        [&](const biwa::gpu::ProgramVariant& variant) -> biwa::Result<std::vector<std::vector<std::uint32_t>>> {
+            EXPECT_EQ(variant.inputs.at(1), biwa::gpu::InputKind::kNone);
             biwa::Result<std::vector<biwa::shader::Translated>> without = translate(biwa::shader::InputType::kNone);
             if (!without) {
                 return std::unexpected(std::move(without).error());
             }
-            return std::move(without->front().spirv);
+            return std::vector<std::vector<std::uint32_t>>{(*without)[0].spirv, (*without)[1].spirv};
         });
     std::vector<biwa::gpu::Command> commands = Prepared();
     commands.at(2) = BindProgram{.program = program};

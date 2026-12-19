@@ -294,6 +294,9 @@ struct StageTexture {
     bool image = false;
     // It compares a reference with a depth texture's depth, with a sampler that compares so.
     bool depth = false;
+    // It samples unsigned integers (a depth-stencil texture's stencil, through a view of it), and
+    // gets their bits: a program's variant for such a texture (Program::Retranslate).
+    bool integer = false;
 };
 // A storage buffer a translated stage reads (and writes, if `written`) at `binding`: the one bound at
 // `index` of its stage (BindStorageBuffer); or (`uniform`) the uniform buffer bound at `index`
@@ -325,18 +328,28 @@ struct TranslatedStage {
     std::vector<std::uint32_t> inputs{};  // a vertex stage's: the vertex attribute locations it reads
 };
 
+// What a translated program is translated again for, where a draw or dispatch needs other than its
+// first translation (which reads every vertex attribute and samples every texture as floats): the
+// kinds of the vertex attributes a vertex stage reads, and each stage's textures (by index,
+// ascending) sampled as unsigned integers. A compute program's stage is the first.
+struct ProgramVariant {
+    InputKinds inputs{};
+    std::array<std::vector<std::uint32_t>, kGraphicsStages> integer_textures{};
+    auto operator<=>(const ProgramVariant&) const = default;
+};
+
 // A program: a vertex and a fragment shader, Biwa's own or translated; or a translated compute
 // shader, which dispatches run.
 class Program {
    public:
-    // A translated vertex stage's SPIR-V again for vertex attributes of these kinds, where they are
-    // not all floats, as its translation reads every attribute as floats.
-    using Retranslate = std::function<Result<std::vector<std::uint32_t>>(const InputKinds&)>;
+    // A translated program's stages' SPIR-V again for a variant, in its stages' order.
+    using Retranslate = std::function<Result<std::vector<std::vector<std::uint32_t>>>(const ProgramVariant&)>;
 
     Program(Shader vertex, Shader fragment) : vertex_(vertex), fragment_(fragment) {}
     Program(TranslatedStage vertex, TranslatedStage fragment, Retranslate retranslate = {})
         : translated_{{std::move(vertex), std::move(fragment)}}, retranslate_(std::move(retranslate)) {}
-    explicit Program(TranslatedStage compute) : compute_(std::move(compute)) {}
+    explicit Program(TranslatedStage compute, Retranslate retranslate = {})
+        : compute_(std::move(compute)), retranslate_(std::move(retranslate)) {}
     // The compute shader, if it is a compute program.
     [[nodiscard]] const std::optional<TranslatedStage>& compute() const { return compute_; }
     // Biwa's own shaders, if it uses them.
@@ -346,7 +359,7 @@ class Program {
     [[nodiscard]] const std::optional<std::array<TranslatedStage, kGraphicsStages>>& translated() const {
         return translated_;
     }
-    // How the translated vertex stage is translated again for integer vertex attributes, if it can be.
+    // How the translated program is translated again for a variant, if it can be.
     [[nodiscard]] const Retranslate& retranslate() const { return retranslate_; }
 
     std::unique_ptr<Backing> backing;  // the device's; only the device touches it

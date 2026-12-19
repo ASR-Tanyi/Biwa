@@ -55,7 +55,10 @@ constexpr std::uint32_t kConstantsBuffer = 1;
 class Environment final : public Shader::Environment {
    public:
     explicit Environment(const StageCode& code)
-        : bytes_(code.bytes), constants_(code.constants), workgroup_(code.workgroup) {
+        : bytes_(code.bytes),
+          constants_(code.constants),
+          integer_textures_(code.integer_textures),
+          workgroup_(code.workgroup) {
         if (code.stage == Stage::kCompute) {
             if (bytes_.size() < code.code_offset || code.code_offset % 32 != 0) {
                 throw Shader::InvalidArgument("compute code at {:#x} of {} bytes", code.code_offset, bytes_.size());
@@ -108,8 +111,10 @@ class Environment final : public Shader::Environment {
     Shader::TexturePixelFormat ReadTexturePixelFormat(std::uint32_t handle) override {
         throw Shader::NotImplementedException("the format of texture handle {:#x}", handle);
     }
-    // Asked of images only: what is bound must not be in an integer format (Translated::images).
-    bool IsTexturePixelFormatInteger(std::uint32_t /*handle*/) override { return false; }
+    // A texture is, where the stage's code says so; an image never (Translated::images).
+    bool IsTexturePixelFormatInteger(std::uint32_t handle) override {
+        return std::ranges::binary_search(integer_textures_, handle);
+    }
     // NVN draws with the viewport transform on.
     std::uint32_t ReadViewportTransformState() override { return 1; }
     [[nodiscard]] std::uint32_t TextureBoundBuffer() const override { return kHandlesBuffer; }
@@ -138,6 +143,7 @@ class Environment final : public Shader::Environment {
    private:
     std::span<const std::byte> bytes_;
     std::span<const std::byte> constants_;
+    std::span<const std::uint32_t> integer_textures_;
     std::array<std::uint32_t, 3> workgroup_;
     std::optional<Read> last_;
 };
@@ -425,7 +431,8 @@ Result<std::vector<Translated>> TranslateProgram(std::span<const StageCode> stag
                                     .binding = binding++,
                                     .type = TypeOf(texture.type, texture.cbuf_offset),
                                     .assumed_2d = environment->assumed_2d.contains(texture.cbuf_offset),
-                                    .depth = texture.is_depth});
+                                    .depth = texture.is_depth,
+                                    .integer = texture.is_integer});
             }
             // Then the images (no image buffers come between).
             std::vector<Image> images;

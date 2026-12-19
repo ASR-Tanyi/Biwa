@@ -1651,9 +1651,11 @@ gpu::Stage GpuStage(shader::Stage stage) {
 
 // The index a shader's bound texture is bound at: NVN's driver keeps a stage's bound texture
 // handles 8 bytes apart from 0x20 of its constant buffer (docs/notes/nvn-abi.md).
+constexpr std::uint32_t kFirstTextureHandle = 0x20;
+constexpr std::uint32_t kTextureHandleStride = 8;
 std::uint32_t BoundTextureIndex(std::uint32_t offset, std::string_view function) {
-    constexpr std::uint32_t kFirst = 0x20;
-    constexpr std::uint32_t kStride = 8;
+    constexpr std::uint32_t kFirst = kFirstTextureHandle;
+    constexpr std::uint32_t kStride = kTextureHandleStride;
     if (offset < kFirst || (offset - kFirst) % kStride != 0 || (offset - kFirst) / kStride >= 32) {
         Stop(std::format("{}: a shader samples a bound texture whose handle is at {:#x}, where NVN binds none",
                          function, offset));
@@ -1688,9 +1690,11 @@ gpu::ViewType ViewTypeOf(shader::TextureType type) {
     return gpu::ViewType::k2D;
 }
 
-// How a game program's vertex stage is translated again for integer vertex attributes: from copies
-// of both stages' code and constants (the fragment stage reads what the vertex stage writes), with
-// each location's type as the draw's attributes give it, through the translation cache if there is one.
+// How a game program is translated again for a variant (gpu::ProgramVariant): from copies of its
+// stages' code and constants (the fragment stage reads what the vertex stage writes), with each
+// location's type as the draw's attributes give it and each stage's textures that are sampled as
+// unsigned integers (bound texture i's handle at 0x20 + 8 i), through the translation cache if
+// there is one.
 gpu::Program::Retranslate Retranslation(const std::vector<shader::StageCode>& codes, shader::DepthMode depth,
                                         const shader::FloatControls& floats,
                                         std::shared_ptr<shader::TranslationCache> cache) {
@@ -1714,9 +1718,17 @@ gpu::Program::Retranslate Retranslation(const std::vector<shader::StageCode>& co
         code.bytes = saved->bytes.back();
         code.constants = saved->constants.back();
     }
-    return [saved](const gpu::InputKinds& kinds) -> Result<std::vector<std::uint32_t>> {
+    return [saved](const gpu::ProgramVariant& variant) -> Result<std::vector<std::vector<std::uint32_t>>> {
         std::vector<shader::StageCode> codes = saved->codes;
-        for (std::size_t i = 0; i < kinds.size(); ++i) {
+        for (std::size_t i = 0; i < codes.size() && i < variant.integer_textures.size(); ++i) {
+            codes[i].integer_textures.clear();
+            for (const std::uint32_t index : variant.integer_textures.at(i)) {
+                codes[i].integer_textures.push_back(kFirstTextureHandle + (kTextureHandleStride * index));
+            }
+        }
+        const bool graphics = codes.front().stage == shader::Stage::kVertex;
+        const gpu::InputKinds& kinds = variant.inputs;
+        for (std::size_t i = 0; graphics && i < kinds.size(); ++i) {
             switch (kinds.at(i)) {
                 case gpu::InputKind::kFloat:
                     codes.front().inputs.at(i) = shader::InputType::kFloat;
@@ -1737,7 +1749,11 @@ gpu::Program::Retranslate Retranslation(const std::vector<shader::StageCode>& co
         if (!program) {
             return std::unexpected(std::move(program).error());
         }
-        return std::move(program->front().spirv);
+        std::vector<std::vector<std::uint32_t>> spirv;
+        for (shader::Translated& stage : *program) {
+            spirv.push_back(std::move(stage.spirv));
+        }
+        return spirv;
     };
 }
 
@@ -1855,7 +1871,8 @@ std::shared_ptr<gpu::Program> GameProgram(State& state, Address device, std::int
         out.inputs = std::move(stage.inputs);
     }
     if (compute) {
-        return std::make_shared<gpu::Program>(std::move(translated[0]));
+        return std::make_shared<gpu::Program>(std::move(translated[0]),
+                                              Retranslation(codes, depth, floats, state.shader_cache));
     }
     return std::make_shared<gpu::Program>(std::move(translated[0]), std::move(translated[1]),
                                           Retranslation(codes, depth, floats, state.shader_cache));

@@ -66,6 +66,15 @@ fails.
 Shadow samples (TEX.DC and the like, P6.5) are reported with their texture marked `depth`: a draw
 must bind a depth texture there with a sampler that compares.
 
+Textures in an unsigned integer format (so far a depth-stencil texture's stencil, through a view of
+it) are sampled as unsigned integers, and the shader gets their bits as the GPU's registers hold
+them: a stage is translated with the handles of such textures (`StageCode::integer_textures`), which
+the recompiler is told are integer, and declares those as images of unsigned integers, its samples,
+gathers and fetches of them bitcast to the floats the IR expects (a change to yuzu's back end,
+third_party/yuzu/UPSTREAM.md); a depth comparison with one fails. A program is first translated
+sampling every texture as floats; a draw or dispatch that binds a stencil gets a variant translated
+again for it ([06](06-gpu-nvn-vulkan.md)), as one with integer vertex attributes does.
+
 Images (P6.4): a bound image is named, like a bound texture, by its handle's offset in constant
 buffer 2 (NVN keeps images' from 0x120), whether the instruction names the offset or a register
 loaded from there, and reported with its binding (after the textures'), its type and whether it is

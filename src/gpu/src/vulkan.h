@@ -162,9 +162,8 @@ struct ProgramBacking final : Backing {
     std::vector<Imaged> images;
     std::vector<StageConstants> constants;  // the program's own
     std::vector<std::uint32_t> inputs;      // the vertex attribute locations the vertex stage reads
-    // The program again with its vertex stage translated for vertex attributes of other kinds than
-    // floats, for each set of kinds a draw has given it.
-    std::map<InputKinds, std::shared_ptr<Program>> variants;
+    // The program translated again, for each variant a draw or dispatch has needed.
+    std::map<ProgramVariant, std::shared_ptr<Program>> variants;
 };
 
 // The program's shape on the device, made the first time a submission draws with it.

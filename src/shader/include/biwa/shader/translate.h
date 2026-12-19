@@ -45,6 +45,10 @@ struct StageCode {
     // The vertex stage's: the type of each generic attribute the draw feeds it. An attribute the
     // draw does not feed reads as zero. A fragment stage receives what the vertex stage writes.
     std::array<InputType, kGenericAttributes> inputs{};
+    // The textures bound in an unsigned integer format (a depth-stencil texture's stencil), by their
+    // handles' offsets (Texture::offset), ascending: the stage samples them as unsigned integers,
+    // and gets their bits as the GPU's registers hold them. It samples every other one as floats.
+    std::vector<std::uint32_t> integer_textures{};
     // A compute stage's: it has no program header; its code starts at `code_offset` of its bytes,
     // and its workgroups are this many invocations each way.
     std::uint32_t code_offset = kCodeOffset;
@@ -91,6 +95,8 @@ struct Texture {
     // It compares a reference with the texture's depth (a shadow sample): a draw must bind a depth
     // texture there, with a sampler that compares.
     bool depth = false;
+    // Sampled as unsigned integers (StageCode::integer_textures).
+    bool integer = false;
     bool operator==(const Texture&) const = default;
 };
 

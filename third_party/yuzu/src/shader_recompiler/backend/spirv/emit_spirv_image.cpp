@@ -227,6 +227,26 @@ std::pair<Id, bool> Image(EmitContext& ctx, const IR::Value& index, IR::TextureI
     }
 }
 
+// A texture in an unsigned integer format is sampled as one, and its texels' bits are the result,
+// as the GPU's registers hold them.
+bool IsTextureInteger(EmitContext& ctx, const IR::TextureInstInfo& info) {
+    return info.type != TextureType::Buffer && ctx.textures.at(info.descriptor_index).is_integer;
+}
+
+Id ColorType(EmitContext& ctx, const IR::TextureInstInfo& info) {
+    return IsTextureInteger(ctx, info) ? ctx.U32[4] : ctx.F32[4];
+}
+
+Id AsFloats(EmitContext& ctx, const IR::TextureInstInfo& info, Id color) {
+    return IsTextureInteger(ctx, info) ? ctx.OpBitcast(ctx.F32[4], color) : color;
+}
+
+void RequireFloats(EmitContext& ctx, const IR::TextureInstInfo& info) {
+    if (IsTextureInteger(ctx, info)) {
+        throw NotImplementedException("A depth comparison with an integer texture");
+    }
+}
+
 bool IsTextureMsaa(EmitContext& ctx, const IR::TextureInstInfo& info) {
     if (info.type == TextureType::Buffer) {
         return false;
@@ -452,18 +472,21 @@ Id EmitImageSampleImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value&
     if (ctx.stage == Stage::Fragment) {
         const ImageOperands operands(ctx, info.has_bias != 0, false, info.has_lod_clamp != 0,
                                      bias_lc, offset);
-        return Emit(&EmitContext::OpImageSparseSampleImplicitLod,
-                    &EmitContext::OpImageSampleImplicitLod, ctx, inst, ctx.F32[4],
-                    Texture(ctx, info, index), coords, operands.MaskOptional(), operands.Span());
+        return AsFloats(ctx, info,
+                        Emit(&EmitContext::OpImageSparseSampleImplicitLod,
+                             &EmitContext::OpImageSampleImplicitLod, ctx, inst, ColorType(ctx, info),
+                             Texture(ctx, info, index), coords, operands.MaskOptional(),
+                             operands.Span()));
     } else {
         // We can't use implicit lods on non-fragment stages on SPIR-V. Maxwell hardware behaves as
         // if the lod was explicitly zero.  This may change on Turing with implicit compute
         // derivatives
         const Id lod{ctx.Const(0.0f)};
         const ImageOperands operands(ctx, false, true, info.has_lod_clamp != 0, lod, offset);
-        return Emit(&EmitContext::OpImageSparseSampleExplicitLod,
-                    &EmitContext::OpImageSampleExplicitLod, ctx, inst, ctx.F32[4],
-                    Texture(ctx, info, index), coords, operands.Mask(), operands.Span());
+        return AsFloats(ctx, info,
+                        Emit(&EmitContext::OpImageSparseSampleExplicitLod,
+                             &EmitContext::OpImageSampleExplicitLod, ctx, inst, ColorType(ctx, info),
+                             Texture(ctx, info, index), coords, operands.Mask(), operands.Span()));
     }
 }
 
@@ -471,14 +494,16 @@ Id EmitImageSampleExplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value&
                               Id lod, const IR::Value& offset) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
     const ImageOperands operands(ctx, false, true, false, lod, offset);
-    return Emit(&EmitContext::OpImageSparseSampleExplicitLod,
-                &EmitContext::OpImageSampleExplicitLod, ctx, inst, ctx.F32[4],
-                Texture(ctx, info, index), coords, operands.Mask(), operands.Span());
+    return AsFloats(ctx, info,
+                    Emit(&EmitContext::OpImageSparseSampleExplicitLod,
+                         &EmitContext::OpImageSampleExplicitLod, ctx, inst, ColorType(ctx, info),
+                         Texture(ctx, info, index), coords, operands.Mask(), operands.Span()));
 }
 
 Id EmitImageSampleDrefImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value& index,
                                   Id coords, Id dref, Id bias_lc, const IR::Value& offset) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
+    RequireFloats(ctx, info);
     if (ctx.stage == Stage::Fragment) {
         const ImageOperands operands(ctx, info.has_bias != 0, false, info.has_lod_clamp != 0,
                                      bias_lc, offset);
@@ -500,6 +525,7 @@ Id EmitImageSampleDrefImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Va
 Id EmitImageSampleDrefExplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value& index,
                                   Id coords, Id dref, Id lod, const IR::Value& offset) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
+    RequireFloats(ctx, info);
     const ImageOperands operands(ctx, false, true, false, lod, offset);
     return Emit(&EmitContext::OpImageSparseSampleDrefExplicitLod,
                 &EmitContext::OpImageSampleDrefExplicitLod, ctx, inst, ctx.F32[1],
@@ -513,14 +539,17 @@ Id EmitImageGather(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id 
     if (ctx.profile.need_gather_subpixel_offset) {
         coords = ImageGatherSubpixelOffset(ctx, info, TextureImage(ctx, info, index), coords);
     }
-    return Emit(&EmitContext::OpImageSparseGather, &EmitContext::OpImageGather, ctx, inst,
-                ctx.F32[4], Texture(ctx, info, index), coords, ctx.Const(info.gather_component),
-                operands.MaskOptional(), operands.Span());
+    return AsFloats(ctx, info,
+                    Emit(&EmitContext::OpImageSparseGather, &EmitContext::OpImageGather, ctx, inst,
+                         ColorType(ctx, info), Texture(ctx, info, index), coords,
+                         ctx.Const(info.gather_component), operands.MaskOptional(),
+                         operands.Span()));
 }
 
 Id EmitImageGatherDref(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords,
                        const IR::Value& offset, const IR::Value& offset2, Id dref) {
     const auto info{inst->Flags<IR::TextureInstInfo>()};
+    RequireFloats(ctx, info);
     const ImageOperands operands(ctx, offset, offset2);
     if (ctx.profile.need_gather_subpixel_offset) {
         coords = ImageGatherSubpixelOffset(ctx, info, TextureImage(ctx, info, index), coords);
@@ -542,8 +571,10 @@ Id EmitImageFetch(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id c
         lod = Id{};
     }
     const ImageOperands operands(lod, ms);
-    return Emit(&EmitContext::OpImageSparseFetch, &EmitContext::OpImageFetch, ctx, inst, ctx.F32[4],
-                TextureImage(ctx, info, index), coords, operands.MaskOptional(), operands.Span());
+    return AsFloats(ctx, info,
+                    Emit(&EmitContext::OpImageSparseFetch, &EmitContext::OpImageFetch, ctx, inst,
+                         ColorType(ctx, info), TextureImage(ctx, info, index), coords,
+                         operands.MaskOptional(), operands.Span()));
 }
 
 Id EmitImageQueryDimensions(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id lod,
@@ -593,9 +624,10 @@ Id EmitImageGradient(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, I
                                               ctx.Def(offset), {}, lod_clamp)
                               : ImageOperands(ctx, info.has_lod_clamp != 0, derivatives,
                                               info.num_derivatives, offset, lod_clamp);
-    return Emit(&EmitContext::OpImageSparseSampleExplicitLod,
-                &EmitContext::OpImageSampleExplicitLod, ctx, inst, ctx.F32[4],
-                Texture(ctx, info, index), coords, operands.Mask(), operands.Span());
+    return AsFloats(ctx, info,
+                    Emit(&EmitContext::OpImageSparseSampleExplicitLod,
+                         &EmitContext::OpImageSampleExplicitLod, ctx, inst, ColorType(ctx, info),
+                         Texture(ctx, info, index), coords, operands.Mask(), operands.Span()));
 }
 
 Id EmitImageRead(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords) {

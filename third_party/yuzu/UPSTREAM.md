@@ -237,6 +237,13 @@ change listed below.
   (`SubgroupEqMask` and the others) declares `GroupNonUniformBallot`, as their built-ins need it.
   Upstream only votes, invocation IDs and shuffles declare it, so a stage reading only the masks
   (S2R SR_EQMASK) was invalid SPIR-V.
+- Sampled textures in an unsigned integer format: `shader_info.h`'s `TextureDescriptor` and
+  `backend/spirv/spirv_emit_context.h`'s `TextureDefinition` gain `is_integer`, which
+  `ir_opt/texture_pass.cpp` sets from `Environment::IsTexturePixelFormatInteger` (upstream asks it for
+  images only); `spirv_emit_context.cpp` declares such a texture's image of unsigned integers, and
+  `emit_spirv_image.cpp` samples, gathers and fetches it as unsigned integers and bitcasts the result
+  to the floats the IR expects (a depth comparison with one throws). Upstream samples every texture
+  as floats, which Vulkan leaves undefined for an integer view such as a stencil.
 - `video_core/textures/astc.h` includes the headers it uses (`<cstdint>`, `<span>`), and
   `video_core/textures/astc.cpp`'s `Decompress` decodes its rows of blocks in the calling thread,
   one after another, instead of queueing them to yuzu's worker threads (`workers.h`, not taken).

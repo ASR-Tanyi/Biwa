@@ -36,7 +36,7 @@ namespace {
 // The file (a RecordFile): the magic and the translator's ID (a 32-bit length, then its bytes); each
 // record a key (32 bytes), then the program's stages.
 constexpr std::array<char, 8> kMagic = {'B', 'I', 'W', 'A', 'S', 'H', 'D', 'C'};
-constexpr std::uint32_t kFormat = 1;
+constexpr std::uint32_t kFormat = 2;
 
 class Writer {
    public:
@@ -136,6 +136,8 @@ Sha256Digest TranslationKey(std::span<const StageCode> stages, DepthMode depth, 
         HashValue(hash, static_cast<std::uint64_t>(stage.constants.size()));
         hash.Update(stage.constants);
         HashValue(hash, stage.inputs);
+        HashValue(hash, static_cast<std::uint64_t>(stage.integer_textures.size()));
+        hash.Update(std::as_bytes(std::span(stage.integer_textures)));
         HashValue(hash, stage.code_offset);
         HashValue(hash, stage.workgroup);
     }
@@ -169,6 +171,7 @@ std::vector<std::byte> SerializeProgram(const std::vector<Translated>& program) 
             out.Put(texture.type);
             out.Bool(texture.assumed_2d);
             out.Bool(texture.depth);
+            out.Bool(texture.integer);
         }
         out.Put(static_cast<std::uint32_t>(stage.images.size()));
         for (const Image& image : stage.images) {
@@ -215,12 +218,12 @@ Result<std::vector<Translated>> DeserializeProgram(std::span<const std::byte> by
             ok = in.Get(buffer.offset) && in.Get(buffer.binding) && in.Bool(buffer.written) && in.Bool(buffer.uniform);
             stage.storage_buffers.push_back(buffer);
         }
-        ok = ok && in.Count(n, 11);
+        ok = ok && in.Count(n, 12);
         for (std::size_t j = 0; ok && j < n; ++j) {
             Texture texture;
             ok = in.Get(texture.offset) && in.Get(texture.binding) && in.Get(texture.type) &&
                  enum_ok(texture.type, TextureType::kCubeArray) && in.Bool(texture.assumed_2d) &&
-                 in.Bool(texture.depth);
+                 in.Bool(texture.depth) && in.Bool(texture.integer);
             stage.textures.push_back(texture);
         }
         ok = ok && in.Count(n, 11);
