@@ -240,7 +240,7 @@ change listed below.
 - Sampled textures in an unsigned integer format: `shader_info.h`'s `TextureDescriptor` and
   `backend/spirv/spirv_emit_context.h`'s `TextureDefinition` gain `is_integer`, which
   `ir_opt/texture_pass.cpp` sets from `Environment::IsTexturePixelFormatInteger` (upstream asks it for
-  images only); `spirv_emit_context.cpp` declares such a texture's image of unsigned integers, and
+  images only) for a texture not sampled with a depth comparison; `spirv_emit_context.cpp` declares such a texture's image of unsigned integers, and
   `emit_spirv_image.cpp` samples, gathers and fetches it as unsigned integers and bitcasts the result
   to the floats the IR expects (a depth comparison with one throws). Upstream samples every texture
   as floats, which Vulkan leaves undefined for an integer view such as a stencil.

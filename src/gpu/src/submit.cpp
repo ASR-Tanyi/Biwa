@@ -1347,6 +1347,28 @@ class Translator {
             if (bound->view.stencil && !depth) {
                 return Fail(Errc::kInvalidArgument, "sampling the stencil of a texture with none");
             }
+            // A shader can sample one texture both ways, with a depth comparison on one path and
+            // without on another (one handle, a binding for each): what is bound suits one of them,
+            // and the other gets a binding Vulkan accepts, which the path the game takes with this
+            // texture bound does not read. A comparison reads the depth, whatever the view's
+            // stencil mode, with the sampler's comparison or LESS_OR_EQUAL; a plain sample drops
+            // the sampler's comparison.
+            const bool both_ways =
+                !sampled.texture.image && std::ranges::any_of(program.textures, [&](const auto& other) {
+                    return !other.texture.image && other.stage == sampled.stage &&
+                           other.texture.index == sampled.texture.index && other.texture.depth != sampled.texture.depth;
+                });
+            if (both_ways && sampled.texture.depth) {
+                bound->view.stencil = false;
+                if (!bound->sampler.compare) {
+                    bound->sampler.compare = CompareOp::kLessOrEqual;
+                }
+            } else if (both_ways) {
+                bound->sampler.compare.reset();
+            }
+            if (sampled.texture.depth && bound->view.stencil) {
+                return Fail(Errc::kInvalidArgument, "a shadow sample of a depth-stencil texture's stencil");
+            }
             // A stencil is sampled as the unsigned integers it is (the program's variant for it), the
             // nearest texel: integer formats are not filtered.
             if (bound->view.stencil != sampled.texture.integer) {
@@ -1578,7 +1600,7 @@ class Translator {
             for (const StageTexture& texture : stages[i].textures) {
                 const std::optional<BindTexture>& bind =
                     impl_.state.textures.at(static_cast<std::uint32_t>(stage)).at(texture.index);
-                if (!texture.image && bind && bind->view.stencil) {
+                if (!texture.image && !texture.depth && bind && bind->view.stencil) {
                     integers.push_back(texture.index);
                 }
             }
@@ -1620,8 +1642,8 @@ class Translator {
         for (std::size_t i = 0; i < again.size(); ++i) {
             again[i].spirv = std::move(spirv->at(i));
             for (StageTexture& texture : again[i].textures) {
-                texture.integer =
-                    !texture.image && std::ranges::binary_search(variant.integer_textures.at(i), texture.index);
+                texture.integer = !texture.image && !texture.depth &&
+                                  std::ranges::binary_search(variant.integer_textures.at(i), texture.index);
             }
         }
         if (compute) {

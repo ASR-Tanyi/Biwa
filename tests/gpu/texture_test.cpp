@@ -886,7 +886,7 @@ TEST_F(ShadowTest, RefusesSamplesThatDoNotMatchTheirSampler) {
     ASSERT_TRUE(program_);
     EXPECT_EQ(refused(Nearest(depth)), "a shadow sample with a sampler that does not compare");
     EXPECT_EQ(refused(Shadow(PatternTexture(kSize, kSize, 1))), "a shadow sample of a texture with no depth");
-    EXPECT_EQ(refused(Shadow(depth, {.stencil = true})), "a stencil sampled by a program that samples floats only");
+    EXPECT_EQ(refused(Shadow(depth, {.stencil = true})), "a shadow sample of a depth-stencil texture's stencil");
 }
 
 // A depth-stencil texture's stencil, through a view of it: sampled as the unsigned integers it is
@@ -945,6 +945,61 @@ TEST_F(ShadowTest, SamplesAStencilAsUnsignedIntegers) {
     ASSERT_EQ(asked.size(), 1U);  // one variant, for both draws
     EXPECT_EQ(asked[0].integer_textures.at(1), std::vector<std::uint32_t>{0});
     EXPECT_TRUE(asked[0].integer_textures.at(0).empty());
+}
+
+// A shader that samples one texture both ways, its stencil on one path and a depth comparison on
+// another, with a stencil view and a sampler that does not compare bound: the plain sample gets
+// the stencil, the comparison the depth with LESS_OR_EQUAL. Here both run: red is stencil / 255,
+// green the comparison of 0.25 with the cleared depth, 0.5.
+TEST_F(ShadowTest, SamplesATextureBothWays) {
+    const std::vector<std::byte> vertex =
+        StageBytes(kVertexHeader, 0,
+                   {Ald(0, 0x80, 2), Ald(4, 0x90, 2), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), Mov32i(6, 0),
+                    Mov32i(7, Bits(1.0F)), AstPosition(0), Ast(4, 0x80), kExit});
+    const std::vector<std::byte> fragment = StageBytes(
+        kFragmentHeader, 0xF,
+        {Ipa(0, 0x80), Ipa(1, 0x84), Mov32i(10, Bits(0.25F)), Tex(4, 0, 0x20), TexDc(8, 0, 0x20, 10), I2fU32(4, 4),
+         Mov32i(5, Bits(1.0F / 255.0F)), Fmul(0, 4, 5), Fadd(1, 8, kRz), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), kExit});
+    const auto translate = [&](std::vector<std::uint32_t> integers) {
+        biwa::shader::StageCode vertex_code{.stage = biwa::shader::Stage::kVertex, .bytes = vertex};
+        vertex_code.inputs[0] = biwa::shader::InputType::kFloat;
+        vertex_code.inputs[1] = biwa::shader::InputType::kFloat;
+        biwa::shader::StageCode fragment_code{.stage = biwa::shader::Stage::kFragment, .bytes = fragment};
+        fragment_code.integer_textures = std::move(integers);
+        const std::array<biwa::shader::StageCode, 2> codes = {vertex_code, fragment_code};
+        return biwa::shader::TranslateProgram(codes);
+    };
+    biwa::Result<std::vector<biwa::shader::Translated>> floats = translate({});
+    ASSERT_TRUE(floats) << floats.error();
+    ASSERT_EQ((*floats)[1].textures.size(), 2U);  // one handle, a binding each way
+    biwa::gpu::TranslatedStage fragment_stage{.spirv = (*floats)[1].spirv};
+    for (const biwa::shader::Texture& texture : (*floats)[1].textures) {
+        EXPECT_EQ(texture.offset, 0x20U);
+        fragment_stage.textures.push_back(
+            {.index = 0, .binding = texture.binding, .type = ViewType::k2D, .depth = texture.depth});
+    }
+    program_ = std::make_shared<Program>(
+        biwa::gpu::TranslatedStage{.spirv = (*floats)[0].spirv, .inputs = (*floats)[0].inputs},
+        std::move(fragment_stage),
+        [&](const biwa::gpu::ProgramVariant& variant) -> biwa::Result<std::vector<std::vector<std::uint32_t>>> {
+            EXPECT_EQ(variant.integer_textures.at(1), std::vector<std::uint32_t>{0});
+            biwa::Result<std::vector<biwa::shader::Translated>> integers = translate({0x20});
+            if (!integers) {
+                return std::unexpected(std::move(integers).error());
+            }
+            for (const biwa::shader::Texture& texture : (*integers)[1].textures) {
+                EXPECT_EQ(texture.integer, !texture.depth);
+            }
+            return std::vector<std::vector<std::uint32_t>>{(*integers)[0].spirv, (*integers)[1].spirv};
+        });
+    const auto depth = std::make_shared<Texture>(
+        TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
+    const biwa::Result<std::uint64_t> number =
+        Draw(Nearest(depth, {.stencil = true}), {SetRenderTargets{.colors = {target_}, .depth_stencil = depth},
+                                                 biwa::gpu::ClearDepthStencil{.depth = 0.5F, .stencil = 0x5A}});
+    ASSERT_TRUE(number) << number.error();
+    EXPECT_EQ(Pixel(0, 0), 0xFF00'FF5AU);
+    EXPECT_EQ(Pixel(9, 14), 0xFF00'FF5AU);
 }
 
 // 3D textures: the fixture's quad with a fragment shader sampling a 3D texture at (u, v, w).

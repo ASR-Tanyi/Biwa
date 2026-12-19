@@ -652,7 +652,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .type = flags.type,
                     .is_depth = flags.is_depth != 0,
                     .is_multisample = is_multisample,
-                    .is_integer = IsTexturePixelFormatInteger(env, cbuf),
+                    .is_integer = flags.is_depth == 0 && IsTexturePixelFormatInteger(env, cbuf),
                     .has_secondary = cbuf.has_secondary,
                     .cbuf_index = cbuf.index,
                     .cbuf_offset = cbuf.offset,
