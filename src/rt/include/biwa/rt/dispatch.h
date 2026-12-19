@@ -44,6 +44,11 @@ BiwaLifted* Lookup(std::uint64_t address);
 // the host's back afterwards, also when guest code stops (GuestStop).
 void Run(BiwaCpu& c, std::uint64_t ret);
 
+// Calls the guest function at `function` from host code on a guest thread (a takeover that has to
+// run guest code, such as the SDK's own nn::os::SignalEvent): `arguments` in x0 onwards, its stack
+// below c's stack pointer. Returns its x0; c is as it was before the call, pc included.
+std::uint64_t CallGuest(BiwaCpu& c, std::uint64_t function, std::span<const std::uint64_t> arguments);
+
 // Why guest code stopped. Thrown from rt_trap and from unhandled SVCs, through lifted code (built
 // with -fexceptions) and the interpreter, to whoever started the code.
 struct GuestStop : std::exception {

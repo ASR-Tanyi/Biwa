@@ -229,6 +229,23 @@ void Run(BiwaCpu& c, std::uint64_t ret) {
     sem_fp_fold(&c);
 }
 
+std::uint64_t CallGuest(BiwaCpu& c, std::uint64_t function, std::span<const std::uint64_t> arguments) {
+    constexpr std::uint64_t kHostReturn = 0xFFFF'FFFF'FFFF'E000;  // never fetched: Run stops there
+    const BiwaCpu saved = c;
+    std::ranges::copy(arguments.first(std::min<std::size_t>(arguments.size(), 8)), std::begin(c.x));
+    c.pc = function;
+    c.x[30] = kHostReturn;
+    try {
+        Run(c, kHostReturn);
+    } catch (...) {
+        c = saved;
+        throw;
+    }
+    const std::uint64_t result = c.x[0];
+    c = saved;
+    return result;
+}
+
 void SetSupervisorCall(SupervisorCall handler) { g_supervisor_call.store(handler, std::memory_order_relaxed); }
 
 Stats ThreadStats() { return t_state.stats; }

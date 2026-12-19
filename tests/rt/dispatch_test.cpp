@@ -17,45 +17,15 @@
 
 #include "biwa/a64/a64_sem.h"
 #include "biwa/rt/coverage.h"
+#include "guest_memory.h"
 
 namespace {
 
 using biwa::rt::GuestStop;
 using biwa::rt::Lookup;
+using biwa::test::GuestMemory;
 
 constexpr std::uint64_t kStop = 0x7FFF'FFF0;  // where Run's code returns to: never fetched
-
-// A small piece of guest memory. Guest addresses are its host addresses, or, in builds that reach
-// guest memory at an offset, the code region's start.
-class GuestMemory {
-   public:
-    GuestMemory() : bytes_(0x1000) {
-#ifdef BIWA_GUEST_OFFSET
-        base_ = 0x10'0000'0000;
-        biwa_guest_offset = reinterpret_cast<std::uintptr_t>(bytes_.data()) - base_;
-#else
-        base_ = reinterpret_cast<std::uintptr_t>(bytes_.data());
-#endif
-    }
-    ~GuestMemory() {
-#ifdef BIWA_GUEST_OFFSET
-        biwa_guest_offset = 0;
-#endif
-    }
-    GuestMemory(const GuestMemory&) = delete;
-    GuestMemory& operator=(const GuestMemory&) = delete;
-    GuestMemory(GuestMemory&&) = delete;
-    GuestMemory& operator=(GuestMemory&&) = delete;
-
-    [[nodiscard]] std::uint64_t base() const { return base_; }
-    void Code(std::uint64_t offset, std::span<const std::uint32_t> words) {
-        std::memcpy(bytes_.data() + offset, words.data(), words.size_bytes());
-    }
-
-   private:
-    alignas(16) std::vector<std::uint8_t> bytes_;
-    std::uint64_t base_ = 0;
-};
 
 std::uint64_t g_base = 0;  // the guest memory's base, for the functions below
 
@@ -150,6 +120,30 @@ TEST_F(DispatchTest, DispatchesFromLiftedCodeToTheInterpreter) {
     EXPECT_EQ(cpu.pc, kStop);
     EXPECT_EQ(biwa::rt::ThreadStats().interpreted, 1U);
     EXPECT_EQ(biwa::rt::ThreadStats().steps, 2U);
+}
+
+// Host code on a guest thread calls guest code, lifted and interpreted, and the caller's state is as
+// it was.
+void CallsAddTenAndAdd1000(BiwaCpu* BIWA_RESTRICT c, uint64_t /*ret*/) {
+    const std::array<std::uint64_t, 2> arguments = {5, 6};
+    const std::uint64_t interpreted = biwa::rt::CallGuest(*c, g_base + 0x20, arguments);
+    const std::uint64_t lifted = biwa::rt::CallGuest(*c, 0x2000, std::span(arguments).first(1));
+    c->x[0] = (interpreted * 10'000) + lifted;
+}
+TEST_F(DispatchTest, CallsGuestCodeFromHostCode) {
+    const std::array<BiwaLiftedFunction, 2> table = {
+        {{0x2000, Add1000}, {memory_.base() + 0x40, CallsAddTenAndAdd1000}}};
+    biwa::rt::SetCode({.functions = table, .hooks = {}, .strict_fp = false});
+    BiwaCpu cpu{};
+    cpu.x[1] = 77;
+    cpu.sp = 0x8000;
+    cpu.x[30] = kStop;
+    cpu.pc = memory_.base() + 0x40;
+    biwa::rt::Run(cpu, kStop);
+    EXPECT_EQ(cpu.x[0], (15U * 10'000) + 1005);
+    EXPECT_EQ(cpu.x[1], 77U);  // the callee's x1 (6) is not kept
+    EXPECT_EQ(cpu.sp, 0x8000U);
+    EXPECT_EQ(cpu.pc, kStop);
 }
 
 // Run from a lifted function: it returns, and pc is where it returned to.
