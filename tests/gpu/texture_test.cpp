@@ -161,10 +161,10 @@ class TextureTest : public ::testing::Test {
             biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout});
     }
 
-    // Draws the quad sampling `bind` into the target (and `depth`, if any), then reads the target
-    // back; after `before`.
+    // Draws the quad sampling `bind` into the target (and `depth`, if any), `draws` times, then reads
+    // the target back; after `before`.
     biwa::Result<std::uint64_t> Draw(const BindTexture& bind, std::vector<biwa::gpu::Command> before = {},
-                                     std::shared_ptr<Texture> depth = nullptr) {
+                                     std::shared_ptr<Texture> depth = nullptr, int draws = 1) {
         std::vector<biwa::gpu::Command> commands = std::move(before);
         commands.insert(
             commands.end(),
@@ -174,10 +174,12 @@ class TextureTest : public ::testing::Test {
              SetVertexAttributes{.attributes = {{.location = 0, .format = VertexFormat::kFloat2},
                                                 {.location = 1, .offset = 8, .format = VertexFormat::kFloat2}}},
              SetVertexStreams{.streams = {{.stride = 16}}},
-             BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = 64}, bind,
-             DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices},
-             CopyTextureToBuffer{
-                 .texture = target_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback}});
+             BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = 64}, bind});
+        for (int i = 0; i < draws; ++i) {
+            commands.emplace_back(DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices});
+        }
+        commands.emplace_back(CopyTextureToBuffer{
+            .texture = target_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback});
         const std::vector<std::shared_ptr<const CommandList>> lists = {
             std::make_shared<const CommandList>(CommandList{.commands = std::move(commands)})};
         biwa::Result<std::uint64_t> number = device_->Submit(lists);
@@ -221,6 +223,19 @@ TEST_F(TextureTest, SamplesABlockLinearTexture) {
                 EXPECT_EQ(Pixel(x, y), Pattern(x, y, 0)) << x << ", " << y;
             }
         }
+    }
+}
+
+// A texture's storage is checked once a submission, however many draws sample it.
+TEST_F(TextureTest, ChecksATexturesStorageOnceASubmission) {
+    const std::shared_ptr<Texture> texture = PatternTexture(kSize, kSize, 1);
+    const std::uint64_t bytes = biwa::gpu::LayoutOf(BlockLinear{.width = kSize, .height = kSize, .layers = 1}).size;
+    for (const int draws : {1, 3}) {
+        const std::uint64_t before = device_->stats().hashed_bytes;
+        const biwa::Result<std::uint64_t> number = Draw(Nearest(texture), {}, nullptr, draws);
+        ASSERT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->stats().hashed_bytes - before, bytes) << draws;
+        EXPECT_EQ(Pixel(9, 14), Pattern(9, 14, 0));
     }
 }
 

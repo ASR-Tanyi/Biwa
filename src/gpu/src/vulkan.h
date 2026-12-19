@@ -206,6 +206,11 @@ struct Device::Impl {
     // Timestamps at each submission's start and end, two queries for each of kTimestampSlots
     // submissions in turn (none where the queue has no timestamps), and nanoseconds a tick.
     static constexpr std::uint32_t kTimestampSlots = 16;
+    // The submissions that may run at once: a game submits a frame and presents it, and then records
+    // the next frame while both run, so four keep the device a frame behind without making the
+    // next frame wait for the last.
+    static constexpr std::size_t kInFlight = 4;
+    static_assert(kTimestampSlots > kInFlight);
     VkQueryPool timestamps = VK_NULL_HANDLE;
     double timestamp_period = 0.0;
     std::uint64_t submitted = 0;

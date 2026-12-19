@@ -175,12 +175,12 @@ Status MakeSwapchain(Device::Impl& impl, bool srgb) {
         return {};
     };
     // An acquire semaphore is free again once the submission that waited on it is done: with at
-    // most two submissions running at once (kInFlight), that one is done three presentations later,
-    // and there are at least two images: one more than the images is enough.
+    // most kInFlight submissions running at once, and a submission for each presentation, that one
+    // is done kInFlight + 1 presentations later.
     if (Status made = make(chain.rendered, count); !made) {
         return made;
     }
-    return make(chain.acquired, std::size_t{count} + 1);
+    return make(chain.acquired, std::max<std::size_t>(count, Device::Impl::kInFlight) + 1);
 }
 
 }  // namespace biwa::gpu
