@@ -76,6 +76,10 @@ class ReportText {
 void SetReportGame(std::span<const BiwaModule> modules, std::span<const BiwaLiftedFunction> functions,
                    std::span<const BiwaSymbol> symbols = {});
 
+// The guest address of the game's function symbol `name` (as the module spells it), 0 when no module
+// has one by that name.
+[[nodiscard]] std::uint64_t FunctionSymbol(std::string_view name);
+
 // The guest function (its entry) whose lifted code holds host address `pc`, or 0 when `pc` is not
 // in lifted code. Lifted functions are in their own section (BIWA_LIFTED_CODE, biwa/a64/lifted.h),
 // so the nearest function below `pc` there is the one.

@@ -142,7 +142,8 @@ TEST(LinkTest, PlacesTakeovers) {
     EXPECT_EQ(absent.error().message(), "takeovers[0]: there is no module subsdk0");
 }
 
-// The runtime takes nvnBootstrapLoader over in every port, but where the port takes it over itself.
+// The runtime takes nvnBootstrapLoader (and the rest of its own) over in every port, but where the
+// port takes it over itself.
 TEST(LinkTest, PlacesTheRuntimesTakeovers) {
     Modules modules;
     modules.sdk.symbols.push_back(Export("nvnBootstrapLoader", 0x600, kBindingGlobal));
@@ -167,6 +168,20 @@ TEST(LinkTest, PlacesTheRuntimesTakeovers) {
     ASSERT_TRUE(own) << own.error();
     EXPECT_EQ(own->takeovers.at(kSdk + 0x600), "port_nvn");
     EXPECT_EQ(own->takeovers.at(kSdk + 0x700), "biwa_nv_initialize_graphics");
+
+    // The SDK's movie decoder, from the module that has it; its two constructors are one function.
+    modules.sdk.symbols.push_back(
+        Export("_ZN5movie11DecoderImplC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeEi", 0x800,
+               kBindingGlobal));
+    modules.sdk.symbols.push_back(
+        Export("_ZN5movie11DecoderImplC2ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeEi", 0x800,
+               kBindingGlobal));
+    modules.sdk.symbols.push_back(Export("_ZN5movie11DecoderImpl5StartEv", 0x840, kBindingGlobal));
+    const biwa::Result<biwa::lift::Linked> movie = biwa::lift::Link(modules.map, Port{});
+    ASSERT_TRUE(movie) << movie.error();
+    EXPECT_EQ(movie->takeovers.at(kSdk + 0x800), "biwa_movie_decoder_create");
+    EXPECT_EQ(movie->takeovers.at(kSdk + 0x840), "biwa_movie_decoder_start");
+    EXPECT_EQ(movie->takeovers.size(), 7U);
 }
 
 }  // namespace

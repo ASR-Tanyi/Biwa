@@ -7,7 +7,7 @@ Biwa works like N64Recomp and XenonRecomp: the core (the tools and the runtime l
 | Goes into the core | Goes into a port |
 |---|---|
 | How the console behaves: an SVC, a service command, an NVN function, an audio feature, implemented as the console does it, when a port's game first needs it | What only this game needs: missed functions and jump tables, data inside `.text`, takeovers and hooks, patches (frame rate, resolution), commands it may have accepted, runtime switches |
-| What every port uses: the profile format, the hook interface, glue such as libvpx for movie takeovers | The implementations behind its takeovers (a movie library's API, a middleware codec) |
+| What every port uses: the profile format, the hook interface, glue such as libvpx for movie takeovers; takeovers of the NintendoSDK's own libraries (NVN's loader, the movie decoder), in every port | The implementations behind its takeovers of the game's or a third party's code (a middleware's movie API or codec); one several ports use is shared among the ports, which each name it |
 
 When unsure, a fix starts in the port and moves into the core once a second game needs it.
 

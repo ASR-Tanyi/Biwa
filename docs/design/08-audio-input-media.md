@@ -51,11 +51,12 @@ SDL 2's audio device (`biwa/window/audio.h`), which is WASAPI shared mode on Win
 
 ## Movies
 
-Games often play VP9 video. How a game decodes it decides where Biwa steps in, and a trace answers that for each game. The first choice is a takeover in the port, which is far less work than the hardware path:
+Games often play VP9 video. How a game decodes it decides where Biwa steps in, and a trace answers that for each game. The first choice is a takeover, which is far less work than the hardware path; where the library is the NintendoSDK's, the takeover is the core's, in every port, else the port's:
 
 | If the game uses | Biwa does |
 |---|---|
-| A movie library inside the game, or the SDK's movie player | The port takes over that library's entry points (by symbol, or module and offset) with a host implementation on libvpx; the core provides the libvpx glue |
+| The SDK's movie library (`movie::Decoder`, [the note](../notes/sdk-movie.md)) | The core takes over its decoder, `movie::DecoderImpl`, by symbol. So far each decoder ends at once (its first output is the end of its stream), so a game's player ends every movie as if it had played; decoding on the host comes next behind the same functions |
+| A movie library inside the game, or a third party's | The port takes over that library's entry points (by symbol, or module and offset) with a host implementation on libvpx; the core provides the libvpx glue, and ports share such takeovers |
 | The hardware decoder (nvdec through `nvdrv`) with no usable takeover point | Implements the nvdec channel: rebuilds each VP9 frame from the SDK's parsed frame data and decodes it with libvpx (yuzu does the same with FFmpeg). Only when a port's game needs it |
 
 The movies' audio format is found by the same trace.

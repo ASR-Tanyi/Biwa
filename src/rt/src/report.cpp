@@ -611,6 +611,12 @@ void SetReportGame(std::span<const BiwaModule> modules, std::span<const BiwaLift
     std::ranges::sort(g_by_host, {}, &HostFunction::host);
 }
 
+std::uint64_t FunctionSymbol(std::string_view name) {
+    const auto found = std::ranges::find_if(
+        g_symbols, [&](const BiwaSymbol& symbol) { return symbol.name != nullptr && symbol.name == name; });
+    return found == g_symbols.end() ? 0 : found->address;
+}
+
 std::uint64_t LiftedFunctionAt(std::uintptr_t pc) {
     if (pc < g_lifted_begin || pc >= g_lifted_end) {
         return 0;

@@ -17,14 +17,38 @@ namespace {
 // The runtime's own takeovers (docs/design/06-gpu-nvn-vulkan.md): symbol, then the runtime's C
 // function that takes it over. After NVN's loader, the SDK's graphics memory for NVIDIA's driver
 // (nv::InitializeGraphics and its kin, docs/notes/nvn-abi.md), which Biwa's NVN does not need:
-// taken over, no nvdrv session is ever opened.
-constexpr std::array<std::pair<std::string_view, std::string_view>, 5> kCoreTakeovers = {{
+// taken over, no nvdrv session is ever opened. Then the SDK's movie decoder (movie::DecoderImpl,
+// docs/notes/sdk-movie.md), which would decode through it: each decoder ends at once.
+constexpr std::array<std::pair<std::string_view, std::string_view>, 27> kCoreTakeovers = {{
     {"nvnBootstrapLoader", "biwa_nvn_bootstrap_loader"},
     {"_ZN2nv18InitializeGraphicsEPvm", "biwa_nv_initialize_graphics"},
     {"_ZN2nv16FinalizeGraphicsEv", "biwa_nv_finalize_graphics"},
     {"_ZN2nv20SetGraphicsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_", "biwa_nv_set_graphics_allocator"},
     {"_ZN2nv28SetGraphicsDevtoolsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_",
      "biwa_nv_set_graphics_devtools_allocator"},
+    {"_ZN5movie11DecoderImplC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeEi",
+     "biwa_movie_decoder_create"},
+    {"_ZN5movie11DecoderImplC2ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeEi",
+     "biwa_movie_decoder_create"},
+    {"_ZN5movie11DecoderImplD1Ev", "biwa_movie_decoder_destroy"},
+    {"_ZN5movie11DecoderImplD2Ev", "biwa_movie_decoder_destroy"},
+    {"_ZN5movie11DecoderImpl9ConfigureEPNS_9MediaDataE", "biwa_movie_decoder_ok"},
+    {"_ZN5movie11DecoderImpl20RegisterClientEventsEPNS_13DecoderEventsE", "biwa_movie_decoder_register_client_events"},
+    {"_ZN5movie11DecoderImpl15GetOutputFormatEPNS_9MediaDataE", "biwa_movie_decoder_ok"},
+    {"_ZN5movie11DecoderImpl5StartEv", "biwa_movie_decoder_start"},
+    {"_ZN5movie11DecoderImpl4StopEv", "biwa_movie_decoder_stop"},
+    {"_ZN5movie11DecoderImpl5ResetEv", "biwa_movie_decoder_stop"},
+    {"_ZN5movie11DecoderImpl5FlushEv", "biwa_movie_decoder_ok"},
+    {"_ZN5movie11DecoderImpl23AcquireInputBufferIndexEPiS1_", "biwa_movie_decoder_acquire_input"},
+    {"_ZN5movie11DecoderImpl14GetInputBufferEiPNS_6BufferE", "biwa_movie_decoder_no_buffer"},
+    {"_ZN5movie11DecoderImpl24SendInputBufferForDecodeEiiilj", "biwa_movie_decoder_ok"},
+    {"_ZN5movie11DecoderImpl24AcquireOutputBufferIndexEPiPlPjS1_", "biwa_movie_decoder_acquire_output"},
+    {"_ZN5movie11DecoderImpl15GetOutputBufferEiPNS_6BufferE", "biwa_movie_decoder_no_buffer"},
+    {"_ZN5movie11DecoderImpl19GetOutputBufferSizeEPiS1_", "biwa_movie_decoder_output_buffer_size"},
+    {"_ZN5movie11DecoderImpl24ReleaseOutputBufferIndexEi", "biwa_movie_decoder_ok"},
+    {"_ZN5movie11DecoderImpl12GetLastErrorEv", "biwa_movie_decoder_ok"},
+    {"_ZN5movie11DecoderImpl15GetOutputBufferEiPNS_6BufferEPNS_9MediaDataE", "biwa_movie_decoder_no_buffer"},
+    {"_ZN5movie11DecoderImpl21GetOutputBufferFormatEiPNS_9MediaDataE", "biwa_movie_decoder_no_buffer"},
 }};
 
 std::uint64_t AlignUp(std::uint64_t value, std::uint64_t alignment) {

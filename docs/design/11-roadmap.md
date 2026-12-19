@@ -93,7 +93,7 @@ Every step below is one small commit with its own test, small enough to check qu
 1. Audio renderer, first stage (PCM16 and ADPCM voices, final and sub-mixes, effects passed through, device sink), WASAPI → sound in G5.
 2. `audout:u`; `hwopus`; effects the port's game needs.
 3. **(hardware)** G6, G7.
-4. Movies: a takeover in the port with the core's libvpx glue (nvdec only if no takeover point exists); DLC → **(hardware)** G8.
+4. Movies: the SDK's movie library taken over in the core (each movie ends at once first, then decoded), a third party's in the port with the core's libvpx glue (nvdec only if no takeover point exists); DLC → **(hardware)** G8.
 
 ## P8 — Performance
 
