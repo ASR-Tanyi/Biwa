@@ -446,6 +446,46 @@ TEST_F(SubmitTest, CopiesBetweenPoolsAndALevelAndLayerOfATexture) {
     EXPECT_EQ(Texel(0x900), 0U);  // layer 0 of level 1: what was copied there, not layer 1's
 }
 
+// A blit from a level and layer of one texture to a level and layer of another, as is and mirrored
+// in y (the source's rows in the opposite order).
+TEST_F(SubmitTest, BlitsBetweenLevelsAndLayersAndMirrorsInY) {
+    auto layered = std::make_shared<Texture>(biwa::gpu::TextureDesc{.width = 4, .height = 4, .levels = 2, .layers = 2});
+    auto other = std::make_shared<Texture>(biwa::gpu::TextureDesc{.width = 4, .height = 4, .levels = 2, .layers = 3});
+    constexpr std::uint64_t kSource = 0x400;
+    const std::array<std::uint32_t, 4> texels = {0xFF00'0001, 0xFF00'0002, 0xFF00'0003, 0xFF00'0004};  // 2 x 2
+    std::memcpy(storage_.data() + kSource, texels.data(), sizeof texels);
+    const BlitTexture blit{.source = layered,
+                           .from = {.width = 2, .height = 2},
+                           .destination = other,
+                           .to = {.width = 2, .height = 2},
+                           .from_level = 1,
+                           .from_layer = 1,
+                           .to_level = 1,
+                           .to_layer = 2};
+    BlitTexture mirrored = blit;
+    mirrored.to_layer = 0;
+    mirrored.mirror_y = true;
+    Finish(Submit({List(
+        {CopyBufferToTexture{
+             .pool = pool_, .offset = kSource, .texture = layered, .width = 2, .height = 2, .level = 1, .layer = 1},
+         blit, mirrored,
+         CopyTextureToBuffer{
+             .texture = other, .width = 2, .height = 2, .pool = pool_, .offset = kReadback, .level = 1, .layer = 2},
+         CopyTextureToBuffer{
+             .texture = other, .width = 2, .height = 2, .pool = pool_, .offset = 0x900, .level = 1, .layer = 0}})}));
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        EXPECT_EQ(Texel(kReadback + (std::uint64_t{4} * i)), texels.at(i)) << i;
+    }
+    const std::array<std::uint32_t, 4> flipped = {texels[2], texels[3], texels[0], texels[1]};
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        EXPECT_EQ(Texel(0x900 + (std::uint64_t{4} * i)), flipped.at(i)) << i;
+    }
+    BlitTexture past = blit;
+    past.from_layer = 2;  // the source has 2
+    const std::vector<std::shared_ptr<const CommandList>> outside = {List({past})};
+    EXPECT_FALSE(device_->Submit(outside));
+}
+
 // A pool whose memory is not page-aligned, or any pool on a device told not to import them, goes
 // through a buffer of the device's: copied whole before the submission, its texels written by the
 // device copied back after. A page-aligned pool on a device that imports host memory is the

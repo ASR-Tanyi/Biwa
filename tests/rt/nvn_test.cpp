@@ -979,6 +979,12 @@ TEST_F(NvnTest, RecordsTextureClearsCopiesAndCounters) {
               "of 16 x 8, mask 0xf)");
     EXPECT_EQ(Stops("nvnCommandBufferCopyTextureToTexture", {commands, first, 0, region, second, 0, to, 4}),
               "[nvn] nvnCommandBufferCopyTextureToTexture: copy flags 0x4 are not handled yet");
+    Call("nvnCommandBufferCopyTextureToTexture", {commands, first, 0, region, second, 0, to, 8});  // MIRROR_Y
+    const std::uint64_t mirrored = Call("nvnCommandBufferEndRecording", {commands});
+    const auto& flipped = std::get<biwa::gpu::BlitTexture>(nvn_->state().lists.at(mirrored)->commands.at(0));
+    EXPECT_TRUE(flipped.mirror_y);
+    EXPECT_FALSE(flipped.linear);
+    Call("nvnCommandBufferBeginRecording", {commands});
     EXPECT_EQ(Stops("nvnCommandBufferReportCounter", {commands, 2, kPoolStorage}),
               "[nvn] nvnCommandBufferReportCounter: counter 2 is not handled yet");
     EXPECT_EQ(
@@ -1731,6 +1737,13 @@ TEST_F(NvnTest, RecordsCopiesOfAViewsLevelAndLayer) {
     const std::uint64_t buffer = kPoolStorage + 0x1000;
     Call("nvnCommandBufferCopyTextureToBuffer", {commands, texture, view, region, buffer, 0});
     Call("nvnCommandBufferCopyBufferToTexture", {commands, buffer, texture, view, region, 0});
+    // Between textures, as a blit: the same parts; a view must keep the texture's format there.
+    EXPECT_NE(Stops("nvnCommandBufferCopyTextureToTexture", {commands, texture, view, region, texture, 0, region, 0})
+                  .find("a view of format 56 on a texture of format 37"),
+              std::string::npos);
+    Call("nvnTextureViewSetFormat", {view, 37});
+    Call("nvnCommandBufferCopyTextureToTexture", {commands, texture, view, region, texture, 0, region, 8});
+    Call("nvnTextureViewSetFormat", {view, 56});
     // Past the level, past the layers, another format's bytes, a depth-stencil mode.
     const std::array<std::int32_t, 6> wide = {2, 0, 0, 7, 1, 1};
     std::memcpy(sem_host(region), wide.data(), sizeof wide);
@@ -1755,7 +1768,7 @@ TEST_F(NvnTest, RecordsCopiesOfAViewsLevelAndLayer) {
               "[nvn] nvnCommandBufferCopyTextureToBuffer: copy flags (0x1) are not handled yet");
     const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
     const std::vector<biwa::gpu::Command>& list = nvn_->state().lists.at(handle)->commands;
-    ASSERT_EQ(list.size(), 2U);
+    ASSERT_EQ(list.size(), 3U);
     const auto& out = std::get<biwa::gpu::CopyTextureToBuffer>(list[0]);
     EXPECT_EQ(out.level, 1U);
     EXPECT_EQ(out.layer, 2U);
@@ -1766,6 +1779,13 @@ TEST_F(NvnTest, RecordsCopiesOfAViewsLevelAndLayer) {
     const auto& in = std::get<biwa::gpu::CopyBufferToTexture>(list[1]);
     EXPECT_EQ(in.level, 1U);
     EXPECT_EQ(in.layer, 2U);
+    const auto& blit = std::get<biwa::gpu::BlitTexture>(list[2]);
+    EXPECT_EQ(blit.from_level, 1U);
+    EXPECT_EQ(blit.from_layer, 2U);
+    EXPECT_EQ(blit.to_level, 0U);  // no view: level 0, layer 1 from the region's z
+    EXPECT_EQ(blit.to_layer, 1U);
+    EXPECT_EQ(blit.from.width, 7U);
+    EXPECT_TRUE(blit.mirror_y);
 }
 
 // Programs name Biwa's own shaders by control data; anything else stops, as do draws Biwa cannot

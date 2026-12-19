@@ -2847,31 +2847,88 @@ void CommandBufferClearTexture(Nvn& nvn, Address buffer, Address texture, Addres
     }
     list.commands.emplace_back(gpu::ClearTexture{.texture = target.gpu, .color = Load<std::array<float, 4>>(color)});
 }
-// Copies a region of one texture to a region of another, scaling and converting (NVN_COPY_FLAGS_
-// LINEAR_FILTER_BIT filters linearly; no other flag is handled yet).
+// The part of a texture a copy reads or writes (one image, whole texels): the rectangle in one of
+// its levels and layers. A view picks the level, and the first layer, to which the region's z adds
+// (a 2D array's or cube's); a view's format must be one of the same bytes a texel (copies move
+// bytes) or, with `same_format`, the texture's own, and its swizzle and target change nothing a
+// copy does.
+struct TexturePart {
+    const Texture* texture = nullptr;
+    gpu::Rect rect{};
+    std::uint32_t level = 0;
+    std::uint32_t layer = 0;
+};
+TexturePart PartOf(State& state, Address texture, Address view, Address region, bool same_format,
+                   std::string_view function) {
+    TexturePart part;
+    part.texture = &state.Get<Texture>(Kind::kTexture, texture, function);
+    const FormatInfo& format = FormatOf(part.texture->settings.format, function);
+    if (format.block != 1) {
+        Stop(std::format("{}: copies of compressed textures are not handled yet", function));
+    }
+    const ViewSettings chosen = view != 0 ? LoadView(view) : ViewSettings{};
+    if ((chosen.set & kViewFormat) != 0 && chosen.format != part.texture->settings.format) {
+        const FormatInfo& as = FormatOf(chosen.format, function);
+        if (same_format || as.block != 1 || as.bytes != format.bytes) {
+            Stop(std::format("{}: a view of format {} on a texture of format {} (texels of {} and {} bytes)", function,
+                             chosen.format, part.texture->settings.format, as.bytes, format.bytes));
+        }
+    }
+    if ((chosen.set & kViewDepthStencilMode) != 0) {
+        Stop(std::format("{}: a view with a depth-stencil mode", function));
+    }
+    part.level = (chosen.set & kViewLevels) != 0 ? chosen.base_level : 0U;
+    const std::uint32_t base_layer = (chosen.set & kViewLayers) != 0 ? chosen.base_layer : 0U;
+    const auto where = Load<CopyRegion>(region);
+    const std::uint32_t level_width = std::max(part.texture->settings.width >> std::min(part.level, 31U), 1U);
+    const std::uint32_t level_height = std::max(part.texture->settings.height >> std::min(part.level, 31U), 1U);
+    const std::uint32_t layers = part.texture->gpu->desc().layers;
+    if (where.x < 0 || where.y < 0 || where.z < 0 || where.width <= 0 || where.height <= 0 || where.depth != 1 ||
+        where.x + std::int64_t{where.width} > std::int64_t{level_width} ||
+        where.y + std::int64_t{where.height} > std::int64_t{level_height} ||
+        part.level >= part.texture->gpu->desc().levels || base_layer + std::int64_t{where.z} >= std::int64_t{layers}) {
+        Stop(
+            std::format("{}: a region of {} x {} x {} at ({}, {}, {}) of level {} ({} x {}), from layer {}, of a "
+                        "texture of {} levels and {} layers",
+                        function, where.width, where.height, where.depth, where.x, where.y, where.z, part.level,
+                        level_width, level_height, base_layer, part.texture->gpu->desc().levels, layers));
+    }
+    part.layer = base_layer + static_cast<std::uint32_t>(where.z);
+    part.rect = {.x = static_cast<std::uint32_t>(where.x),
+                 .y = static_cast<std::uint32_t>(where.y),
+                 .width = static_cast<std::uint32_t>(where.width),
+                 .height = static_cast<std::uint32_t>(where.height)};
+    return part;
+}
+
+// Copies a region of one texture to a region of another, scaling and converting as a blit: each a
+// part of its texture (PartOf; a view's format must be the texture's, as a blit converts between
+// formats). NVN_COPY_FLAGS_LINEAR_FILTER_BIT (1) filters linearly; NVN_COPY_FLAGS_MIRROR_Y_BIT (8)
+// lands the source's rows in the opposite order (docs/notes/nvn-abi.md); no other flag is handled.
 void CommandBufferCopyTextureToTexture(Nvn& nvn, Address buffer, Address source, Address source_view,
                                        Address source_region, Address destination, Address destination_view,
                                        Address destination_region, std::int32_t flags) {
     constexpr std::string_view kFunction = "nvnCommandBufferCopyTextureToTexture";
     constexpr std::int32_t kLinearFilter = 1;
+    constexpr std::int32_t kMirrorY = 8;
     const Lock lock(StateOf(nvn).mutex);
     State& state = StateOf(nvn);
     gpu::CommandList& list = Recording(state, buffer, kFunction);
-    if ((flags & ~kLinearFilter) != 0) {
+    if ((flags & ~(kLinearFilter | kMirrorY)) != 0) {
         Stop(std::format("{}: copy flags {:#x} are not handled yet", kFunction, flags));
     }
-    const Texture& from = state.Get<Texture>(Kind::kTexture, source, kFunction);
-    const Texture& to = state.Get<Texture>(Kind::kTexture, destination, kFunction);
-    RequireWholeTexture(from.settings, source_view, kFunction);
-    RequireWholeTexture(to.settings, destination_view, kFunction);
-    if (FormatOf(from.settings.format, kFunction).block != 1 || FormatOf(to.settings.format, kFunction).block != 1) {
-        Stop(std::format("{}: copies of compressed textures are not handled yet", kFunction));
-    }
-    list.commands.emplace_back(gpu::BlitTexture{.source = from.gpu,
-                                                .from = RegionRect(from.settings, source_region, kFunction),
-                                                .destination = to.gpu,
-                                                .to = RegionRect(to.settings, destination_region, kFunction),
-                                                .linear = (flags & kLinearFilter) != 0});
+    const TexturePart from = PartOf(state, source, source_view, source_region, true, kFunction);
+    const TexturePart to = PartOf(state, destination, destination_view, destination_region, true, kFunction);
+    list.commands.emplace_back(gpu::BlitTexture{.source = from.texture->gpu,
+                                                .from = from.rect,
+                                                .destination = to.texture->gpu,
+                                                .to = to.rect,
+                                                .linear = (flags & kLinearFilter) != 0,
+                                                .from_level = from.level,
+                                                .from_layer = from.layer,
+                                                .to_level = to.level,
+                                                .to_layer = to.layer,
+                                                .mirror_y = (flags & kMirrorY) != 0});
 }
 // The command buffer's copy strides: the buffer side of the copies between buffers and textures
 // recorded after, rows (and images) that many bytes apart; 0 packs them.
@@ -2904,12 +2961,9 @@ std::int64_t CommandBufferGetCopyImageStride(Nvn& nvn, Address buffer) {
         .copy_image_stride;
 }
 
-// A copy between a buffer and a region of a texture (one image, whole texels): the texture, the
-// rectangle in one of its levels and layers, and the buffer's rows as texels apart (0: packed),
-// from the command buffer's row stride, which must hold whole texels and at least a row. A view
-// picks the level, and the first layer, to which the region's z adds (a 2D array's or cube's); a
-// view's format must be one of the same bytes a texel (the copy moves bytes), and its swizzle and
-// target change nothing a copy does.
+// A copy between a buffer and a part of a texture (PartOf), and the buffer's rows as texels apart
+// (0: packed), from the command buffer's row stride, which must hold whole texels and at least a
+// row.
 struct BufferCopy {
     const Texture* texture = nullptr;
     gpu::Rect rect{};
@@ -2924,44 +2978,9 @@ BufferCopy BufferCopyOf(State& state, Address commands, Address texture, Address
     if (flags != 0) {
         Stop(std::format("{}: copy flags ({:#x}) are not handled yet", function, flags));
     }
-    BufferCopy copy;
-    copy.texture = &state.Get<Texture>(Kind::kTexture, texture, function);
+    const TexturePart part = PartOf(state, texture, view, region, false, function);
+    BufferCopy copy{.texture = part.texture, .rect = part.rect, .level = part.level, .layer = part.layer};
     const FormatInfo& format = FormatOf(copy.texture->settings.format, function);
-    if (format.block != 1) {
-        Stop(std::format("{}: copies of compressed textures are not handled yet", function));
-    }
-    const ViewSettings chosen = view != 0 ? LoadView(view) : ViewSettings{};
-    if ((chosen.set & kViewFormat) != 0) {
-        const FormatInfo& as = FormatOf(chosen.format, function);
-        if (as.block != 1 || as.bytes != format.bytes) {
-            Stop(std::format("{}: a view of format {} on a texture of format {} (texels of {} and {} bytes)", function,
-                             chosen.format, copy.texture->settings.format, as.bytes, format.bytes));
-        }
-    }
-    if ((chosen.set & kViewDepthStencilMode) != 0) {
-        Stop(std::format("{}: a view with a depth-stencil mode", function));
-    }
-    copy.level = (chosen.set & kViewLevels) != 0 ? chosen.base_level : 0U;
-    const std::uint32_t base_layer = (chosen.set & kViewLayers) != 0 ? chosen.base_layer : 0U;
-    const auto where = Load<CopyRegion>(region);
-    const std::uint32_t level_width = std::max(copy.texture->settings.width >> std::min(copy.level, 31U), 1U);
-    const std::uint32_t level_height = std::max(copy.texture->settings.height >> std::min(copy.level, 31U), 1U);
-    const std::uint32_t layers = copy.texture->gpu->desc().layers;
-    if (where.x < 0 || where.y < 0 || where.z < 0 || where.width <= 0 || where.height <= 0 || where.depth != 1 ||
-        where.x + std::int64_t{where.width} > std::int64_t{level_width} ||
-        where.y + std::int64_t{where.height} > std::int64_t{level_height} ||
-        copy.level >= copy.texture->gpu->desc().levels || base_layer + std::int64_t{where.z} >= std::int64_t{layers}) {
-        Stop(
-            std::format("{}: a region of {} x {} x {} at ({}, {}, {}) of level {} ({} x {}), from layer {}, of a "
-                        "texture of {} levels and {} layers",
-                        function, where.width, where.height, where.depth, where.x, where.y, where.z, copy.level,
-                        level_width, level_height, base_layer, copy.texture->gpu->desc().levels, layers));
-    }
-    copy.layer = base_layer + static_cast<std::uint32_t>(where.z);
-    copy.rect = {.x = static_cast<std::uint32_t>(where.x),
-                 .y = static_cast<std::uint32_t>(where.y),
-                 .width = static_cast<std::uint32_t>(where.width),
-                 .height = static_cast<std::uint32_t>(where.height)};
     const std::uint64_t row_bytes = std::uint64_t{format.bytes} * copy.rect.width;
     const auto stride = static_cast<std::uint64_t>(recording.copy_row_stride);
     if (stride != 0 && (stride % format.bytes != 0 || stride < row_bytes || stride / format.bytes > 0xFFFF'FFFFU)) {

@@ -367,7 +367,9 @@ Pending confirmation, each checked against the first game that relies on it:
   seen only as 3D, as a texture or an image. The packaged layout's other bytes are not read.
 - `NVNcounterType` `TIMESTAMP` = 0, `SAMPLES_PASSED` = 1: a report is 16 bytes, the counter's value
   then a timestamp; Biwa writes 0 for both until it counts them. `NVN_COPY_FLAGS_LINEAR_FILTER_BIT`
-  = 1 (copies between textures scale and convert as blits). Shader scratch memory is checked, not
+  = 1 (copies between textures scale and convert as blits), `NVN_COPY_FLAGS_MIRROR_Y_BIT` = 8: a
+  retail game copies a texture with flag 8 where, for its other kind of object, it turns the
+  region's y into height − y − rows itself and copies with no flags. Shader scratch memory is checked, not
   used: Biwa's shaders spill into their own.
 - `NVNcopyRegion`: x, y, z offsets, then width, height, depth, as `int`s; a copy to a buffer packs
   rows (width × 4 bytes for RGBA8) when the game set no row stride.

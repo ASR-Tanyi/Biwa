@@ -430,13 +430,19 @@ struct Rect {
     std::uint32_t height = 0;
 };
 // Copies a rectangle of one texture into a rectangle of another, scaling it (sampling the
-// nearest texel, or filtering linearly) and converting between their formats.
+// nearest texel, or filtering linearly) and converting between their formats; each rectangle is
+// in a level and layer of its texture. Mirrored in y, the source's rows land in the opposite order.
 struct BlitTexture {
     std::shared_ptr<Texture> source{};
     Rect from{};
     std::shared_ptr<Texture> destination{};
     Rect to{};
     bool linear = false;
+    std::uint32_t from_level = 0;
+    std::uint32_t from_layer = 0;
+    std::uint32_t to_level = 0;
+    std::uint32_t to_layer = 0;
+    bool mirror_y = false;
 };
 // Orders everything before it before everything after it.
 struct Barrier {};

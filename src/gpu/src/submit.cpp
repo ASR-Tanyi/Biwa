@@ -684,21 +684,35 @@ class Translator {
     }
 
     Status Do(const BlitTexture& blit, int /*depth*/) {
-        const auto inside = [](const Rect& rect, const TextureDesc& desc) {
-            return rect.width != 0 && rect.height != 0 && rect.x <= desc.width && rect.width <= desc.width - rect.x &&
-                   rect.y <= desc.height && rect.height <= desc.height - rect.y;
+        // Inside a level and layer of the texture.
+        const auto inside = [](const Rect& rect, const TextureDesc& desc, std::uint32_t level, std::uint32_t layer) {
+            if (level >= desc.levels || layer >= desc.layers) {
+                return false;
+            }
+            const std::uint32_t width = std::max(desc.width >> level, 1U);
+            const std::uint32_t height = std::max(desc.height >> level, 1U);
+            return rect.width != 0 && rect.height != 0 && rect.x <= width && rect.width <= width - rect.x &&
+                   rect.y <= height && rect.height <= height - rect.y;
         };
-        if (!inside(blit.from, blit.source->desc()) || !inside(blit.to, blit.destination->desc())) {
+        if (!inside(blit.from, blit.source->desc(), blit.from_level, blit.from_layer) ||
+            !inside(blit.to, blit.destination->desc(), blit.to_level, blit.to_layer)) {
             return Fail(Errc::kInvalidArgument,
-                        std::format("a blit of {} x {} at ({}, {}) to {} x {} at ({}, {}) outside its textures",
-                                    blit.from.width, blit.from.height, blit.from.x, blit.from.y, blit.to.width,
-                                    blit.to.height, blit.to.x, blit.to.y));
+                        std::format("a blit of {} x {} at ({}, {}) of level {}, layer {} to {} x {} at ({}, {}) of "
+                                    "level {}, layer {} outside its textures",
+                                    blit.from.width, blit.from.height, blit.from.x, blit.from.y, blit.from_level,
+                                    blit.from_layer, blit.to.width, blit.to.height, blit.to.x, blit.to.y, blit.to_level,
+                                    blit.to_layer));
         }
         if (blit.source == blit.destination) {
             return Fail(Errc::kUnsupported, "a blit within one texture");
         }
         if (blit.source->desc().format == Format::kDepth24Stencil8 ||
             blit.destination->desc().format == Format::kDepth24Stencil8) {
+            if (blit.from_level != 0 || blit.from_layer != 0 || blit.to_level != 0 || blit.to_layer != 0 ||
+                blit.mirror_y) {
+                return Fail(Errc::kUnsupported,
+                            "a blit of depth-stencil textures of a level or layer but the first, or mirrored");
+            }
             return CopyDepthStencil(blit);
         }
         Result<TextureBacking*> source = ColorImageOf(impl_.core, *blit.source);
@@ -719,10 +733,19 @@ class Translator {
                 VkOffset3D{static_cast<std::int32_t>(rect.x + rect.width),
                            static_cast<std::int32_t>(rect.y + rect.height), 1}};
         };
-        const VkImageSubresourceLayers layers{.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1};
-        VkImageBlit region{.srcSubresource = layers, .dstSubresource = layers};
+        VkImageBlit region{.srcSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                              .mipLevel = blit.from_level,
+                                              .baseArrayLayer = blit.from_layer,
+                                              .layerCount = 1},
+                           .dstSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                              .mipLevel = blit.to_level,
+                                              .baseArrayLayer = blit.to_layer,
+                                              .layerCount = 1}};
         std::ranges::copy(corners(blit.from), std::begin(region.srcOffsets));
         std::ranges::copy(corners(blit.to), std::begin(region.dstOffsets));
+        if (blit.mirror_y) {  // the source's rows from its last: a blit reverses what it reads backwards
+            std::swap(region.srcOffsets[0].y, region.srcOffsets[1].y);
+        }
         vk_.vkCmdBlitImage(commands_, (*source)->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (*destination)->image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
                            blit.linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
