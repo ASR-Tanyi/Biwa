@@ -225,15 +225,21 @@ struct SamplerDesc {
 class Pool {
    public:
     explicit Pool(std::span<std::byte> storage) : storage_(storage) {}
-    // A pool of `size` zero bytes of its own (the device's, as the frames it presents).
-    explicit Pool(std::size_t size) : owned_(size), storage_(owned_) {}
+    // A pool of `size` zero bytes of its own (the device's, as the frames it presents). One the
+    // device's alone (`device_only`) starts as those zeros and is then written only by commands
+    // (UpdateBuffer, shaders, copies), in the GPU's order: what the host holds is never copied to
+    // it again, nor its bytes back, so a submission naming it need not wait for the last.
+    explicit Pool(std::size_t size, bool device_only = false)
+        : owned_(size), storage_(owned_), device_only_(device_only) {}
     [[nodiscard]] std::span<std::byte> storage() const { return storage_; }
+    [[nodiscard]] bool device_only() const { return device_only_; }
 
     std::unique_ptr<Backing> backing;  // the device's; only the device touches it
 
    private:
     std::vector<std::byte> owned_;
     std::span<std::byte> storage_;
+    bool device_only_ = false;
 };
 
 enum class Stage : std::uint8_t {

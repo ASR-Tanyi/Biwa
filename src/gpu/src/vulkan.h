@@ -111,6 +111,7 @@ struct PoolBacking final : Backing {
     std::byte* mapped = nullptr;
     bool imported = false;       // the pool's own memory: `mapped` is its storage, and nothing is copied
     std::uint64_t last_use = 0;  // the last submission that named it
+    bool filled = false;         // a device-only pool's (Pool::device_only): its first bytes copied in
     ~PoolBacking() override;
 };
 

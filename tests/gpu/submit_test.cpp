@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -252,6 +253,24 @@ TEST_F(SubmitTest, CopiesBackOnlyWhatTheGpuWrote) {
     Finish(number);
     EXPECT_EQ(std::memcmp(storage_.data() + 0x40, data.data(), data.size()), 0);
     EXPECT_EQ(storage_[0x48], std::byte{0x22});
+}
+
+// A pool of the device's alone: its zeros copied in once, then only what commands write, kept
+// between submissions; the host's bytes are never copied to it again, nor its bytes back.
+TEST_F(SubmitTest, KeepsADeviceOnlyPoolOnTheDevice) {
+    const auto own = std::make_shared<Pool>(0x100, true);
+    const std::vector<std::byte> first = {std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
+    const std::vector<std::byte> second = {std::byte{5}, std::byte{6}, std::byte{7}, std::byte{8}};
+    Finish(Submit({List({UpdateBuffer{.pool = own, .offset = 0, .data = first}})}));
+    const std::uint64_t copied = device_->stats().pool_bytes_in;
+    Finish(Submit({List({UpdateBuffer{.pool = own, .offset = 4, .data = second}})}));
+    EXPECT_EQ(device_->stats().pool_bytes_in, copied);  // not copied in again
+    Finish(Submit({List(
+        {CopyBufferToTexture{.pool = own, .offset = 0, .texture = texture_, .width = 2, .height = 1},
+         CopyTextureToBuffer{.texture = texture_, .width = 2, .height = 1, .pool = pool_, .offset = kReadback}})}));
+    EXPECT_EQ(std::memcmp(storage_.data() + kReadback, first.data(), first.size()), 0);
+    EXPECT_EQ(std::memcmp(storage_.data() + kReadback + 4, second.data(), second.size()), 0);
+    EXPECT_TRUE(std::ranges::all_of(own->storage(), [](std::byte b) { return b == std::byte{0}; }));
 }
 
 // Lists that call lists, several lists in one submission, render targets set in one submission and

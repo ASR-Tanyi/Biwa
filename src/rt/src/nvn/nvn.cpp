@@ -155,7 +155,7 @@ State::PoolOffset State::PoolAt(std::uint64_t address, std::uint64_t size, std::
 std::shared_ptr<gpu::Pool> State::DriverPool(gpu::Stage stage) {
     std::shared_ptr<gpu::Pool>& pool = driver_pools.at(static_cast<std::size_t>(stage));
     if (!pool) {
-        pool = std::make_shared<gpu::Pool>(kDriverConstantsSize);
+        pool = std::make_shared<gpu::Pool>(kDriverConstantsSize, true);  // written only by UpdateBuffer
     }
     return pool;
 }

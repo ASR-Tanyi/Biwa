@@ -303,7 +303,7 @@ Result<PoolBacking*> BufferOf(const std::shared_ptr<Core>& core, Pool& pool) {
         }
         return backing;
     }
-    if (std::unique_ptr<PoolBacking> imported = ImportPool(core, pool)) {
+    if (std::unique_ptr<PoolBacking> imported = pool.device_only() ? nullptr : ImportPool(core, pool)) {
         PoolBacking* const made = imported.get();
         pool.backing = std::move(imported);
         return made;
@@ -2349,7 +2349,9 @@ void Device::Impl::Retire(std::uint64_t completed) {
             if (write.red_and_blue_swapped) {
                 SwapRedAndBlue(std::span(buffer.mapped + write.offset, write.size));
             }
-            if (!buffer.imported) {  // an imported pool's bytes are where the device wrote them
+            // An imported pool's bytes are where the device wrote them; a device-only pool's stay the
+            // device's.
+            if (!buffer.imported && !write.pool->device_only()) {
                 std::memcpy(write.pool->storage().data() + write.offset, buffer.mapped + write.offset, write.size);
                 stats.bytes_back += write.size;
             }
@@ -2420,7 +2422,7 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
             return std::unexpected(std::move(buffer).error());
         }
         buffers.push_back(*buffer);
-        if (!(*buffer)->imported) {
+        if (!(*buffer)->imported && !pool->device_only()) {
             wait_for = std::max(wait_for, (*buffer)->last_use);
         }
     }
@@ -2440,9 +2442,10 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
     const auto copying = std::chrono::steady_clock::now();
     for (Pool* const pool : pools) {
         auto& buffer = static_cast<PoolBacking&>(*pool->backing);
-        if (!buffer.imported) {
+        if (!buffer.imported && (!pool->device_only() || !buffer.filled)) {
             std::memcpy(buffer.mapped, pool->storage().data(), pool->storage().size());
             impl.stats.pool_bytes_in += pool->storage().size();
+            buffer.filled = true;
         }
     }
     impl.stats.pool_copy_ns += Nanoseconds(std::chrono::steady_clock::now() - copying);
