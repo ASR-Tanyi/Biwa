@@ -68,8 +68,10 @@ FetchContent_MakeAvailable(capstone)
 # (src/window). Built static, with only what that needs: video, events, the Vulkan surface, the
 # software renderer (the editor's), joysticks with SDL's game controller mappings (XInput, RawInput,
 # Windows.Gaming.Input and HIDAPI's drivers on Windows; the virtual joystick tests use) and audio; no
-# haptics. Audio on Windows through WASAPI (WinMM as SDL's fallback). On Linux, where Biwa only runs
-# tests, just the offscreen and dummy video drivers and the dummy audio driver.
+# haptics. Audio on Windows through WASAPI (WinMM as SDL's fallback). On Linux, besides the offscreen
+# and dummy drivers tests use: X11 for the window (Wayland desktops run it through XWayland), and
+# PulseAudio (which PipeWire desktops serve too) or ALSA for sound, each loaded when the game starts
+# (SDL's *_SHARED defaults), so a machine without them still runs Biwa, windowless and silent.
 FetchContent_Declare(sdl2
     URL https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
     URL_HASH SHA256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
@@ -96,9 +98,11 @@ set(SDL_HIDAPI_LIBUSB OFF CACHE BOOL "" FORCE)
 set(SDL_AUDIO ON CACHE BOOL "" FORCE)
 set(SDL_DISKAUDIO OFF CACHE BOOL "" FORCE)
 if(NOT WIN32)
-    foreach(driver X11 WAYLAND KMSDRM VIVANTE RPI
-            ALSA JACK ESD PIPEWIRE PULSEAUDIO ARTS NAS SNDIO OSS FUSIONSOUND LIBSAMPLERATE LIBUDEV)
+    foreach(driver WAYLAND KMSDRM VIVANTE RPI JACK ESD PIPEWIRE ARTS NAS SNDIO OSS FUSIONSOUND LIBSAMPLERATE LIBUDEV)
         set(SDL_${driver} OFF CACHE BOOL "" FORCE)
+    endforeach()
+    foreach(driver X11 PULSEAUDIO ALSA)
+        set(SDL_${driver} ON CACHE BOOL "" FORCE)
     endforeach()
 endif()
 FetchContent_MakeAvailable(sdl2)

@@ -10,7 +10,7 @@ Run Switch games as native Windows x64 programs, built on the player's PC from t
 
 ## Non-goals
 
-- Platforms other than Windows x64. Linux x64 builds exist only to run tests.
+- Platforms other than Windows x64. Linux x64 builds run the tests, and run games as far as SDL gives them a window and sound there (X11; PulseAudio or ALSA), as a convenience: problems only Linux has are not worked on.
 - Switch 2 games (NVN2), online play, local wireless play.
 - Games that generate code at run time (JIT).
 - Running a game without a port, or covering services, NVN functions and audio features before a port's game needs them.
@@ -70,7 +70,7 @@ flowchart TB
 
 | Decision | Choice | Where |
 |---|---|---|
-| Target | Windows x64 only; Linux x64 builds for tests | [01](01-build-and-toolchain.md) |
+| Target | Windows x64; Linux x64 builds for tests, which also play games as SDL allows | [01](01-build-and-toolchain.md) |
 | Toolchain | CMake + Ninja, Clang (llvm-mingw, MinGW target with UCRT), PDB debug info | [01](01-build-and-toolchain.md) |
 | Games | One port per game (profile + hooks) on a general core; one executable per game | [10](10-game-bring-up.md) |
 | CPU | Static recompilation AArch64 → C; interpreter fallback; identity-mapped guest memory | [04](04-cpu-recompiler.md) |

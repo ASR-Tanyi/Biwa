@@ -38,6 +38,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build clang-18 lld-18 libclang-rt-18-dev libc++-18-dev libc++abi-18-dev
           sudo apt-get install -y libvulkan1 mesa-vulkan-drivers spirv-tools  # lavapipe and spirv-val for the GPU tests
+          sudo apt-get install -y libx11-dev libxext-dev libpulse-dev libasound2-dev  # SDL's window and sound on Linux
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-18 100
           sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-18 100
       - name: Lower ASLR entropy for ThreadSanitizer
@@ -89,6 +90,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build clang-18 libc++-18-dev libc++abi-18-dev
+          sudo apt-get install -y libx11-dev libxext-dev libpulse-dev libasound2-dev  # SDL's window and sound on Linux
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-18 100
           sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-18 100
           python3 -m venv /opt/lint
