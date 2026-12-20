@@ -873,20 +873,30 @@ TEST_F(ShadowTest, ComparesWithItsOwnDepthTarget) {
     }
 }
 
-TEST_F(ShadowTest, RefusesSamplesThatDoNotMatchTheirSampler) {
+// Whether a sample compares is the shader's: a plain sample through a sampler that compares reads
+// the depth as a plain one does; a comparison through a sampler that does not compares with
+// LESS_OR_EQUAL, and through a view of the stencil compares with the depth. A comparison of a
+// texture with no depth is refused.
+TEST_F(ShadowTest, SamplesAsTheShaderSaysWhateverIsBound) {
     const auto depth = std::make_shared<Texture>(
         TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
-    const auto refused = [&](const BindTexture& bind) {
+    const auto pixel = [&](const BindTexture& bind) -> std::optional<std::uint32_t> {
         const biwa::Result<std::uint64_t> number = Draw(bind, Cleared(depth));
-        return number ? std::string("submitted") : number.error().message();
+        EXPECT_TRUE(number) << number.error();
+        return number ? std::optional(Pixel(5, 5)) : std::nullopt;
     };
-    // The fixture's plain sample, through a sampler that compares.
-    EXPECT_EQ(refused(Shadow(depth)), "a sampler that compares for a sample that does not");
-    program_ = Comparing(0.25F);
-    ASSERT_TRUE(program_);
-    EXPECT_EQ(refused(Nearest(depth)), "a shadow sample with a sampler that does not compare");
-    EXPECT_EQ(refused(Shadow(PatternTexture(kSize, kSize, 1))), "a shadow sample of a texture with no depth");
-    EXPECT_EQ(refused(Shadow(depth, {.stencil = true})), "a shadow sample of a depth-stencil texture's stencil");
+    const std::optional<std::uint32_t> plain = pixel(Nearest(depth));
+    ASSERT_TRUE(plain);
+    EXPECT_EQ(pixel(Shadow(depth)), plain);
+    for (const auto& [reference, red] : {std::pair{0.25F, 0xFFU}, std::pair{0.5F, 0xFFU}, std::pair{0.75F, 0x00U}}) {
+        program_ = Comparing(reference);
+        ASSERT_TRUE(program_);
+        EXPECT_EQ(pixel(Nearest(depth)), 0xFF00'0000U | red) << reference;
+        EXPECT_EQ(pixel(Nearest(depth, {.stencil = true})), 0xFF00'0000U | red) << reference;
+    }
+    const biwa::Result<std::uint64_t> number = Draw(Shadow(PatternTexture(kSize, kSize, 1)), Cleared(depth));
+    ASSERT_FALSE(number);
+    EXPECT_EQ(number.error().message(), "a shadow sample of a texture with no depth");
 }
 
 // A depth-stencil texture's stencil, through a view of it: sampled as the unsigned integers it is

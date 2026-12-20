@@ -64,7 +64,8 @@ storage buffers); the recompiler reports them as storage buffers marked uniform,
 fails.
 
 Shadow samples (TEX.DC and the like, P6.5) are reported with their texture marked `depth`: a draw
-must bind a depth texture there with a sampler that compares.
+must bind a texture with a depth there, which the sample compares with whatever the sampler says
+([06](06-gpu-nvn-vulkan.md)).
 
 Textures in an unsigned integer format (so far a depth-stencil texture's stencil, through a view of
 it) are sampled as unsigned integers, and the shader gets their bits as the GPU's registers hold
