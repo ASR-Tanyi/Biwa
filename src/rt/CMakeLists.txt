@@ -8,6 +8,7 @@ biwa_add_module(rt LAYER 4
     SOURCES src/address_space.cpp src/audio.cpp src/before_exit.cpp src/coverage.cpp src/dispatch.cpp src/game.cpp src/handles.cpp
             src/hipc.cpp src/ipc.cpp
             src/kernel.cpp src/kernel_memory.cpp src/loader.cpp src/memory_map.cpp src/movie.cpp src/report.cpp
+            src/video.cpp
             src/nvn/functions.cpp src/nvn/nvn.cpp
             src/services/acc.cpp src/services/am.cpp src/services/aoc.cpp src/services/apm.cpp
             src/services/audio_dsp.cpp src/services/audout.cpp src/services/audren.cpp
@@ -17,7 +18,7 @@ biwa_add_module(rt LAYER 4
             src/services/registry.cpp src/services/set.cpp src/services/sm.cpp src/services/test.cpp
             src/services/time.cpp src/services/vi.cpp
     DEPS core a64 platform shader window gpu
-    LIBS opus)
+    LIBS opus biwa_vpx)
 
 # The data the runtime carries in itself (src/embedded.h): the shared fonts' stand-in.
 set(biwa_standard_font_source ${CMAKE_CURRENT_BINARY_DIR}/embedded/standard_font.cpp)
@@ -49,7 +50,7 @@ set(biwa_runtime_lines "")
 foreach(flag IN LISTS biwa_runtime_flags)
     string(APPEND biwa_runtime_lines "${flag}\n")
 endforeach()
-foreach(library biwa_rt opus biwa_gpu biwa_yuzu_astc biwa_shader biwa_yuzu_shader biwa_sirit fmt boost_container
+foreach(library biwa_rt opus biwa_vpx biwa_gpu biwa_yuzu_astc biwa_shader biwa_yuzu_shader biwa_sirit fmt boost_container
                 biwa_volk biwa_window biwa_imgui SDL2-static biwa_platform biwa_a64 biwa_core MbedTLS::mbedcrypto everest p256m)
     if(TARGET ${library})
         string(APPEND biwa_runtime_lines "\"$<TARGET_LINKER_FILE:${library}>\"\n")

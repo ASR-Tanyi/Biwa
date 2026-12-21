@@ -22,7 +22,7 @@
 | fmt | Formatting inside the ported shader recompiler, and logging | MIT |
 | Boost (Container, Intrusive) | Used by the ported shader recompiler; may be replaced with std / own containers during the port | BSL-1.0 |
 | libopus 1.5.2 | `hwopus` (Opus decoding service); built static, the library only, without the 1.5 deep-learning extensions | BSD-3-Clause |
-| libvpx | VP9 movies, for games that decode VP9 through a path Biwa implements ([08](08-audio-input-media.md)) | BSD-3-Clause |
+| libvpx 1.17.0 | VP9 movies, for games that decode VP9 through a path Biwa implements ([08](08-audio-input-media.md)); its VP9 decoder only, built from its source without its configure script or assembly (`third_party/libvpx/UPSTREAM.md`) | BSD-3-Clause |
 | DejaVu Sans 2.37 | The runtime's stand-in for the console's shared fonts (`pl:u`), carried in the runtime's code. Its licence notice must go with any binary Biwa packages | Bitstream Vera Fonts licence (DejaVu changes public domain) |
 | SDL 2 | The game's window, its Vulkan surface, the keyboard, mouse and game controllers read as the players' controllers, and the audio device (`src/window`); built static with video, events, joysticks and game controllers (XInput, RawInput, Windows.Gaming.Input and HIDAPI's drivers), the software renderer (the key-map editor's) and audio; on Linux, X11 for the window and PulseAudio or ALSA for sound, each loaded when the game starts, so a machine without them runs a game windowless and silent | Zlib |
 | Dear ImGui 1.93.1 | The key-map editor's window (`src/window`), with its SDL 2 and SDL_Renderer 2 backends; built static without its Win32 functions | MIT |

@@ -32,6 +32,7 @@ include(BiwaTidy)
 include(Dependencies)
 
 add_subdirectory(third_party/yuzu)
+add_subdirectory(third_party/libvpx)
 
 add_subdirectory(src)
 

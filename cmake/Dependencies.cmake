@@ -193,6 +193,18 @@ add_library(biwa_volk STATIC ${volk_SOURCE_DIR}/volk.c)
 target_include_directories(biwa_volk SYSTEM PUBLIC ${volk_SOURCE_DIR})
 target_link_libraries(biwa_volk PUBLIC biwa_vulkan_headers ${CMAKE_DL_LIBS})
 
+# libvpx 1.17.0: the VP9 decoder, for movies (src/rt). It publishes no release files either. Its own
+# build (configure, make) is not used: third_party/libvpx builds the decoder from this source.
+FetchContent_Declare(libvpx
+    GIT_REPOSITORY https://github.com/webmproject/libvpx.git
+    GIT_TAG v1.17.0
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR none
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+FetchContent_MakeAvailable(libvpx)
+biwa_check_commit(libvpx 6df3ec34557879fff673706f4a1d9fbd0f3a6f0e)
+
 # The ported shader recompiler's dependencies (third_party/yuzu/UPSTREAM.md): fmt 12.1.0, Boost's
 # Container and Intrusive libraries (1.84.0, from the full release: Boost's CMake builds only those
 # two and what they need), and sirit, its SPIR-V emitter, with the SPIRV-Headers commit sirit pins.
