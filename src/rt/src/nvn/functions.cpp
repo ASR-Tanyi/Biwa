@@ -3843,13 +3843,19 @@ constexpr auto kFunctions = std::to_array<Function>({
 
 std::span<const Function> Functions() { return kFunctions; }
 
-Result<gpu::TextureDesc> TextureDescOf(Nvn& nvn, std::uint64_t texture) {
+Result<TextureFacts> TextureFactsOf(Nvn& nvn, std::uint64_t texture) {
     const Lock lock(StateOf(nvn).mutex);
-    const Texture* found = StateOf(nvn).Find<Texture>(Kind::kTexture, texture);
+    State& state = StateOf(nvn);
+    const Texture* found = state.Find<Texture>(Kind::kTexture, texture);
     if (found == nullptr || !found->gpu) {
         return Failf(Errc::kNotFound, "{:#x} is not an initialized NVNtexture", texture);
     }
-    return found->gpu->desc();
+    const MemoryPool* pool = state.Find<MemoryPool>(Kind::kMemoryPool, found->settings.pool);
+    const std::uint64_t end = pool != nullptr ? pool->storage + pool->size : found->address;
+    return TextureFacts{.desc = found->gpu->desc(),
+                        .storage = found->address,
+                        .pitch = found->gpu->storage() ? found->gpu->storage()->pitch : 0U,
+                        .room = end > found->address ? end - found->address : 0};
 }
 
 Status WriteTexture(Nvn& nvn, std::uint64_t texture, std::vector<std::byte> texels, std::uint32_t row_length,

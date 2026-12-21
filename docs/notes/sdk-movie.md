@@ -63,10 +63,14 @@ decodes with libvpx (`rt::video::Vp9Decoder`):
   tiles and rows of a frame); the frame it shows becomes an output at the buffer's time, and the
   output event is signalled. The end-of-stream flag queues the end after it. A frame libvpx cannot
   decode ends the stream (the player then ends the movie rather than waits).
-- `GetOutputBuffer` writes the frame into the game's texture, converted to its format (RGBA8 from
-  BT.709's limited range; R8 as the NV12 bytes), with a copy on the GPU in submission order
-  (`nvn::WriteTexture`); `GetOutputBufferFormat` reports the frame's size with the NV12 keys for a
-  stride of its width.
+- `GetOutputBuffer` puts the frame in the game's texture. The SDK reports NV12 keys for it (the
+  chroma below the luma, the texture's stride apart), so in a linear R8 texture the NV12 planes go
+  into its memory that way, past its own rows if need be, where it and any texture over the same
+  memory read them. Any other texture gets the frame converted to its format (RGBA8 from BT.709's
+  limited range; R8 as the NV12 rows) with a copy on the GPU in submission order
+  (`nvn::WriteTexture`). The runtime says once which kind of texture the frames go into.
+  `GetOutputBufferFormat` reports the frame's size and the NV12 keys for the last texture's stride
+  (the frame's width before any).
 - Flush, Stop and Reset drop what is in flight; decoding starts again at the next key frame.
 
 Every other decoder ends at once: started, its one output buffer is the end of its stream (index 0,

@@ -26,11 +26,16 @@ struct Host {
     // `size` bytes of guest memory the guest may read and write, kept for the run (the input
     // buffers); by default the installed kernel's (Kernel::MapRuntimeData).
     std::function<Result<std::uint64_t>(std::uint64_t size)> map_data;
-    // Shows a frame in the game's texture `texture` (an NVNtexture*); by default the installed
-    // NVN's, converted to the texture's format.
-    std::function<Status(std::uint64_t texture, const video::Frame& frame)> show;
+    // Shows a frame in the game's texture `texture` (an NVNtexture*): the stride of its NV12 planes
+    // there. By default the installed NVN's: a linear R8 texture's memory gets the NV12 planes, its
+    // pitch apart, as the SDK's decoder copies them; any other texture its texels, converted to its
+    // format and written on the GPU.
+    std::function<Result<std::uint32_t>(std::uint64_t texture, const video::Frame& frame)> show;
 };
 void SetHost(Host host);
+
+// The default host's `show`, with the installed NVN.
+Result<std::uint32_t> ShowInGameTexture(std::uint64_t texture, const video::Frame& frame);
 
 // A frame as the texels of a texture of `desc` (the default host's conversion): RGBA8 (either kind)
 // from BT.709's limited range, which VP9 movies use; R8 as the NV12 bytes themselves, as many rows

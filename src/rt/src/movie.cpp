@@ -94,6 +94,7 @@ struct Decoder {
     bool input_starved = false;  // the game asked for an input buffer and got none
     std::uint32_t width = 0;     // the last frame's
     std::uint32_t height = 0;
+    std::uint32_t stride = 0;  // the NV12 planes' stride in the game's texture, once one was shown
 
     [[nodiscard]] bool Decodes() const { return vp9 != nullptr; }
 };
@@ -279,30 +280,50 @@ void SetInts(BiwaCpu* c, std::uint64_t media, std::span<const std::pair<std::str
     c->x[0] = status;
 }
 
-Status ShowInNvn(std::uint64_t texture, const video::Frame& frame) {
+// The frame in the game's texture: in a linear R8 texture, the NV12 planes in its memory, its pitch
+// apart, the chroma's below the luma's, as the SDK's decoder copies them (its texture and any other
+// over the same memory, such as the chroma's, then read them); in any other, its texels written on
+// the GPU. Returns the planes' stride in the texture.
+Result<std::uint32_t> ShowInNvn(std::uint64_t texture, const video::Frame& frame) {
     nvn::Nvn* nvn = nvn::InstalledNvn();
     if (nvn == nullptr) {
         return Fail(Errc::kUnsupported, "no NVN to show a frame with");
     }
-    Result<gpu::TextureDesc> desc = nvn::TextureDescOf(*nvn, texture);
-    if (!desc) {
-        return std::unexpected(std::move(desc).error());
+    Result<nvn::TextureFacts> facts = nvn::TextureFactsOf(*nvn, texture);
+    if (!facts) {
+        return std::unexpected(std::move(facts).error());
     }
+    const gpu::TextureDesc& desc = facts->desc;
     // Called with the decoders' lock held: once for each kind of texture, what the frames go into.
-    static std::tuple<std::uint32_t, std::uint32_t, gpu::Format> told{};
-    if (const std::tuple kind{desc->width, desc->height, desc->format}; kind != told) {
+    static std::tuple<std::uint32_t, std::uint32_t, gpu::Format, std::uint32_t> told{};
+    if (const std::tuple kind{desc.width, desc.height, desc.format, facts->pitch}; kind != told) {
         told = kind;
-        Tell(std::format("{} x {} frames go into {} x {} textures of format {}", frame.width, frame.height, desc->width,
-                         desc->height, static_cast<int>(desc->format)));
+        Tell(
+            std::format("{} x {} frames go into {} x {} textures of format {} ({})", frame.width, frame.height,
+                        desc.width, desc.height, static_cast<int>(desc.format),
+                        facts->pitch != 0 ? std::format("linear, rows {} bytes apart", facts->pitch) : "block-linear"));
+    }
+    if (desc.format == gpu::Format::kR8Unorm && facts->pitch != 0) {
+        const std::uint32_t rows = frame.height + ((frame.height + 1) / 2);
+        if (facts->pitch < frame.stride || static_cast<std::uint64_t>(facts->pitch) * rows > facts->room) {
+            return Failf(Errc::kInvalidArgument, "a {} x {} frame does not fit rows {} bytes apart in {} bytes",
+                         frame.width, frame.height, facts->pitch, facts->room);
+        }
+        auto* out = static_cast<std::byte*>(sem_host(facts->storage));
+        for (std::size_t row = 0; row < rows; ++row) {
+            std::memcpy(out + (row * facts->pitch), frame.nv12.data() + (row * frame.stride), frame.stride);
+        }
+        return facts->pitch;
     }
     std::uint32_t rows = 0;
-    Result<std::vector<std::byte>> texels = FrameTexels(frame, *desc, rows);
+    Result<std::vector<std::byte>> texels = FrameTexels(frame, desc, rows);
     if (!texels) {
         return std::unexpected(std::move(texels).error());
     }
-    const std::uint32_t row_length = desc->format == gpu::Format::kR8Unorm ? frame.stride : frame.width;
-    return nvn::WriteTexture(*nvn, texture, std::move(*texels), row_length, std::min(row_length, desc->width),
-                             std::min(rows, desc->height));
+    const std::uint32_t row_length = desc.format == gpu::Format::kR8Unorm ? frame.stride : frame.width;
+    BIWA_RETURN_IF_ERROR(nvn::WriteTexture(*nvn, texture, std::move(*texels), row_length,
+                                           std::min(row_length, desc.width), std::min(rows, desc.height)));
+    return frame.stride;
 }
 
 Host DefaultHost() {
@@ -406,6 +427,10 @@ Result<std::vector<std::byte>> FrameTexels(const video::Frame& frame, const gpu:
         default:
             return Failf(Errc::kUnsupported, "a frame for a texture of format {}", static_cast<int>(desc.format));
     }
+}
+
+Result<std::uint32_t> ShowInGameTexture(std::uint64_t texture, const video::Frame& frame) {
+    return ShowInNvn(texture, frame);
 }
 
 void SetHost(Host host) {
@@ -645,39 +670,44 @@ void biwa_movie_decoder_get_output_buffer(BiwaCpu* c, uint64_t /*ret*/) {
             return movie::kBadParameter;
         }
         const std::uint64_t texture = movie::BufferData(buffer);
-        if (const biwa::Status shown = all.host.show(texture, *output->frame); !shown) {
+        if (const biwa::Result<std::uint32_t> shown = all.host.show(texture, *output->frame); shown) {
+            decoder.stride = *shown;
+        } else {
             movie::TellProblem(all, std::format("a frame is not shown: {}", shown.error().message()));
         }
         return movie::kOk;
     });
 }
 
-// GetOutputBufferFormat(int index, movie::MediaData*): the frame's size, and where its planes would
-// be in an NV12 texture of its width (the keys the SDK's decoder sets).
+// GetOutputBufferFormat(int index, movie::MediaData*): the frame's size, and where its planes are in
+// the game's texture (the keys the SDK's decoder sets): the stride of the last texture shown, or
+// the frame's own before one is.
 void biwa_movie_decoder_get_output_buffer_format(BiwaCpu* c, uint64_t /*ret*/) {
     const auto index = static_cast<std::int32_t>(c->x[1]);
     const std::uint64_t media = c->x[2];
-    std::optional<std::pair<std::uint32_t, std::uint32_t>> size;
+    std::optional<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>> size;
     movie::WithDecoder(c, [&](movie::Decoders&, movie::Decoder& decoder, movie::Signals&) {
         movie::Output* output = decoder.Decodes() ? movie::TakenOutput(decoder, index) : nullptr;
         if (media == 0 || output == nullptr || !output->frame) {
             return movie::kBadParameter;
         }
-        size.emplace(output->frame->width, output->frame->height);
+        size.emplace(output->frame->width, output->frame->height,
+                     decoder.stride != 0 ? decoder.stride : output->frame->stride);
         return movie::kOk;
     });
     if (size) {
-        const auto [width, height] = *size;
+        const auto [width, height, stride] = *size;
         const auto w = static_cast<std::int32_t>(width);
         const auto h = static_cast<std::int32_t>(height);
+        const auto s = static_cast<std::int32_t>(stride);
         const std::array<std::pair<std::string_view, std::int32_t>, 8> values = {{{"width", w},
                                                                                   {"height", h},
                                                                                   {"crop-width", w},
                                                                                   {"crop-height", h},
-                                                                                  {"nv12-y-stride", w},
-                                                                                  {"nv12-uv-stride", w},
+                                                                                  {"nv12-y-stride", s},
+                                                                                  {"nv12-uv-stride", s},
                                                                                   {"nv12-y-offset", 0},
-                                                                                  {"nv12-uv-offset", w * h}}};
+                                                                                  {"nv12-uv-offset", s * h}}};
         movie::SetInts(c, media, values);
     }
 }

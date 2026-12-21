@@ -51,17 +51,17 @@ class MovieTest : public testing::Test {
         g_ints.clear();
         biwa::rt::SetCode({.functions = functions_, .hooks = {}, .strict_fp = false});
         biwa::rt::SetReportGame({}, {}, symbols_);
-        biwa::rt::movie::SetHost({.map_data = [this](std::uint64_t size) -> biwa::Result<std::uint64_t> {
-                                      const std::uint64_t address = At(mapped_);
-                                      mapped_ += (size + 0xFFF) & ~std::uint64_t{0xFFF};
-                                      EXPECT_LE(mapped_, kMemory);
-                                      return address;
-                                  },
-                                  .show =
-                                      [this](std::uint64_t texture, const biwa::rt::video::Frame& frame) {
-                                          shown_.emplace_back(texture, frame);
-                                          return biwa::Status{};
-                                      }});
+        biwa::rt::movie::SetHost(
+            {.map_data = [this](std::uint64_t size) -> biwa::Result<std::uint64_t> {
+                 const std::uint64_t address = At(mapped_);
+                 mapped_ += (size + 0xFFF) & ~std::uint64_t{0xFFF};
+                 EXPECT_LE(mapped_, kMemory);
+                 return address;
+             },
+             .show = [this](std::uint64_t texture, const biwa::rt::video::Frame& frame) -> biwa::Result<std::uint32_t> {
+                 shown_.emplace_back(texture, frame);
+                 return std::uint32_t{128};  // a texture's pitch
+             }});
     }
     void TearDown() override {
         biwa::rt::movie::Forget();
@@ -161,7 +161,8 @@ TEST_F(MovieTest, DecodesVp9IntoTheGamesTextures) {
         EXPECT_EQ(Call(biwa_movie_decoder_get_output_buffer_format, {output, At(0xC0)}), 0U);
         EXPECT_EQ((g_ints[{At(0xC0), "width"}]), 64);
         EXPECT_EQ((g_ints[{At(0xC0), "height"}]), 48);
-        EXPECT_EQ((g_ints[{At(0xC0), "nv12-uv-offset"}]), 64 * 48);
+        EXPECT_EQ((g_ints[{At(0xC0), "nv12-y-stride"}]), 128);  // the texture's
+        EXPECT_EQ((g_ints[{At(0xC0), "nv12-uv-offset"}]), 128 * 48);
         EXPECT_EQ(Call(biwa_movie_decoder_release_output, {output}), 0U);
         EXPECT_EQ(Call(biwa_movie_decoder_release_output, {output}), kBadParameter);  // once
     }

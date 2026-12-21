@@ -35,6 +35,7 @@
 #include "biwa/rt/address_space.h"
 #include "biwa/rt/dispatch.h"
 #include "biwa/rt/kernel.h"
+#include "biwa/rt/movie.h"
 #include "nvn/adapter.h"
 #include "nvn/functions.h"
 #include "nvn/state.h"
@@ -1446,6 +1447,11 @@ TEST_F(NvnTest, LaysLinearTexturesOutInRows) {
     }
     EXPECT_EQ(storage->pitch, 0x40U);
     EXPECT_EQ(storage->offset, 0x1000U);
+    const biwa::Result<nvn::TextureFacts> facts = nvn::TextureFactsOf(*nvn_, texture);
+    ASSERT_TRUE(facts) << facts.error();
+    EXPECT_EQ(facts->storage, kPoolStorage + 0x1000);
+    EXPECT_EQ(facts->pitch, 0x40U);
+    EXPECT_EQ(facts->room, kPoolSize - 0x1000);
 
     // 3 x 2 texels at (5, 4), from rows 3 bytes apart: each row at its place in its row.
     const std::uint64_t region = At(0xB80);
@@ -1570,16 +1576,57 @@ TEST_F(NvnTest, StopsAtRecordingItDoesNotHandleYet) {
 }
 
 // Queues and syncs before anything is submitted, and what they refuse; none of it needs a device.
+// A movie's frame in a linear R8 texture: the NV12 planes in its memory, its pitch apart, the chroma
+// below the luma, past the texture's own rows if need be; a frame that does not fit its pool is
+// refused.
+TEST_F(NvnTest, ShowsAMoviesFrameInALinearTexturesMemory) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t builder = At(0x880);
+    Call("nvnTextureBuilderSetDevice", {builder, device});
+    Call("nvnTextureBuilderSetDefaults", {builder});
+    Call("nvnTextureBuilderSetFlags", {builder, 0x10});  // LINEAR
+    Call("nvnTextureBuilderSetFormat", {builder, 1});    // R8
+    Call("nvnTextureBuilderSetSize2D", {builder, 64, 48});
+    Call("nvnTextureBuilderSetStride", {builder, 0x80});
+    Call("nvnTextureBuilderSetStorage", {builder, pool, 0x1000});
+    const std::uint64_t texture = At(0xB00);
+    ASSERT_EQ(Call("nvnTextureInitialize", {texture, builder}), 1U);
+
+    biwa::rt::video::Frame frame{.width = 64, .height = 48, .stride = 64};
+    frame.nv12.resize(std::size_t{64} * 72);
+    for (std::size_t row = 0; row < 72; ++row) {
+        std::fill_n(frame.nv12.begin() + static_cast<std::ptrdiff_t>(row * 64), 64, static_cast<std::byte>(row));
+    }
+    const biwa::Result<std::uint32_t> stride = biwa::rt::movie::ShowInGameTexture(texture, frame);
+    ASSERT_TRUE(stride) << stride.error();
+    EXPECT_EQ(*stride, 0x80U);
+    const auto* const bytes = static_cast<const std::uint8_t*>(sem_host(kPoolStorage + 0x1000));
+    EXPECT_EQ(bytes[(5 * 0x80) + 63], 5);
+    EXPECT_EQ(bytes[(5 * 0x80) + 64], 0);   // the pitch's rest untouched
+    EXPECT_EQ(bytes[(71 * 0x80) + 0], 71);  // the chroma's last row, below the texture's rows
+    EXPECT_EQ(bytes[(72 * 0x80) + 0], 0);
+
+    frame.height = 100;  // its 150 rows of 0x80 bytes do not fit in what is left of the pool
+    frame.nv12.resize(std::size_t{64} * 150);
+    const biwa::Result<std::uint32_t> refused = biwa::rt::movie::ShowInGameTexture(texture, frame);
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().code(), biwa::Errc::kInvalidArgument);
+}
+
 // A takeover's view of a game's texture, and its texels written on the GPU in submission order.
 TEST_F(NvnTest, WritesTexelsIntoAGamesTexture) {
     const std::uint64_t device = Device();
     const std::uint64_t texture = Texture(device, MemoryPool(device), At(0x100), 0);
-    const biwa::Result<biwa::gpu::TextureDesc> desc = nvn::TextureDescOf(*nvn_, texture);
-    ASSERT_TRUE(desc) << desc.error();
-    EXPECT_EQ(desc->width, 16U);
-    EXPECT_EQ(desc->height, 8U);
-    EXPECT_EQ(desc->format, biwa::gpu::Format::kRgba8Unorm);
-    const biwa::Result<biwa::gpu::TextureDesc> none = nvn::TextureDescOf(*nvn_, At(0x200));
+    const biwa::Result<nvn::TextureFacts> facts = nvn::TextureFactsOf(*nvn_, texture);
+    ASSERT_TRUE(facts) << facts.error();
+    EXPECT_EQ(facts->desc.width, 16U);
+    EXPECT_EQ(facts->desc.height, 8U);
+    EXPECT_EQ(facts->desc.format, biwa::gpu::Format::kRgba8Unorm);
+    EXPECT_EQ(facts->storage, kPoolStorage);
+    EXPECT_EQ(facts->pitch, 0U);  // block-linear
+    EXPECT_EQ(facts->room, kPoolSize);
+    const biwa::Result<nvn::TextureFacts> none = nvn::TextureFactsOf(*nvn_, At(0x200));
     ASSERT_FALSE(none);
     EXPECT_EQ(none.error().code(), biwa::Errc::kNotFound);
 

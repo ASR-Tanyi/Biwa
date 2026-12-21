@@ -70,7 +70,13 @@ void InstallNvn(Nvn* nvn);
 // (Errc::kNotFound for no initialized texture), and writing texels into its level 0, `texels` rows
 // of `row_length` texels each (TexelBytes(format) apiece) from its top left, on the GPU in
 // submission order: what the game submits afterwards sees them.
-Result<gpu::TextureDesc> TextureDescOf(Nvn& nvn, std::uint64_t texture);
+struct TextureFacts {
+    gpu::TextureDesc desc;
+    std::uint64_t storage = 0;  // its texels' guest address
+    std::uint32_t pitch = 0;    // a linear texture's bytes from one row to the next; 0: block-linear
+    std::uint64_t room = 0;     // the bytes from its storage to its memory pool's end
+};
+Result<TextureFacts> TextureFactsOf(Nvn& nvn, std::uint64_t texture);
 Status WriteTexture(Nvn& nvn, std::uint64_t texture, std::vector<std::byte> texels, std::uint32_t row_length,
                     std::uint32_t width, std::uint32_t height);
 
