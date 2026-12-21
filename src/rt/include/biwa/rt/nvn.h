@@ -14,6 +14,7 @@
 
 #include "biwa/a64/lifted.h"
 #include "biwa/core/error.h"
+#include "biwa/gpu/commands.h"
 
 // NVN, replaced at its API (docs/design/06-gpu-nvn-vulkan.md; the ABI in docs/notes/nvn-abi.md).
 // Every function the game gets is a 4-byte slot in a page of guest code the runtime maps, which
@@ -64,6 +65,14 @@ class Nvn {
 // The NVN the game's calls reach, installed for the run (null for none).
 void InstallNvn(Nvn* nvn);
 [[nodiscard]] Nvn* InstalledNvn();
+
+// For takeovers that fill a game's texture (a movie's frames): what the NVNtexture at `texture` is
+// (Errc::kNotFound for no initialized texture), and writing texels into its level 0, `texels` rows
+// of `row_length` texels each (TexelBytes(format) apiece) from its top left, on the GPU in
+// submission order: what the game submits afterwards sees them.
+Result<gpu::TextureDesc> TextureDescOf(Nvn& nvn, std::uint64_t texture);
+Status WriteTexture(Nvn& nvn, std::uint64_t texture, std::vector<std::byte> texels, std::uint32_t row_length,
+                    std::uint32_t width, std::uint32_t height);
 
 }  // namespace nvn
 }  // namespace biwa::rt

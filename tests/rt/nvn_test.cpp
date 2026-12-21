@@ -1570,6 +1570,48 @@ TEST_F(NvnTest, StopsAtRecordingItDoesNotHandleYet) {
 }
 
 // Queues and syncs before anything is submitted, and what they refuse; none of it needs a device.
+// A takeover's view of a game's texture, and its texels written on the GPU in submission order.
+TEST_F(NvnTest, WritesTexelsIntoAGamesTexture) {
+    const std::uint64_t device = Device();
+    const std::uint64_t texture = Texture(device, MemoryPool(device), At(0x100), 0);
+    const biwa::Result<biwa::gpu::TextureDesc> desc = nvn::TextureDescOf(*nvn_, texture);
+    ASSERT_TRUE(desc) << desc.error();
+    EXPECT_EQ(desc->width, 16U);
+    EXPECT_EQ(desc->height, 8U);
+    EXPECT_EQ(desc->format, biwa::gpu::Format::kRgba8Unorm);
+    const biwa::Result<biwa::gpu::TextureDesc> none = nvn::TextureDescOf(*nvn_, At(0x200));
+    ASSERT_FALSE(none);
+    EXPECT_EQ(none.error().code(), biwa::Errc::kNotFound);
+
+    std::vector<std::byte> texels(std::size_t{6} * 2 * 4);
+    for (std::size_t i = 0; i < texels.size(); ++i) {
+        texels[i] = static_cast<std::byte>(i);
+    }
+    const biwa::Status too_big = nvn::WriteTexture(*nvn_, texture, texels, 6, 17, 2);
+    ASSERT_FALSE(too_big);
+    EXPECT_EQ(too_big.error().code(), biwa::Errc::kInvalidArgument);
+    biwa::gpu::Device* gpu = nvn_->state().GpuIfAny();
+    if (gpu == nullptr) {
+        GTEST_SKIP() << "no Vulkan device";
+    }
+    // 4 x 2 texels of rows of 6.
+    ASSERT_TRUE(nvn::WriteTexture(*nvn_, texture, texels, 6, 4, 2));
+    auto pool = std::make_shared<biwa::gpu::Pool>(std::size_t{4} * 2 * 4);
+    const std::vector<std::shared_ptr<const biwa::gpu::CommandList>> lists = {
+        std::make_shared<const biwa::gpu::CommandList>(
+            biwa::gpu::CommandList{.commands = {biwa::gpu::CopyTextureToBuffer{
+                                       .texture = GpuTexture(texture), .width = 4, .height = 2, .pool = pool}}})};
+    const biwa::Result<std::uint64_t> number = gpu->Submit(lists);
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_TRUE(gpu->WaitFor(*number, ~std::uint64_t{0}));
+    const std::span<const std::byte> read = pool->storage();
+    for (std::size_t y = 0; y < 2; ++y) {
+        for (std::size_t x = 0; x < 16; ++x) {
+            EXPECT_EQ(read[(y * 16) + x], texels[(y * 6 * 4) + x]) << y << " " << x;
+        }
+    }
+}
+
 TEST_F(NvnTest, FencesAndWaitsWithNothingSubmitted) {
     const std::uint64_t device = Device();
     const std::uint64_t builder = At(0x800);

@@ -214,6 +214,9 @@ class State {
     // `kind`; `function` for the report).
     template <class T>
     T& Get(Kind kind, std::uint64_t object, std::string_view function);
+    // The same, or null when `object` names none.
+    template <class T>
+    T* Find(Kind kind, std::uint64_t object);
     // Puts `value` in its kind's table and writes the header at `object`.
     template <class T>
     void Add(Kind kind, std::uint64_t object, T value);
@@ -328,6 +331,14 @@ T& State::Get(Kind kind, std::uint64_t object, std::string_view function) {
         Stop(std::format("{}: {:#x} is not an initialized {}", function, object, KindName(kind)));
     }
     return *entry;
+}
+
+template <class T>
+T* State::Find(Kind kind, std::uint64_t object) {
+    if (object == 0 || Load<std::uint32_t>(object) != HeaderWord(kind)) {
+        return nullptr;
+    }
+    return TableOf<T>(kind).Get(Load<std::uint32_t>(object + 4));
 }
 
 template <class T>

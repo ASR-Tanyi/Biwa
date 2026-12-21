@@ -3843,4 +3843,42 @@ constexpr auto kFunctions = std::to_array<Function>({
 
 std::span<const Function> Functions() { return kFunctions; }
 
+Result<gpu::TextureDesc> TextureDescOf(Nvn& nvn, std::uint64_t texture) {
+    const Lock lock(StateOf(nvn).mutex);
+    const Texture* found = StateOf(nvn).Find<Texture>(Kind::kTexture, texture);
+    if (found == nullptr || !found->gpu) {
+        return Failf(Errc::kNotFound, "{:#x} is not an initialized NVNtexture", texture);
+    }
+    return found->gpu->desc();
+}
+
+Status WriteTexture(Nvn& nvn, std::uint64_t texture, std::vector<std::byte> texels, std::uint32_t row_length,
+                    std::uint32_t width, std::uint32_t height) {
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    const Texture* found = state.Find<Texture>(Kind::kTexture, texture);
+    if (found == nullptr || !found->gpu) {
+        return Failf(Errc::kNotFound, "{:#x} is not an initialized NVNtexture", texture);
+    }
+    const gpu::TextureDesc& desc = found->gpu->desc();
+    if (width > desc.width || height > desc.height || row_length < width ||
+        texels.size() < static_cast<std::size_t>(row_length) * height * gpu::TexelBytes(desc.format)) {
+        return Failf(Errc::kInvalidArgument, "{} x {} texels in rows of {} do not fit a {} x {} texture in {} bytes",
+                     width, height, row_length, desc.width, desc.height, texels.size());
+    }
+    auto pool = std::make_shared<gpu::Pool>(texels.size());
+    std::memcpy(pool->storage().data(), texels.data(), texels.size());
+    const std::vector<std::shared_ptr<const gpu::CommandList>> lists = {std::make_shared<const gpu::CommandList>(
+        gpu::CommandList{.commands = {gpu::CopyBufferToTexture{.pool = std::move(pool),
+                                                               .row_length = row_length,
+                                                               .texture = found->gpu,
+                                                               .width = width,
+                                                               .height = height}}})};
+    gpu::Device* device = state.GpuIfAny();
+    if (device == nullptr) {
+        return Failf(Errc::kUnsupported, "no GPU device: {}", state.gpu_error);
+    }
+    return device->Submit(lists).transform([](std::uint64_t) {});
+}
+
 }  // namespace biwa::rt::nvn

@@ -266,3 +266,33 @@ TEST_F(KernelMemoryTest, GivesTransferMemoryBackAsItEnds) {
 }
 
 }  // namespace
+
+namespace {
+
+// The runtime's own data for the guest: zeroed, read-write pages of the kernel region, apart.
+TEST(KernelRuntimeDataTest, MapsReadWritePagesOfTheKernelRegion) {
+    biwa::rt::Kernel kernel{Process(0)};
+    const biwa::Result<std::uint64_t> first = kernel.MapRuntimeData(0x1800);
+    ASSERT_TRUE(first) << first.error();
+    const biwa::Result<std::uint64_t> second = kernel.MapRuntimeData(0x1000);
+    ASSERT_TRUE(second) << second.error();
+    for (const std::uint64_t address : {*first, *second}) {
+        EXPECT_TRUE(biwa::rt::kKernelRegion.Contains(address)) << std::hex << address;
+        EXPECT_EQ(address % 0x1000, 0U);
+    }
+    const biwa::rt::MemoryInfo info = kernel.memory().Query(*first);
+    EXPECT_EQ(info.base, *first);
+    EXPECT_EQ(info.size, 0x2000U);  // whole pages
+    EXPECT_EQ(info.properties,
+              (biwa::rt::MemoryProperties{.state = biwa::rt::MemoryState::kStatic,
+                                          .permission = biwa::rt::kPermissionRead | biwa::rt::kPermissionWrite,
+                                          .attribute = 0}));
+    EXPECT_EQ(sem_read(*first + 0x17F8, 8), 0U);
+    sem_write(*first + 0x17F8, 8, 0x1234);
+    EXPECT_EQ(sem_read(*first + 0x17F8, 8), 0x1234U);
+    EXPECT_NE(*second, *first + 0x2000);  // a guard page between them
+    EXPECT_TRUE(biwa::rt::DecommitGuest(*first, 0x2000));
+    EXPECT_TRUE(biwa::rt::DecommitGuest(*second, 0x1000));
+}
+
+}  // namespace

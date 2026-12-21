@@ -402,6 +402,10 @@ class Kernel {
     // region, between guard pages, Static (rtld takes every Code block for a module) and
     // read-execute. Returns their address.
     Result<std::uint64_t> MapRuntimeCode(std::span<const std::uint32_t> words);
+    // Maps `size` zeroed bytes (whole pages) the runtime gives the guest to read and write (the movie
+    // decoders' input buffers): pages of the kernel region, between guard pages, Static and
+    // read-write, kept for the run. Returns their address.
+    Result<std::uint64_t> MapRuntimeData(std::uint64_t size);
     // Lets a service change its shared memory where its bytes are: the guest's pages while it is
     // mapped (writable to the host for the moment), else the memory's own copy. Under the lock.
     void UpdateSharedMemory(SharedMemory& memory, const std::function<void(std::span<std::byte>)>& update);

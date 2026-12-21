@@ -131,6 +131,12 @@ Result<std::uint64_t> Kernel::MapKernelPages(Region region, std::uint64_t size, 
     return *address;
 }
 
+Result<std::uint64_t> Kernel::MapRuntimeData(std::uint64_t size) {
+    const std::uint64_t pages = ((size + platform::kPageSize - 1) / platform::kPageSize) * platform::kPageSize;
+    const std::scoped_lock lock(mutex_);
+    return MapKernelPages(kKernelRegion, pages == 0 ? platform::kPageSize : pages, MemoryState::kStatic);
+}
+
 Result<std::uint64_t> Kernel::MapRuntimeCode(std::span<const std::uint32_t> words) {
     const std::uint64_t size =
         ((words.size_bytes() + platform::kPageSize - 1) / platform::kPageSize) * platform::kPageSize;
