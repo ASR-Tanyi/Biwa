@@ -55,7 +55,7 @@ Games often play VP9 video. How a game decodes it decides where Biwa steps in, a
 
 | If the game uses | Biwa does |
 |---|---|
-| The SDK's movie library (`movie::Decoder`, [the note](../notes/sdk-movie.md)) | The core takes over its decoder, `movie::DecoderImpl`, by symbol. So far each decoder ends at once (its first output is the end of its stream), so a game's player ends every movie as if it had played; decoding on the host comes next behind the same functions |
+| The SDK's movie library (`movie::Decoder`, [the note](../notes/sdk-movie.md)) | The core takes over its decoder, `movie::DecoderImpl`, by symbol. A VP9 decoder into the game's textures decodes with libvpx on the host and writes each frame into the texture the game names; every other decoder (audio, other codecs and output formats, so far) ends at once (its first output is the end of its stream), so a game's player ends such a stream as if it had played |
 | A movie library inside the game, or a third party's | The port takes over that library's entry points (by symbol, or module and offset) with a host implementation on libvpx; the core provides the libvpx glue, and ports share such takeovers |
 | The hardware decoder (nvdec through `nvdrv`) with no usable takeover point | Implements the nvdec channel: rebuilds each VP9 frame from the SDK's parsed frame data and decodes it with libvpx (yuzu does the same with FFmpeg). Only when a port's game needs it |
 

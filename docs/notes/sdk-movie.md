@@ -30,6 +30,16 @@ the decoder is taken over instead (`src/rt/src/movie.cpp`).
 | `AcquireOutputBufferIndex(int* index, int64_t* time, uint32_t* flags, int* remaining)` | the next ready buffer, its time and flags, and how many more are ready | the function's body |
 | `AcquireInputBufferIndex(int* index, int* remaining)` | likewise for input | the function's body |
 
+More of what the takeover stands on:
+
+| What | Value | Evidence |
+|---|---|---|
+| `movie::Buffer` | offset (+0, int32), size (+4, int32), owns its data (+0x10, byte), capacity (+0x18), data (+0x28) | its accessors: `Offset`, `Size`, `SetRange`, `Capacity`, `Base`, `SetDataAndCapacity` |
+| `DecoderOutputFormat` | 1: PCM (audio), 2: RGBA, 4: NV12, in the decoder's own buffers; 3: into the client's textures | `GetOutputBufferSize`: channels x 4096, width x height x 4, the NV12 size; 3 has no size |
+| Mode 2 with format 3 | `GetOutputBuffer(index, buffer)` copies the frame into the NVN texture whose `NVNtexture*` is the buffer's data (`CopyOutputBufferToClientTextureAndRelease`, an `SfNvnUtil::Blit` into it) | the function's body |
+| An output's format in that mode | `width`, `height`, `crop-width`, `crop-height`, `nv12-y-stride` and `nv12-uv-stride` (the client texture's stride), `nv12-y-offset` 0, `nv12-uv-offset` (stride x height), set with `movie::MediaData::SetInt32` | `GetOutputBufferFormat` |
+| Input buffers | `GetInputBuffer(index, buffer)` sets the buffer's range and data to the codec's buffer; the extractor's `Read` fills it up to its capacity and sets its range | the two functions' bodies |
+
 A retail game's player waits on the four events of each
 decoder with a multi-wait, clears an event, then asks the decoder: input buffers it fills from the
 extractor on another thread; output buffers it queues to its renderers with their flags, and a
@@ -38,9 +48,28 @@ renderer that meets the end-of-stream flag ends that stream and releases the buf
 ## Biwa's takeover
 
 Every `movie::DecoderImpl` member function a `movie::Decoder` calls is taken over (by symbol, in every
-port: `src/lift/src/link.cpp`). Until Biwa decodes movies, a decoder ends at once: started, its one
-output buffer is the end of its stream (index 0, time 0, flag 4), and it signals the game's output
-event by calling the game's own `nn::os::SignalEvent` (`rt::CallGuest`); it never asks for input, and
-gives out no buffer but the end. Stop and Reset drop an end not yet taken; a flush keeps it. A game's
-player so sees both of a movie's streams end as if the movie had played. Decoding comes next, behind
-the same functions.
+port: `src/lift/src/link.cpp`; `src/rt/src/movie.cpp`). Events are signalled by calling the game's own
+`nn::os::SignalEvent`, and a `MediaData` is filled with the game's own `movie::MediaData::SetInt32`
+(`rt::CallGuest`).
+
+A VP9 decoder into the game's textures (type 3, output format 3, mode 2: a retail game's movies)
+decodes with libvpx (`rt::video::Vp9Decoder`):
+
+- Four input buffers of 4 MiB each, guest memory of the runtime's (`Kernel::MapRuntimeData`), kept
+  for the next decoder when one goes. Started (or flushed), the decoder signals the input event; it
+  gives out a free buffer while fewer than four decoded frames wait to be taken, else none (and
+  signals the input event again once the game releases one).
+- Each buffer the game sends is decoded at once, on the game's thread (libvpx's own threads for the
+  tiles and rows of a frame); the frame it shows becomes an output at the buffer's time, and the
+  output event is signalled. The end-of-stream flag queues the end after it. A frame libvpx cannot
+  decode ends the stream (the player then ends the movie rather than waits).
+- `GetOutputBuffer` writes the frame into the game's texture, converted to its format (RGBA8 from
+  BT.709's limited range; R8 as the NV12 bytes), with a copy on the GPU in submission order
+  (`nvn::WriteTexture`); `GetOutputBufferFormat` reports the frame's size with the NV12 keys for a
+  stride of its width.
+- Flush, Stop and Reset drop what is in flight; decoding starts again at the next key frame.
+
+Every other decoder ends at once: started, its one output buffer is the end of its stream (index 0,
+time 0, flag 4), and it signals the game's output event; it never asks for input, and gives out no
+buffer but the end. Stop and Reset drop an end not yet taken; a flush keeps it. A game's player so
+sees such a stream end as if it had played.

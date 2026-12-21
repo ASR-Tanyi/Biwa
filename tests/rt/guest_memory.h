@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <span>
@@ -12,11 +13,11 @@
 
 namespace biwa::test {
 
-// A small piece of guest memory. Guest addresses are its host addresses, or, in builds that reach
-// guest memory at an offset, the code region's start.
+// A piece of guest memory (a page unless told otherwise). Guest addresses are its host addresses,
+// or, in builds that reach guest memory at an offset, the code region's start.
 class GuestMemory {
    public:
-    GuestMemory() : bytes_(0x1000) {
+    explicit GuestMemory(std::size_t size = 0x1000) : bytes_(size) {
 #ifdef BIWA_GUEST_OFFSET
         base_ = 0x10'0000'0000;
         biwa_guest_offset = reinterpret_cast<std::uintptr_t>(bytes_.data()) - base_;
