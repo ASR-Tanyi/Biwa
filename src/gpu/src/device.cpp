@@ -70,6 +70,7 @@ struct Candidate {
     bool mirror_clamp = false;
     bool depth_bias_clamp = false;
     bool depth_clamp = false;
+    bool indirect_instance = false;  // drawIndirectFirstInstance
     FloatControls float_controls;
     // VK_EXT_external_memory_host's alignment of the host memory it imports (0: no such extension)
     VkDeviceSize host_import_alignment = 0;
@@ -129,6 +130,7 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device, VkSurface
     candidate.mirror_clamp = features12.samplerMirrorClampToEdge == VK_TRUE;
     candidate.depth_bias_clamp = features.features.depthBiasClamp == VK_TRUE;
     candidate.depth_clamp = features.features.depthClamp == VK_TRUE;
+    candidate.indirect_instance = features.features.drawIndirectFirstInstance == VK_TRUE;
     // Translated shaders declare ImageGatherExtended whatever they do (yuzu's recompiler).
     if (features.features.shaderImageGatherExtended == VK_FALSE) {
         return std::unexpected("no shaderImageGatherExtended");
@@ -506,6 +508,7 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
         .pNext = &features11,
         .features = {.robustBufferAccess = VK_TRUE,
+                     .drawIndirectFirstInstance = best->indirect_instance ? VK_TRUE : VK_FALSE,
                      .depthClamp = best->depth_clamp ? VK_TRUE : VK_FALSE,
                      .depthBiasClamp = best->depth_bias_clamp ? VK_TRUE : VK_FALSE,
                      .samplerAnisotropy = best->anisotropy ? VK_TRUE : VK_FALSE,
@@ -546,6 +549,7 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     core->mirror_clamp = best->mirror_clamp;
     core->depth_bias_clamp = best->depth_bias_clamp;
     core->depth_clamp = best->depth_clamp;
+    core->indirect_instance = best->indirect_instance;
     core->float_controls = best->float_controls;
     core->memory_budget = best->memory_budget;
     core->host_import_alignment = options.import_pools ? best->host_import_alignment : 0;

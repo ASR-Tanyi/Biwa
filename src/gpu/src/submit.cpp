@@ -453,6 +453,9 @@ void CollectPools(const CommandList& list, std::set<const CommandList*>& seen, s
             pools.insert(vertices->pool.get());
         } else if (const auto* draw = std::get_if<DrawIndexed>(&command)) {
             pools.insert(draw->pool.get());
+        } else if (const auto* indirect = std::get_if<DrawIndexedIndirect>(&command)) {
+            pools.insert(indirect->pool.get());
+            pools.insert(indirect->arguments_pool.get());
         } else if (const auto* call = std::get_if<Call>(&command)) {
             CollectPools(*call->list, seen, pools);
         }
@@ -1231,6 +1234,46 @@ class Translator {
         vk_.vkCmdBindIndexBuffer(commands_, (*buffer)->buffer, draw.offset,
                                  draw.type == IndexType::kU32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
         vk_.vkCmdDrawIndexed(commands_, draw.count, draw.instances, 0, draw.base_vertex, draw.first_instance);
+        ++impl_.stats.draws;
+        return {};
+    }
+
+    Status Do(const DrawIndexedIndirect& draw, int /*depth*/) {
+        const std::uint64_t pool_size = draw.pool ? draw.pool->storage().size() : 0;
+        const std::uint64_t arguments_size = draw.arguments_pool ? draw.arguments_pool->storage().size() : 0;
+        const std::uint64_t index_size = draw.type == IndexType::kU32 ? 4 : draw.type == IndexType::kU16 ? 2 : 1;
+        if (draw.offset > pool_size || draw.offset % index_size != 0 || draw.arguments > arguments_size ||
+            kIndirectDrawBytes > arguments_size - draw.arguments || draw.arguments % 4 != 0) {
+            return Fail(
+                Errc::kInvalidArgument,
+                std::format("an indirect draw of indices of {} bytes at {:#x} of a pool of {:#x}, its arguments "
+                            "at {:#x} of a pool of {:#x}",
+                            index_size, draw.offset, pool_size, draw.arguments, arguments_size));
+        }
+        if (draw.type == IndexType::kU8) {
+            return Fail(Errc::kUnsupported, "a draw with 8-bit indices");
+        }
+        // Without the feature the first instance must be 0, which only the GPU may know.
+        if (!impl_.core->indirect_instance) {
+            return Fail(Errc::kUnsupported, "an indirect draw on a device without drawIndirectFirstInstance");
+        }
+        Result<PoolBacking*> buffer = BufferOf(impl_.core, *draw.pool);
+        if (!buffer) {
+            return std::unexpected(std::move(buffer).error());
+        }
+        Result<PoolBacking*> arguments = BufferOf(impl_.core, *draw.arguments_pool);
+        if (!arguments) {
+            return std::unexpected(std::move(arguments).error());
+        }
+        // What wrote the arguments comes before: the game as it submits, and the GPU by the barrier owed
+        // after its writes, which rendering begins with (Settle: every stage's reads, the indirect ones).
+        if (Status ready = BeginDraw(draw.primitive); !ready) {
+            return ready;
+        }
+        vk_.vkCmdBindIndexBuffer(commands_, (*buffer)->buffer, draw.offset,
+                                 draw.type == IndexType::kU32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+        static_assert(sizeof(VkDrawIndexedIndirectCommand) == kIndirectDrawBytes);
+        vk_.vkCmdDrawIndexedIndirect(commands_, (*arguments)->buffer, draw.arguments, 1, kIndirectDrawBytes);
         ++impl_.stats.draws;
         return {};
     }

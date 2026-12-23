@@ -2423,6 +2423,55 @@ TEST_F(NvnTest, RecordsTheFirstDepthRange) {
     EXPECT_EQ(std::get<biwa::gpu::SetDepthRange>(list[0]).max_depth, 0.25F);
 }
 
+// A draw whose arguments the GPU reads from a buffer: TRIANGLE_STRIP (5) through 16-bit indices; and
+// what stops.
+TEST_F(NvnTest, RecordsIndirectDraws) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    Call("nvnCommandBufferDrawElementsIndirect", {commands, 5, 1, kPoolStorage + 0x440, kPoolStorage + 0x480});
+    EXPECT_EQ(Stops("nvnCommandBufferDrawElementsIndirect", {commands, 4, 3, kPoolStorage, kPoolStorage}),
+              "[nvn] nvnCommandBufferDrawElementsIndirect: indices of type 3");
+    EXPECT_EQ(Stops("nvnCommandBufferDrawElementsIndirect", {commands, 4, 1, kPoolStorage, kPoolStorage + 2}),
+              std::format("[nvn] nvnCommandBufferDrawElementsIndirect: arguments at {:#x}", kPoolStorage + 2));
+    const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
+    const std::vector<biwa::gpu::Command>& list = nvn_->state().lists.at(handle)->commands;
+    ASSERT_EQ(list.size(), 1U);
+    const auto& draw = std::get<biwa::gpu::DrawIndexedIndirect>(list[0]);
+    const auto& game_pool = nvn_->state().Get<nvn::MemoryPool>(nvn::Kind::kMemoryPool, pool, "test").gpu;
+    EXPECT_EQ(draw.primitive, biwa::gpu::Primitive::kTriangleStrip);
+    EXPECT_EQ(draw.type, biwa::gpu::IndexType::kU16);
+    EXPECT_EQ(draw.pool, game_pool);
+    EXPECT_EQ(draw.offset, 0x440U);
+    EXPECT_EQ(draw.arguments_pool, game_pool);
+    EXPECT_EQ(draw.arguments, 0x480U);
+}
+
+// Resolving a texture into another: a copy of all of it, as Biwa's hold one sample a texel.
+TEST_F(NvnTest, RecordsDownsamplesAsCopies) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t source = Texture(device, pool, At(0xA00), 0);
+    const std::uint64_t destination = Texture(device, pool, At(0xB00), 0x200);
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    Call("nvnCommandBufferDownsample", {commands, source, destination});
+    const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
+    const std::vector<biwa::gpu::Command>& list = nvn_->state().lists.at(handle)->commands;
+    ASSERT_EQ(list.size(), 1U);
+    const auto& copy = std::get<biwa::gpu::BlitTexture>(list[0]);
+    EXPECT_EQ(copy.source, GpuTexture(source));
+    EXPECT_EQ(copy.destination, GpuTexture(destination));
+    EXPECT_EQ(copy.from.width, GpuTexture(source)->desc().width);
+    EXPECT_EQ(copy.from.height, GpuTexture(source)->desc().height);
+    EXPECT_EQ(copy.to.width, copy.from.width);
+    EXPECT_EQ(copy.to.height, copy.from.height);
+    EXPECT_FALSE(copy.linear);
+}
+
 // Debug groups and markers record nothing, but only while recording.
 TEST_F(NvnTest, RecordsNothingForDebugGroups) {
     const std::uint64_t device = Device();

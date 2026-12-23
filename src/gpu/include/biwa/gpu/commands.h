@@ -735,17 +735,30 @@ struct DrawIndexed {
     std::uint32_t instances = 1;
     std::uint32_t first_instance = 0;
 };
+// Draws as DrawIndexed does what a pool holds at `arguments` when the GPU gets there (written by the
+// game or by the GPU): five 32-bit words, the count of indices, the instances, the first index (after
+// `offset`), the base vertex (signed) and the first instance. Its indices may run to the pool's end.
+struct DrawIndexedIndirect {
+    Primitive primitive = Primitive::kTriangles;
+    IndexType type = IndexType::kU32;
+    std::shared_ptr<Pool> pool{};
+    std::uint64_t offset = 0;
+    std::shared_ptr<Pool> arguments_pool{};
+    std::uint64_t arguments = 0;
+};
+inline constexpr std::uint64_t kIndirectDrawBytes = 20;
 // Runs another list here.
 struct Call {
     std::shared_ptr<const CommandList> list{};
 };
 
-using Command = std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer,
-                             CopyBufferToTexture, ClearTexture, BlitTexture, Barrier, BindProgram, BindUniformBuffer,
-                             BindStorageBuffer, BindTexture, BindImage, SetViewport, SetDepthRange, SetDepthState,
-                             SetStencilState, SetStencilValue, SetCullState, SetDepthBias, SetDepthClamp,
-                             SetBlendEnables, SetBlendFunction, SetBlendColor, SetScissor, SetVertexAttributes,
-                             SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed, Dispatch, Call>;
+using Command =
+    std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer,
+                 CopyBufferToTexture, ClearTexture, BlitTexture, Barrier, BindProgram, BindUniformBuffer,
+                 BindStorageBuffer, BindTexture, BindImage, SetViewport, SetDepthRange, SetDepthState, SetStencilState,
+                 SetStencilValue, SetCullState, SetDepthBias, SetDepthClamp, SetBlendEnables, SetBlendFunction,
+                 SetBlendColor, SetScissor, SetVertexAttributes, SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed,
+                 DrawIndexedIndirect, Dispatch, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

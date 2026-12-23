@@ -118,6 +118,61 @@ TEST_F(ComputeTest, WaitsForWhatWasWrittenBeforeEachDispatch) {
     EXPECT_EQ(device_->stats().barriers - before, 5U);
 }
 
+// An indirect draw whose arguments the GPU wrote: a dispatch copies the count of indices, 3, over the
+// 0 instances the game left there, and the corner triangle is drawn; without it nothing is. Its
+// indices start at the second, and the base vertex takes 1 from each.
+TEST_F(ComputeTest, DrawsWithArgumentsADispatchWrote) {
+    constexpr std::uint64_t kIndices = 0x1100;
+    constexpr std::uint64_t kColor = 0x1200;
+    constexpr std::uint64_t kReadback = 0x1800;
+    constexpr std::uint32_t kSize = 16;
+    const auto target = std::make_shared<biwa::gpu::Texture>(biwa::gpu::TextureDesc{.width = kSize, .height = kSize});
+    const std::array<std::uint32_t, 5> arguments = {3, 0, 1, 0xFFFF'FFFF, 0};
+    std::memcpy(storage_.data() + kStorage, arguments.data(), sizeof arguments);
+    const std::array<std::uint16_t, 4> indices = {9, 1, 2, 3};
+    std::memcpy(storage_.data() + kIndices, indices.data(), sizeof indices);
+    const std::array<float, 4> red = {1.0F, 0.0F, 0.0F, 1.0F};
+    std::memcpy(storage_.data() + kColor, red.data(), sizeof red);
+    const auto pixel = [&](bool dispatch) {
+        std::vector<biwa::gpu::Command> commands = {
+            BindProgram{.program = program_},
+            BindUniformBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kDriver, .size = 0x400},
+            BindStorageBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kStorage, .size = 0x20}};
+        if (dispatch) {
+            commands.emplace_back(Dispatch{});
+        }
+        const std::vector<biwa::gpu::Command> draw = {
+            biwa::gpu::SetRenderTargets{.colors = {target}},
+            biwa::gpu::ClearColor{.mask = 0xF},
+            BindProgram{.program = std::make_shared<Program>(biwa::gpu::Shader::kCornerTriangle,
+                                                             biwa::gpu::Shader::kUniformColor)},
+            BindUniformBuffer{.stage = Stage::kFragment, .index = 0, .pool = pool_, .offset = kColor, .size = 16},
+            biwa::gpu::SetViewport{.width = kSize, .height = kSize},
+            biwa::gpu::SetScissor{.width = kSize, .height = kSize},
+            biwa::gpu::DrawIndexedIndirect{.type = biwa::gpu::IndexType::kU16,
+                                           .pool = pool_,
+                                           .offset = kIndices,
+                                           .arguments_pool = pool_,
+                                           .arguments = kStorage},
+            biwa::gpu::CopyTextureToBuffer{
+                .texture = target, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback}};
+        commands.insert(commands.end(), draw.begin(), draw.end());
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        EXPECT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->WaitFor(number.value_or(0), kForever).value_or(Device::Wait::kTimedOut),
+                  Device::Wait::kDone);
+        return Word(kReadback);
+    };
+    EXPECT_EQ(pixel(false), 0U);
+    EXPECT_EQ(pixel(true), 0xFF00'00FFU);
+    const biwa::Result<std::uint64_t> past =
+        Submit({biwa::gpu::DrawIndexedIndirect{.pool = pool_, .arguments_pool = pool_, .arguments = 0x1FF0}});
+    ASSERT_FALSE(past);
+    EXPECT_EQ(past.error().message(),
+              "an indirect draw of indices of 4 bytes at 0x0 of a pool of 0x2000, its arguments at 0x1ff0 of a pool "
+              "of 0x2000");
+}
+
 // The storage buffer in a pool of its own, which only the binding names: its bytes reach the GPU.
 TEST_F(ComputeTest, UploadsAStorageBufferInAPoolOfItsOwn) {
     std::vector<std::byte> own(0x100);

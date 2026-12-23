@@ -55,12 +55,13 @@ struct Core {
     // Depth-stencil textures' format: D24S8 where the device renders to it, else D32FS8 (every
     // device renders to one of the two).
     VkFormat depth_stencil_format = VK_FORMAT_D24_UNORM_S8_UINT;
-    bool bc = false;                // samples BC-compressed textures (textureCompressionBC)
-    float max_anisotropy = 1.0F;    // samplerAnisotropy's limit, or 1 without it
-    bool storage_images = false;    // stores to images without a format (shaderStorageImageWriteWithoutFormat)
-    bool mirror_clamp = false;      // samples with mirror-clamp-to-edge wrap (samplerMirrorClampToEdge)
-    bool depth_bias_clamp = false;  // clamps polygon offsets (depthBiasClamp)
-    bool depth_clamp = false;       // clamps depths instead of clipping (depthClamp)
+    bool bc = false;                 // samples BC-compressed textures (textureCompressionBC)
+    float max_anisotropy = 1.0F;     // samplerAnisotropy's limit, or 1 without it
+    bool storage_images = false;     // stores to images without a format (shaderStorageImageWriteWithoutFormat)
+    bool mirror_clamp = false;       // samples with mirror-clamp-to-edge wrap (samplerMirrorClampToEdge)
+    bool depth_bias_clamp = false;   // clamps polygon offsets (depthBiasClamp)
+    bool depth_clamp = false;        // clamps depths instead of clipping (depthClamp)
+    bool indirect_instance = false;  // indirect draws start at any instance (drawIndirectFirstInstance)
     FloatControls float_controls;
     // Pools whose memory is page-aligned are imported as the device's memory, with no copies,
     // where the device can (VK_EXT_external_memory_host): the alignment it needs, or 0.

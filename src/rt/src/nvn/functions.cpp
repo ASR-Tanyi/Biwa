@@ -2323,6 +2323,31 @@ void CommandBufferDrawElementsInstanced(Nvn& nvn, Address buffer, std::int32_t m
     DrawElements(nvn, buffer, mode, type, count, indices, base_vertex, base_instance, instances,
                  "nvnCommandBufferDrawElementsInstanced");
 }
+// A draw whose NVNdrawElementsIndirectData (count, instances, first index, base vertex and base
+// instance, 32 bits each) the GPU reads from a buffer as it draws: how many indices is not known here,
+// only where they start.
+void CommandBufferDrawElementsIndirect(Nvn& nvn, Address buffer, std::int32_t mode, std::int32_t type, Address indices,
+                                       Address arguments) {
+    constexpr std::string_view kFunction = "nvnCommandBufferDrawElementsIndirect";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    gpu::CommandList& list = Recording(state, buffer, kFunction);
+    const gpu::Primitive primitive = PrimitiveOf(mode, kFunction);
+    if (type < 0 || type > 2) {
+        Stop(std::format("{}: indices of type {}", kFunction, type));
+    }
+    if (arguments % 4 != 0) {
+        Stop(std::format("{}: arguments at {:#x}", kFunction, arguments));
+    }
+    State::PoolOffset at = state.PoolAt(indices, std::uint64_t{1} << static_cast<unsigned>(type), kFunction);
+    State::PoolOffset from = state.PoolAt(arguments, gpu::kIndirectDrawBytes, kFunction);
+    list.commands.emplace_back(gpu::DrawIndexedIndirect{.primitive = primitive,
+                                                        .type = static_cast<gpu::IndexType>(type),
+                                                        .pool = std::move(at.pool),
+                                                        .offset = at.offset,
+                                                        .arguments_pool = std::move(from.pool),
+                                                        .arguments = from.offset});
+}
 
 // Textures, bound per stage and index by handle (docs/notes/nvn-abi.md): the descriptors the
 // command buffer's texture and sampler pools hold for its IDs as the call is recorded.
@@ -2987,6 +3012,24 @@ void CommandBufferCopyTextureToTexture(Nvn& nvn, Address buffer, Address source,
                                                 .to_level = to.level,
                                                 .to_layer = to.layer,
                                                 .mirror_y = (flags & kMirrorY) != 0});
+}
+// Resolves a multisampled texture into one of the same size with a sample a texel. Biwa's textures
+// hold one sample a texel whatever the game asks for (multisampled targets are not drawn yet), so the
+// resolve is a copy; drawing them would make this blit's source the multisampled one.
+void CommandBufferDownsample(Nvn& nvn, Address buffer, Address source, Address destination) {
+    constexpr std::string_view kFunction = "nvnCommandBufferDownsample";
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    gpu::CommandList& list = Recording(state, buffer, kFunction);
+    const Texture& from = state.Get<Texture>(Kind::kTexture, source, kFunction);
+    const Texture& to = state.Get<Texture>(Kind::kTexture, destination, kFunction);
+    if (from.settings.width != to.settings.width || from.settings.height != to.settings.height) {
+        Stop(std::format("{}: a texture of {} x {} into one of {} x {}", kFunction, from.settings.width,
+                         from.settings.height, to.settings.width, to.settings.height));
+    }
+    const gpu::Rect whole{.width = from.settings.width, .height = from.settings.height};
+    list.commands.emplace_back(
+        gpu::BlitTexture{.source = from.gpu, .from = whole, .destination = to.gpu, .to = whole, .linear = false});
 }
 // The command buffer's copy strides: the buffer side of the copies between buffers and textures
 // recorded after, rows (and images) that many bytes apart; 0 packs them.
@@ -3790,6 +3833,8 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnCommandBufferDrawElementsBaseVertex", CommandBufferDrawElementsBaseVertex),
     BIWA_NVN("nvnCommandBufferDrawArraysInstanced", CommandBufferDrawArraysInstanced),
     BIWA_NVN("nvnCommandBufferDrawElementsInstanced", CommandBufferDrawElementsInstanced),
+    BIWA_NVN("nvnCommandBufferDrawElementsIndirect", CommandBufferDrawElementsIndirect),
+    BIWA_NVN("nvnCommandBufferDownsample", CommandBufferDownsample),
     BIWA_NVN("nvnCommandBufferBindVertexAttribState", CommandBufferBindVertexAttribState),
     BIWA_NVN("nvnCommandBufferBindVertexStreamState", CommandBufferBindVertexStreamState),
     BIWA_NVN("nvnCommandBufferBindVertexBuffer", CommandBufferBindVertexBuffer),

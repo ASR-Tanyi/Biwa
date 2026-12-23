@@ -197,7 +197,12 @@ draw through 16- or 32-bit indices (8-bit ones fail as the list is submitted), a
 `NVNdrawPrimitive`s `LINES` 1, `LINE_STRIP` 3, `TRIANGLES` 4, `TRIANGLE_STRIP` 5 and
 `TRIANGLE_FAN` 6 (points, line loops, quads, polygons, adjacency and patches stop);
 per-instance streams start at the base instance, and shaders see instance IDs from 0 (Vulkan's
-instance index less the base instance).
+instance index less the base instance). `nvnCommandBufferDrawElementsIndirect` (`mode, type,
+indices, indirect`) reads its count, instance count, first index, base vertex and base instance
+(`NVNdrawElementsIndirectData`, 32 bits each, 20 bytes: a retail game keeps an array of them 0x14
+apart) from the buffer at `indirect` as the GPU draws. `nvnCommandBufferDownsample` (`source,
+destination`) resolves a multisampled texture into one of the same size; Biwa's hold one sample a
+texel, so it is a copy.
 `nvnCommandBufferSetViewports` and `SetScissors` keep the first viewport and scissor (the others
 are for shaders that pick one, not translated yet), a viewport in whole texels;
 `nvnCommandBufferSetDepthRange` sets the depth range, as does the first of
