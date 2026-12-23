@@ -329,6 +329,28 @@ VkFormat VulkanFormat(Format format) {
             return VK_FORMAT_R32_SFLOAT;
         case Format::kRgba32Float:
             return VK_FORMAT_R32G32B32A32_SFLOAT;
+        case Format::kR8Snorm:
+            return VK_FORMAT_R8_SNORM;
+        case Format::kRg8Snorm:
+            return VK_FORMAT_R8G8_SNORM;
+        case Format::kRgba8Snorm:
+            return VK_FORMAT_R8G8B8A8_SNORM;
+        case Format::kR16Unorm:
+            return VK_FORMAT_R16_UNORM;
+        case Format::kRg16Unorm:
+            return VK_FORMAT_R16G16_UNORM;
+        case Format::kRgba16Unorm:
+            return VK_FORMAT_R16G16B16A16_UNORM;
+        case Format::kR16Float:
+            return VK_FORMAT_R16_SFLOAT;
+        case Format::kRg16Float:
+            return VK_FORMAT_R16G16_SFLOAT;
+        case Format::kRgba16Float:
+            return VK_FORMAT_R16G16B16A16_SFLOAT;
+        case Format::kRg32Float:
+            return VK_FORMAT_R32G32_SFLOAT;
+        case Format::kRgb10A2Unorm:
+            return VK_FORMAT_A2B10G10R10_UNORM_PACK32;  // Vulkan names the bits from the top
         case Format::kRgba8Unorm:
             break;
     }

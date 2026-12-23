@@ -490,6 +490,44 @@ TEST_F(TextureTest, SamplesAstcTextures) {
     }
 }
 
+// The formats of one, two or four channels: a texture all of one texel, sampled. A channel the format
+// does not have reads 0, and alpha 1; negative values draw 0.
+TEST_F(TextureTest, SamplesNormalizedAndFloatFormats) {
+    struct Case {
+        Format format;
+        std::uint32_t bytes;
+        std::uint64_t texel;  // its bytes from the lowest
+        std::uint32_t drawn;
+    };
+    for (const Case& each : std::to_array<Case>({
+             {Format::kR8Snorm, 1, 0x7F, 0xFF00'00FF},
+             {Format::kRg8Snorm, 2, 0x817F, 0xFF00'00FF},
+             {Format::kRg8Snorm, 2, 0x7F81, 0xFF00'FF00},
+             {Format::kRgba8Snorm, 4, 0x7F81'007F, 0xFF00'00FF},
+             {Format::kR16Unorm, 2, 0x9999, 0xFF00'0099},
+             {Format::kRg16Unorm, 4, 0x8080'1010, 0xFF00'8010},
+             {Format::kRgba16Unorm, 8, 0xFFFF'C0C0'8080'1010, 0xFFC0'8010},
+             {Format::kR16Float, 2, 0x38CD, 0xFF00'0099},                    // 0.6
+             {Format::kRg16Float, 4, 0x3C00'38CD, 0xFF00'FF99},              // 0.6, 1
+             {Format::kRgba16Float, 8, 0x3C00'BC00'3C00'38CD, 0xFF00'FF99},  // 0.6, 1, -1, 1
+             {Format::kRg32Float, 8, 0x3F80'0000'3F19'999A, 0xFF00'FF99},    // 0.6, 1
+             {Format::kRgb10A2Unorm, 4, 0xC000'0000 | (614U << 10) | 1023U, 0xFF00'99FF},
+         })) {
+        const BlockLinear layout{.width = 8, .height = 8, .bytes = each.bytes};
+        Tile(layout, [&](std::uint32_t, std::uint32_t, std::uint32_t) {
+            std::array<std::byte, 8> texel{};
+            std::memcpy(texel.data(), &each.texel, texel.size());
+            return texel;
+        });
+        const auto texture =
+            std::make_shared<Texture>(TextureDesc{.width = 8, .height = 8, .format = each.format},
+                                      biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout});
+        const biwa::Result<std::uint64_t> number = Draw(Nearest(texture));
+        ASSERT_TRUE(number) << static_cast<int>(each.format) << ": " << number.error();
+        EXPECT_EQ(Pixel(5, 9), each.drawn) << static_cast<int>(each.format) << std::hex << ": " << Pixel(5, 9);
+    }
+}
+
 // Every BC format, 8 x 8 texels of blocks all zeros, which each decodes to black (of no alpha, or
 // opaque): sampled, its blocks' sizes as the format has them.
 TEST_F(TextureTest, SamplesEveryBcFormat) {

@@ -45,7 +45,9 @@ class Backing {
 // the low 5 bits, G in the next 6, B in the top 5 (kB5G6R5Unorm, Vulkan's name from the top). 1 byte a texel: R
 // (kR8Unorm). Or blocks of 4 x 4 texels compressed as BC1 to BC7 (Vulkan's BC formats of the same names). Or blocks of
 // ASTC, 16 bytes each, of their storage's block size (`BlockLinear::block` texels across, `BlockDown` down: 4 x 4 to 12
-// x 12), linear or sRGB-encoded (kAstcUnorm, kAstcSrgb), which the device samples decoded to RGBA8.
+// x 12), linear or sRGB-encoded (kAstcUnorm, kAstcSrgb), which the device samples decoded to RGBA8. Or one, two or four
+// channels of 8 or 16 bits, signed normalized (Snorm), unsigned normalized (Unorm) or half floats (Float), R first; two
+// 32-bit floats (kRg32Float); or R, G and B in 10 bits each from the lowest, A in the top 2 (kRgb10A2Unorm).
 enum class Format : std::uint8_t {
     kRgba8Unorm,
     kRgba8Srgb,
@@ -74,16 +76,35 @@ enum class Format : std::uint8_t {
     kB5G6R5Unorm,
     kAstcUnorm,
     kAstcSrgb,
+    kR8Snorm,
+    kRg8Snorm,
+    kRgba8Snorm,
+    kR16Unorm,
+    kRg16Unorm,
+    kRgba16Unorm,
+    kR16Float,
+    kRg16Float,
+    kRgba16Float,
+    kRg32Float,
+    kRgb10A2Unorm,
 };
 
 // A texel's bytes in a format of single texels; 0 for a compressed format.
 constexpr std::uint32_t TexelBytes(Format format) {
     switch (format) {
         case Format::kR8Unorm:
+        case Format::kR8Snorm:
             return 1;
         case Format::kRg8Unorm:
         case Format::kB5G6R5Unorm:
+        case Format::kRg8Snorm:
+        case Format::kR16Unorm:
+        case Format::kR16Float:
             return 2;
+        case Format::kRgba16Unorm:
+        case Format::kRgba16Float:
+        case Format::kRg32Float:
+            return 8;
         case Format::kRgba32Float:
             return 16;
         case Format::kBc1RgbaSrgb:
@@ -110,6 +131,10 @@ constexpr std::uint32_t TexelBytes(Format format) {
         case Format::kR11G11B10Float:
         case Format::kDepth24Stencil8:
         case Format::kR32Float:
+        case Format::kRgba8Snorm:
+        case Format::kRg16Unorm:
+        case Format::kRg16Float:
+        case Format::kRgb10A2Unorm:
             break;
     }
     return 4;

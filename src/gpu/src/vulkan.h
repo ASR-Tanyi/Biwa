@@ -112,6 +112,7 @@ struct TextureBacking final : Backing {
     bool decoded = false;
     bool red_and_blue_swapped = false;      // B5G6R5 texels held as R5G6B5 (submit.cpp)
     std::map<ViewDesc, VkImageView> views;  // shaders' views, made as draws need them
+    bool color_target = false;              // has COLOR_ATTACHMENT usage
     bool storage = false;                   // has STORAGE usage: shaders use it in the GENERAL layout
     bool gpu_written = false;               // its texels are the GPU's, no longer its storage's
     std::optional<std::uint64_t> uploaded;  // the hash of its storage's bytes last uploaded

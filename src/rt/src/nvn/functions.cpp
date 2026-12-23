@@ -699,13 +699,24 @@ struct FormatInfo {
 };
 constexpr auto kFormats = std::to_array<FormatInfo>({
     {.nvn = 1, .gpu = gpu::Format::kR8Unorm, .bytes = 1},                                      // R8
+    {.nvn = 2, .gpu = gpu::Format::kR8Snorm, .bytes = 1},                                      // R8SN
+    {.nvn = 5, .gpu = gpu::Format::kR16Float, .bytes = 2},                                     // R16F
+    {.nvn = 6, .gpu = gpu::Format::kR16Unorm, .bytes = 2},                                     // R16
     {.nvn = 10, .gpu = gpu::Format::kR32Float},                                                // R32F
     {.nvn = 13, .gpu = gpu::Format::kRg8Unorm, .bytes = 2},                                    // RG8
-    {.nvn = 46, .gpu = gpu::Format::kRgba32Float, .bytes = 16},                                // RGBA32F
+    {.nvn = 14, .gpu = gpu::Format::kRg8Snorm, .bytes = 2},                                    // RG8SN
+    {.nvn = 17, .gpu = gpu::Format::kRg16Float},                                               // RG16F
+    {.nvn = 18, .gpu = gpu::Format::kRg16Unorm},                                               // RG16
+    {.nvn = 22, .gpu = gpu::Format::kRg32Float, .bytes = 8},                                   // RG32F
     {.nvn = 37, .gpu = gpu::Format::kRgba8Unorm},                                              // RGBA8
+    {.nvn = 38, .gpu = gpu::Format::kRgba8Snorm},                                              // RGBA8SN
+    {.nvn = 41, .gpu = gpu::Format::kRgba16Float, .bytes = 8},                                 // RGBA16F
+    {.nvn = 42, .gpu = gpu::Format::kRgba16Unorm, .bytes = 8},                                 // RGBA16
+    {.nvn = 46, .gpu = gpu::Format::kRgba32Float, .bytes = 16},                                // RGBA32F
     {.nvn = 53, .gpu = gpu::Format::kDepth24Stencil8},                                         // DEPTH24_STENCIL8
     {.nvn = 56, .gpu = gpu::Format::kRgba8Srgb},                                               // RGBA8_SRGB
     {.nvn = 60, .gpu = gpu::Format::kB5G6R5Unorm, .bytes = 2},                                 // RGB565
+    {.nvn = 61, .gpu = gpu::Format::kRgb10A2Unorm},                                            // RGB10A2
     {.nvn = 63, .gpu = gpu::Format::kR11G11B10Float},                                          // R11G11B10F
     {.nvn = 65, .gpu = gpu::Format::kBc1RgbUnorm, .block = 4, .bytes = 8},                     // RGB_DXT1
     {.nvn = 66, .gpu = gpu::Format::kBc1RgbaUnorm, .block = 4, .bytes = 8},                    // RGBA_DXT1

@@ -334,6 +334,13 @@ Confirmed against NVN:
   `NVN_TEXTURE_TARGET_2D` = 1,
   `NVN_DEPTH_FUNC_LESS` = 2 (a depth-stencil state's default).
 
+- The other formats of single texels, whose numbers a retail game's own table (from its texture
+  containers' formats to NVN's) gives: `NVN_FORMAT_R8SN` = 2, `R16F` = 5, `R16` = 6, `RG8SN` = 14, `RG16F` = 17,
+  `RG16` = 18, `RG32F` = 22, `RGBA8SN` = 38, `RGBA16F` = 41, `RGBA16` = 42, `RGB10A2` = 61 (R in the low
+  10 bits). The table has more that Biwa stops at, by number, until a game uses them: the integer formats (`R8UI` = 3
+  to `RGBA32I` = 48 among them), `RGBA4` = 57, `RGB5A1` = 59, `RGB9E5F` = 64, `DEPTH16` = 50, `DEPTH32F` = 52,
+  `DEPTH32F_STENCIL8` = 54, and the BGR orders from 149.
+
 Pending confirmation, each checked against the first game that relies on it:
 
 - The API version: major 53, minor 312, what consoles on that SDK line report. A game checks that

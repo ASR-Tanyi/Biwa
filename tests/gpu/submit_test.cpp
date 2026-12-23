@@ -205,6 +205,19 @@ TEST_F(SubmitTest, ClearsATwoByteTexture) {
     EXPECT_EQ(std::to_integer<int>(storage_[kReadback + 32]), 0);  // past the copy
 }
 
+// RGBA16F: four half floats a texel.
+TEST_F(SubmitTest, ClearsAHalfFloatTexture) {
+    auto halves = std::make_shared<Texture>(
+        biwa::gpu::TextureDesc{.width = 4, .height = 4, .format = biwa::gpu::Format::kRgba16Float});
+    Finish(Submit({List({SetRenderTargets{.colors = {halves}},
+                         ClearColor{.color = {2.0F, 0.5F, 0.0F, 1.0F}, .mask = 0xF}, ReadBack(halves)})}));
+    constexpr std::array<std::uint16_t, 4> kExpected = {0x4000, 0x3800, 0, 0x3C00};
+    for (std::uint64_t i = 0; i < 16; ++i) {
+        EXPECT_EQ(std::memcmp(&storage_[kReadback + (sizeof kExpected * i)], kExpected.data(), sizeof kExpected), 0)
+            << i;
+    }
+}
+
 // B5G6R5: R, G and B in 5, 6 and 5 bits of a 16-bit word, R at the bottom (0.5 rounds to 16 of 31
 // and 32 of 63).
 TEST_F(SubmitTest, ClearsAPackedSixteenBitTexture) {

@@ -177,6 +177,17 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
         case Format::kR32Float:
         case Format::kRgba32Float:
         case Format::kDepth24Stencil8:
+        case Format::kR8Snorm:
+        case Format::kRg8Snorm:
+        case Format::kRgba8Snorm:
+        case Format::kR16Unorm:
+        case Format::kRg16Unorm:
+        case Format::kRgba16Unorm:
+        case Format::kR16Float:
+        case Format::kRg16Float:
+        case Format::kRgba16Float:
+        case Format::kRg32Float:
+        case Format::kRgb10A2Unorm:
             break;
     }
     const VolkDeviceTable& vk = core->vk;
@@ -189,12 +200,15 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
                             : desc.format == Format::kAstcSrgb  ? VK_FORMAT_R8G8B8A8_SRGB
                                                                 : VulkanFormat(desc.format);
     backing->format = format;
-    const VkImageUsageFlags attachment = depth_stencil ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
-                                         : compressed  ? 0U
-                                                       : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    // A texture shaders may store to has STORAGE usage where its format allows that.
+    // What a texture can be used as depends on its format: a device need not draw into the signed
+    // normalized and 16-bit normalized ones, nor let shaders store to every format.
     VkFormatProperties properties{};
     vkGetPhysicalDeviceFormatProperties(core->physical, format, &properties);
+    backing->color_target = !depth_stencil && !compressed &&
+                            (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0;
+    const VkImageUsageFlags attachment = depth_stencil           ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                                         : backing->color_target ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                                                                 : 0U;
     backing->storage =
         desc.storage && !depth_stencil && (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
     const bool cubes = desc.layers % 6 == 0 && desc.width == desc.height && !multisampled;
@@ -2498,6 +2512,11 @@ class Translator {
             }
             if (target->desc().levels != 1 || target->desc().layers != 1 || target->desc().depth != 0) {
                 return Fail(Errc::kUnsupported, "a render target of several levels, layers or slices");
+            }
+            if (!(*image)->color_target) {
+                return Fail(Errc::kUnsupported,
+                            std::format("a render target in format {}, which the device does not draw into",
+                                        static_cast<int>(target->desc().format)));
             }
             Transition(**image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
             Written(**image);

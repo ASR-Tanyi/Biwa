@@ -501,6 +501,16 @@ TEST_F(NvnTest, SizesATextureOneDimensionAtATime) {
     Call("nvnTextureBuilderSetSize1D", {builder, 256});
     EXPECT_EQ(storage(), 256U * 4 * 8);  // a GOB's 8 rows, though one is used
 
+    // The bytes of a texel of each format of single texels.
+    Call("nvnTextureBuilderSetSize2D", {builder, 64, 64});
+    for (const auto& [format, bytes] : std::to_array<std::pair<std::uint64_t, std::uint64_t>>(
+             {{1, 1},  {2, 1},  {5, 2},  {6, 2},  {10, 4},  {13, 2}, {14, 2}, {17, 4}, {18, 4}, {22, 8},
+              {37, 4}, {38, 4}, {41, 8}, {42, 8}, {46, 16}, {53, 4}, {56, 4}, {60, 2}, {61, 4}, {63, 4}})) {
+        Call("nvnTextureBuilderSetFormat", {builder, format});
+        EXPECT_EQ(storage(), 4096 * bytes) << format;
+    }
+    Call("nvnTextureBuilderSetFormat", {builder, 37});
+
     // Its getters give the settings back.
     Call("nvnTextureBuilderSetSize3D", {builder, 16, 8, 2});
     Call("nvnTextureBuilderSetLevels", {builder, 3});
@@ -525,9 +535,9 @@ TEST_F(NvnTest, StopsAtWhatItDoesNotKnowYet) {
               "[nvn] nvnDeviceGetInteger: device info 999 is not known yet");
     const std::uint64_t builder = At(0x800);
     Call("nvnTextureBuilderSetDefaults", {builder});
-    Call("nvnTextureBuilderSetFormat", {builder, 38});
+    Call("nvnTextureBuilderSetFormat", {builder, 57});  // RGBA4
     EXPECT_EQ(Stops("nvnTextureBuilderGetStorageSize", {builder}),
-              "[nvn] nvnTextureBuilderGetStorageSize: texture format 38 is not known yet");
+              "[nvn] nvnTextureBuilderGetStorageSize: texture format 57 is not known yet");
     Call("nvnMemoryPoolBuilderSetDevice", {builder, device});
     Call("nvnMemoryPoolBuilderSetDefaults", {builder});
     Call("nvnMemoryPoolBuilderSetStorage", {builder, kHeapRegion.base + 0x10, kPageSize});
