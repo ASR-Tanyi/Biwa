@@ -145,6 +145,14 @@ TEST_F(FileTest, WriteAfterCloseIsAnInternalError) {
     EXPECT_EQ(out->WriteAt(0, AsBytes("x")).error().code(), Errc::kInternal);
 }
 
+TEST_F(FileTest, SyncsAFileAndSaysWhichItCannot) {
+    ASSERT_TRUE(biwa::WriteFileAtomic(dir_ / "save.bin", AsBytes("saved")).has_value());
+    EXPECT_TRUE(biwa::SyncFile(dir_ / "save.bin"));
+    const auto missing = biwa::SyncFile(dir_ / "missing.bin");
+    ASSERT_FALSE(missing);
+    EXPECT_NE(missing.error().message().find("missing.bin"), std::string::npos);
+}
+
 TEST_F(FileTest, AtomicWriteReplacesAndLeavesNoTemporary) {
     const fs::path path = dir_ / "manifest.json";
     ASSERT_TRUE(biwa::WriteFileAtomic(path, AsBytes("first")).has_value());

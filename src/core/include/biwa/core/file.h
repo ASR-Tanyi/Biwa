@@ -76,4 +76,8 @@ Result<std::string> ReadFileText(const std::filesystem::path& path);
 // never a partial one.
 Status WriteFileAtomic(const std::filesystem::path& path, std::span<const std::byte> data);
 
+// Has the disk hold what was written to a file, which otherwise may wait in the system's cache and
+// be lost with the power.
+Status SyncFile(const std::filesystem::path& path);
+
 }  // namespace biwa

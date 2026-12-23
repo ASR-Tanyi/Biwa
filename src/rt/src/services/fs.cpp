@@ -25,6 +25,7 @@
 #include "biwa/a64/a64_sem.h"
 #include "biwa/core/file.h"
 #include "biwa/rt/kernel.h"
+#include "save_folder.h"
 #include "services.h"
 
 namespace biwa::rt::services {
@@ -166,10 +167,8 @@ class RomfsStorage final : public ServiceObject {
     InputFile file_;
 };
 
-// A save data file system's host folder (Atmosphère's DirectorySaveDataFileSystem): the committed
-// contents in 0/, the copy the client changes in 1/; Commit replaces 0/ with a copy of 1/ made in
-// _/ first, so that a commit cut short leaves one whole copy. Its folder stays the system's while
-// the file system or one of its files is open.
+// A save data file system's host folder (save_folder.h), which stays the system's while the file system
+// or one of its files is open.
 class SaveData {
    public:
     SaveData(SystemState& system, fs::path root) : system_(system), root_(std::move(root)) {}
@@ -182,59 +181,27 @@ class SaveData {
     SaveData(SaveData&&) = delete;
     SaveData& operator=(SaveData&&) = delete;
 
-    [[nodiscard]] fs::path working() const { return root_ / "1"; }
+    [[nodiscard]] fs::path working() const { return SaveWorkingFolder(root_); }
 
-    // The working copy, from what was last committed (finishing a commit that was cut short).
-    void Prepare() const {
-        const fs::path committed = root_ / "0";
-        const fs::path synchronizing = root_ / "_";
-        std::error_code error;
-        if (fs::exists(synchronizing)) {
-            if (fs::exists(committed)) {
-                fs::remove_all(synchronizing, error);  // cut short while copying: 0/ is whole
-            } else {
-                fs::rename(synchronizing, committed, error);  // cut short after removing 0/
-            }
-            if (error) {
-                HostFailure("finishing a commit in", root_, error);
-            }
-        }
-        fs::create_directories(committed, error);
-        fs::remove_all(working(), error);
-        if (!error) {
-            fs::copy(committed, working(), fs::copy_options::recursive, error);
-        }
-        if (error) {
-            HostFailure("preparing", root_, error);
-        }
-    }
+    void Prepare() const { StopIfFailed(PrepareSave(root_)); }
 
     [[nodiscard]] std::uint32_t Commit() const {
         if (writable_files > 0) {
             return kResultWriteModeFileNotClosed;
         }
-        const fs::path committed = root_ / "0";
-        const fs::path synchronizing = root_ / "_";
-        std::error_code error;
-        fs::remove_all(synchronizing, error);
-        if (!error) {
-            fs::copy(working(), synchronizing, fs::copy_options::recursive, error);
-        }
-        if (!error) {
-            fs::remove_all(committed, error);
-        }
-        if (!error) {
-            fs::rename(synchronizing, committed, error);
-        }
-        if (error) {
-            HostFailure("committing", root_, error);
-        }
+        StopIfFailed(CommitSave(root_));
         return 0;
     }
 
     std::atomic<int> writable_files{0};  // open with OpenMode Write: Commit waits for them
 
    private:
+    static void StopIfFailed(const Status& status) {
+        if (!status) {
+            StopRequest(std::format("fsp-srv: save data: {}", status.error().message()));
+        }
+    }
+
     SystemState& system_;
     fs::path root_;
 };

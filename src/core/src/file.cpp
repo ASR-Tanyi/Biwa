@@ -334,4 +334,31 @@ Status WriteFileAtomic(const std::filesystem::path& path, std::span<const std::b
     return {};
 }
 
+Status SyncFile(const std::filesystem::path& path) {
+#ifdef _WIN32
+    HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return SystemFailure("cannot open", path);
+    }
+    Status status;
+    if (FlushFileBuffers(handle) == 0) {
+        status = SystemFailure("cannot flush", path);
+    }
+    CloseHandle(handle);
+    return status;
+#else
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return SystemFailure("cannot open", path);
+    }
+    Status status;
+    if (fsync(fd) != 0) {
+        status = SystemFailure("cannot flush", path);
+    }
+    close(fd);
+    return status;
+#endif
+}
+
 }  // namespace biwa
