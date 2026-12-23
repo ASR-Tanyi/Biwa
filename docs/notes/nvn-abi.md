@@ -74,7 +74,8 @@ overwrites its stack.
 - A memory pool's storage is the game's memory, and its GPU address is the storage's guest address,
   so GPU addresses are unique (an interval map turns one into pool and offset). A buffer's address
   is its pool's address plus its offset; `nvnBufferMap` and `nvnMemoryPoolMap` give the storage's
-  guest address.
+  guest address. `nvnBufferFlushMappedRange` and `InvalidateMappedRange` (`buffer, offset, size`),
+  for CPU-cached pools, have nothing to do.
 - Render targets and textures the GPU writes or reads often are `VkImage`s in `DEVICE_LOCAL` memory;
   their guest storage is read back only where the game reads what the GPU wrote.
 - A texture's storage size is its block-linear size, as the GPU lays it out: rows of GOBs (64 bytes
@@ -199,7 +200,9 @@ per-instance streams start at the base instance, and shaders see instance IDs fr
 instance index less the base instance).
 `nvnCommandBufferSetViewports` and `SetScissors` keep the first viewport and scissor (the others
 are for shaders that pick one, not translated yet), a viewport in whole texels;
-`nvnCommandBufferSetDepthRange` sets the depth range. `nvnCommandBufferSetRenderTargets` takes a
+`nvnCommandBufferSetDepthRange` sets the depth range, as does the first of
+`nvnCommandBufferSetDepthRanges` (`first, count, ranges`: each range its near and far depth, two
+floats). `nvnCommandBufferSetRenderTargets` takes a
 `DEPTH24_STENCIL8` depth target (its view selecting the whole texture), which
 `nvnCommandBufferClearDepthStencil` clears (its stencil whole or not at all);
 `nvnCommandBufferBindDepthStencilState` sets the depth test, write and function (`NVNdepthFunc`
@@ -222,7 +225,8 @@ is a float's step at the polygon's depth, not D24's).
 `nvnCommandBufferSetBlendColor` the constant colour. Debug groups and markers (`Push`/`PopDebugGroup`
 and `InsertDebugMarker`, static, dynamic or plain) record nothing. Fixed-function state Biwa does not draw with yet
 records nothing while it is off and stops when it is on: the second source's blend functions
-(0x10–0x13) and advanced blend modes, channel masks other than all channels,
+(0x10–0x13) and advanced blend modes, logic ops other than `COPY` (3), the alpha test's functions
+other than `ALWAYS` (8), sample masks that leave out a sample, channel masks other than all channels,
 polygon modes other than fill, alpha to coverage, coverage to colour, programmable sample
 locations, multisampled targets, the depth bounds test, rasterizer discard and conservative
 rasterization. `nvnCommandBufferSetDepthClamp` clamps depths to the depth range instead of clipping

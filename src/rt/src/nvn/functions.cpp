@@ -550,6 +550,15 @@ std::uint64_t BufferGetSize(Nvn& nvn, Address buffer) {
     const Lock lock(StateOf(nvn).mutex);
     return StateOf(nvn).Get<Buffer>(Kind::kBuffer, buffer, "nvnBufferGetSize").size;
 }
+// nvnBufferFlushMappedRange and InvalidateMappedRange carry a range of a CPU-cached pool from the
+// CPU's cache to memory, and the other way: Biwa's storage is coherent.
+template <const std::string_view& kName>
+void BufferCacheRange(Nvn& nvn, Address buffer, std::int64_t /*offset*/, std::uint64_t /*size*/) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Get<Buffer>(Kind::kBuffer, buffer, kName);
+}
+constexpr std::string_view kBufferFlushMappedRange = "nvnBufferFlushMappedRange";
+constexpr std::string_view kBufferInvalidateMappedRange = "nvnBufferInvalidateMappedRange";
 
 // ---- Textures: builder settings are a TextureSettings at 0x8
 
@@ -2610,7 +2619,7 @@ void CommandBufferBindVertexBuffers(Nvn& nvn, Address buffer, std::int32_t first
     }
 }
 
-// Viewports and scissors past the first are for shaders that pick one, which are not translated
+// Viewports, scissors and depth ranges past the first are for shaders that pick one, which are not translated
 // yet; Biwa keeps the first.
 void CommandBufferSetViewports(Nvn& nvn, Address buffer, std::int32_t first, std::int32_t count, Address values) {
     constexpr std::string_view kFunction = "nvnCommandBufferSetViewports";
@@ -2652,6 +2661,20 @@ void CommandBufferSetDepthRange(Nvn& nvn, Address buffer, float near_depth, floa
     Recording(StateOf(nvn), buffer, "nvnCommandBufferSetDepthRange")
         .commands.emplace_back(gpu::SetDepthRange{.min_depth = near_depth, .max_depth = far_depth});
 }
+// A depth range for each viewport: the near and far depths, as floats.
+void CommandBufferSetDepthRanges(Nvn& nvn, Address buffer, std::int32_t first, std::int32_t count, Address values) {
+    constexpr std::string_view kFunction = "nvnCommandBufferSetDepthRanges";
+    const Lock lock(StateOf(nvn).mutex);
+    gpu::CommandList& list = Recording(StateOf(nvn), buffer, kFunction);
+    if (first < 0 || count < 0) {
+        Stop(std::format("{}: {} depth ranges from {}", kFunction, count, first));
+    }
+    if (first != 0 || count == 0) {
+        return;
+    }
+    const auto range = Load<std::array<float, 2>>(values);
+    list.commands.emplace_back(gpu::SetDepthRange{.min_depth = range[0], .max_depth = range[1]});
+}
 
 // Fixed-function state Biwa does not draw with yet: a call that leaves it off is recorded as
 // nothing; one that turns it on stops, saying what. The values that only matter while it is on
@@ -2676,6 +2699,18 @@ void CommandBufferSetRasterizerDiscard(Nvn& nvn, Address buffer, std::int32_t en
 }
 void CommandBufferSetConservativeRasterEnable(Nvn& nvn, Address buffer, std::int32_t enable) {
     Unsupported(nvn, buffer, enable != 0, "nvnCommandBufferSetConservativeRasterEnable", "conservative rasterization");
+}
+// The samples drawn into, a bit each: a texture has 8 at most.
+void CommandBufferSetSampleMask(Nvn& nvn, Address buffer, std::uint32_t mask) {
+    Unsupported(nvn, buffer, (mask & 0xFF) != 0xFF, "nvnCommandBufferSetSampleMask", "a sample mask");
+}
+// What the alpha test compares with, and the vertices of a patch: they matter only to a colour state
+// with the alpha test on and to draws of patches, which stop.
+void CommandBufferSetAlphaRef(Nvn& nvn, Address buffer, float /*ref*/) {
+    Unsupported(nvn, buffer, false, "nvnCommandBufferSetAlphaRef", "the alpha test");
+}
+void CommandBufferSetPatchSize(Nvn& nvn, Address buffer, std::int32_t /*size*/) {
+    Unsupported(nvn, buffer, false, "nvnCommandBufferSetPatchSize", "patches");
 }
 // Debug groups and markers, for the console's GPU tools: recorded as nothing (the command buffer
 // must be recording, as for every command).
@@ -3215,8 +3250,24 @@ std::int32_t MultisampleStateGetCoverageModulationMode(Nvn& /*nvn*/, Address sta
     return Load<std::uint8_t>(state + 0x6);
 }
 
-// NVNcolorState (4 bytes): bit i, blending of colour target i.
+// NVNcolorState (4 bytes): bit i, blending of colour target i; the logic op and the alpha test's
+// function in the next two bytes, each as its difference from the default (NVNlogicOp COPY 3 and
+// NVNalphaFunc ALWAYS 8, which change nothing drawn).
+constexpr std::uint8_t kLogicOpCopy = 3;
+constexpr std::uint8_t kAlphaFuncAlways = 8;
 void ColorStateSetDefaults(Nvn& /*nvn*/, Address state) { Store(state, std::uint32_t{0}); }
+void ColorStateSetLogicOp(Nvn& /*nvn*/, Address state, std::int32_t op) {
+    if (op < 0 || op > 15) {
+        Stop(std::format("nvnColorStateSetLogicOp: logic op {}", op));
+    }
+    Store(state + 0x1, static_cast<std::uint8_t>(static_cast<std::uint8_t>(op) ^ kLogicOpCopy));
+}
+void ColorStateSetAlphaTest(Nvn& /*nvn*/, Address state, std::int32_t function) {
+    if (function < 1 || function > 8) {
+        Stop(std::format("nvnColorStateSetAlphaTest: alpha function {}", function));
+    }
+    Store(state + 0x2, static_cast<std::uint8_t>(static_cast<std::uint8_t>(function) ^ kAlphaFuncAlways));
+}
 void ColorStateSetBlendEnable(Nvn& /*nvn*/, Address state, std::int32_t index, std::int32_t enable) {
     const std::uint32_t bit = 1U << (static_cast<std::uint32_t>(index) & 7);
     const auto bits = Load<std::uint32_t>(state);
@@ -3423,12 +3474,18 @@ void CommandBufferBindBlendState(Nvn& nvn, Address buffer, Address state) {
     Recording(StateOf(nvn), buffer, kFunction)
         .commands.emplace_back(gpu::SetBlendFunction{.target = bytes[0], .function = function});
 }
-// The colour targets blended into.
+// The colour targets blended into. Logic ops and the alpha test are not drawn yet.
 void CommandBufferBindColorState(Nvn& nvn, Address buffer, Address state) {
     constexpr std::string_view kFunction = "nvnCommandBufferBindColorState";
-    const auto targets = Load<std::uint32_t>(state) & 0xFF;
+    const auto bytes = Load<std::array<std::uint8_t, 4>>(state);
+    if (bytes[1] != 0) {
+        Stop(std::format("{}: logic op {} is not drawn yet", kFunction, bytes[1] ^ kLogicOpCopy));
+    }
+    if (bytes[2] != 0) {
+        Stop(std::format("{}: the alpha test (function {}) is not drawn yet", kFunction, bytes[2] ^ kAlphaFuncAlways));
+    }
     const Lock lock(StateOf(nvn).mutex);
-    Recording(StateOf(nvn), buffer, kFunction).commands.emplace_back(gpu::SetBlendEnables{.targets = targets});
+    Recording(StateOf(nvn), buffer, kFunction).commands.emplace_back(gpu::SetBlendEnables{.targets = bytes[0]});
 }
 void CommandBufferBindChannelMaskState(Nvn& nvn, Address buffer, Address state) {
     Unsupported(nvn, buffer, Load<std::uint32_t>(state) != ~std::uint32_t{0}, "nvnCommandBufferBindChannelMaskState",
@@ -3576,6 +3633,8 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnBufferMap", BufferMap),
     BIWA_NVN("nvnBufferGetAddress", BufferGetAddress),
     BIWA_NVN("nvnBufferGetSize", BufferGetSize),
+    BIWA_NVN("nvnBufferFlushMappedRange", BufferCacheRange<kBufferFlushMappedRange>),
+    BIWA_NVN("nvnBufferInvalidateMappedRange", BufferCacheRange<kBufferInvalidateMappedRange>),
     BIWA_NVN("nvnTextureViewSetDefaults", TextureViewSetDefaults),
     BIWA_NVN("nvnTextureViewSetLevels", TextureViewSetLevels),
     BIWA_NVN("nvnTextureViewSetLayers", TextureViewSetLayers),
@@ -3738,6 +3797,10 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnCommandBufferSetViewports", CommandBufferSetViewports),
     BIWA_NVN("nvnCommandBufferSetScissors", CommandBufferSetScissors),
     BIWA_NVN("nvnCommandBufferSetDepthRange", CommandBufferSetDepthRange),
+    BIWA_NVN("nvnCommandBufferSetDepthRanges", CommandBufferSetDepthRanges),
+    BIWA_NVN("nvnCommandBufferSetSampleMask", CommandBufferSetSampleMask),
+    BIWA_NVN("nvnCommandBufferSetAlphaRef", CommandBufferSetAlphaRef),
+    BIWA_NVN("nvnCommandBufferSetPatchSize", CommandBufferSetPatchSize),
     BIWA_NVN("nvnCommandBufferSetDepthBounds", CommandBufferSetDepthBounds),
     BIWA_NVN("nvnCommandBufferSetDepthClamp", CommandBufferSetDepthClamp),
     BIWA_NVN("nvnCommandBufferSetRasterizerDiscard", CommandBufferSetRasterizerDiscard),
@@ -3764,6 +3827,8 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnColorStateSetDefaults", ColorStateSetDefaults),
     BIWA_NVN("nvnColorStateSetBlendEnable", ColorStateSetBlendEnable),
     BIWA_NVN("nvnColorStateGetBlendEnable", ColorStateGetBlendEnable),
+    BIWA_NVN("nvnColorStateSetLogicOp", ColorStateSetLogicOp),
+    BIWA_NVN("nvnColorStateSetAlphaTest", ColorStateSetAlphaTest),
     BIWA_NVN("nvnChannelMaskStateSetDefaults", ChannelMaskStateSetDefaults),
     BIWA_NVN("nvnChannelMaskStateSetChannelMask", ChannelMaskStateSetChannelMask),
     BIWA_NVN("nvnChannelMaskStateGetChannelMask", ChannelMaskStateGetChannelMask),

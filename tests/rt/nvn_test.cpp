@@ -536,6 +536,8 @@ TEST_F(NvnTest, StopsAtWhatItDoesNotKnowYet) {
     Call("nvnBufferBuilderSetDefaults", {buffer_builder});
     Call("nvnBufferBuilderSetStorage", {buffer_builder, At(0x200), 0xF00, 0x100});
     EXPECT_EQ(Call("nvnBufferInitialize", {At(0x400), buffer_builder}), 1U);
+    Call("nvnBufferFlushMappedRange", {At(0x400), 0, 0x100});
+    Call("nvnBufferInvalidateMappedRange", {At(0x400), 0, 0x100});
     Call("nvnBufferBuilderSetStorage", {buffer_builder, At(0x200), 0xF00, 0x101});
     EXPECT_EQ(Stops("nvnBufferInitialize", {At(0x440), buffer_builder}),
               "[nvn] nvnBufferInitialize: 0x101 bytes at 0xf00 of a memory pool of 0x1000 bytes");
@@ -2374,6 +2376,51 @@ TEST_F(NvnTest, RecordsBlending) {
                                                            .dst_alpha = BlendFactor::kOneMinusConstantAlpha,
                                                            .alpha = biwa::gpu::BlendOp::kMax}));
     EXPECT_EQ(std::get<biwa::gpu::SetBlendColor>(list[2]).color, constant);
+
+    // Logic ops and the alpha test at what changes nothing (COPY 3, ALWAYS 8), then otherwise.
+    Call("nvnCommandBufferBeginRecording", {commands});
+    Call("nvnColorStateSetLogicOp", {color, 3});
+    Call("nvnColorStateSetAlphaTest", {color, 8});
+    Call("nvnCommandBufferBindColorState", {commands, color});
+    CallFloats("nvnCommandBufferSetAlphaRef", {commands}, {0.5F});
+    Call("nvnColorStateSetLogicOp", {color, 6});  // XOR
+    EXPECT_EQ(Stops("nvnCommandBufferBindColorState", {commands, color}),
+              "[nvn] nvnCommandBufferBindColorState: logic op 6 is not drawn yet");
+    Call("nvnColorStateSetLogicOp", {color, 3});
+    Call("nvnColorStateSetAlphaTest", {color, 5});  // GREATER
+    EXPECT_EQ(Stops("nvnCommandBufferBindColorState", {commands, color}),
+              "[nvn] nvnCommandBufferBindColorState: the alpha test (function 5) is not drawn yet");
+    EXPECT_EQ(Stops("nvnColorStateSetAlphaTest", {color, 0}), "[nvn] nvnColorStateSetAlphaTest: alpha function 0");
+    const std::uint64_t plain = Call("nvnCommandBufferEndRecording", {commands});
+    const std::vector<biwa::gpu::Command>& nothing_more = nvn_->state().lists.at(plain)->commands;
+    ASSERT_EQ(nothing_more.size(), 1U);
+    EXPECT_EQ(std::get<biwa::gpu::SetBlendEnables>(nothing_more[0]).targets, 2U);
+}
+
+// A depth range for each viewport, of which the first is kept, and the state that matters only to
+// what is not drawn yet.
+TEST_F(NvnTest, RecordsTheFirstDepthRange) {
+    const std::uint64_t device = Device();
+    const std::uint64_t commands = At(0x100);
+    ASSERT_EQ(Call("nvnCommandBufferInitialize", {commands, device}), 1U);
+    Call("nvnCommandBufferBeginRecording", {commands});
+    const std::uint64_t ranges = At(0x300);
+    const std::array<float, 4> depths = {1.0F, 0.25F, 0.0F, 0.5F};  // near and far, twice
+    std::memcpy(sem_host(ranges), depths.data(), sizeof depths);
+    Call("nvnCommandBufferSetDepthRanges", {commands, 0, 2, ranges});
+    Call("nvnCommandBufferSetDepthRanges", {commands, 1, 1, ranges + 8});
+    Call("nvnCommandBufferSetDepthRanges", {commands, 0, 0, 0});
+    Call("nvnCommandBufferSetSampleMask", {commands, 0xFFFF'FFFF});
+    Call("nvnCommandBufferSetPatchSize", {commands, 3});
+    EXPECT_EQ(Stops("nvnCommandBufferSetDepthRanges", {commands, 0, 0xFFFF'FFFF, ranges}),
+              "[nvn] nvnCommandBufferSetDepthRanges: -1 depth ranges from 0");
+    EXPECT_EQ(Stops("nvnCommandBufferSetSampleMask", {commands, 1}),
+              "[nvn] nvnCommandBufferSetSampleMask: a sample mask is not drawn yet");
+    const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
+    const std::vector<biwa::gpu::Command>& list = nvn_->state().lists.at(handle)->commands;
+    ASSERT_EQ(list.size(), 1U);
+    EXPECT_EQ(std::get<biwa::gpu::SetDepthRange>(list[0]).min_depth, 1.0F);
+    EXPECT_EQ(std::get<biwa::gpu::SetDepthRange>(list[0]).max_depth, 0.25F);
 }
 
 // Debug groups and markers record nothing, but only while recording.
