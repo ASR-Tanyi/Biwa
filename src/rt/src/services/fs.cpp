@@ -494,6 +494,16 @@ class SaveFileSystem final : public ServiceObject {
                 ctx.OutObject(std::make_shared<SaveDirectory>(Entries(path, mode)));
                 return;
             }
+            case 13:  // CleanDirectoryRecursively, path: what is in it goes, it stays
+                if (!fs::is_directory(status)) {
+                    return ctx.SetResult(kResultPathNotFound);
+                }
+                for (const std::vector<fs::path> inside = Inside(path); const fs::path& entry : inside) {
+                    if (fs::remove_all(entry, error); error) {
+                        HostFailure("deleting", entry, error);
+                    }
+                }
+                return;
             case 10:  // Commit
                 ctx.SetResult(save_->Commit());
                 return;
@@ -503,6 +513,18 @@ class SaveFileSystem final : public ServiceObject {
     }
 
    private:
+    // What a directory holds, listed before any of it goes.
+    static std::vector<fs::path> Inside(const fs::path& directory) {
+        std::vector<fs::path> found;
+        std::error_code error;
+        for (const fs::directory_entry& entry : fs::directory_iterator(directory, error)) {
+            found.push_back(entry.path());
+        }
+        if (error) {
+            HostFailure("listing", directory, error);
+        }
+        return found;
+    }
     // The entries `mode` asks for, in name order.
     static std::vector<std::vector<std::byte>> Entries(const fs::path& directory, std::uint32_t mode) {
         std::vector<std::pair<std::string, fs::directory_entry>> found;

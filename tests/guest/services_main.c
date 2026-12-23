@@ -3,14 +3,13 @@
 
 // The runtime's services as the SDK uses them, each through sm: as a game gets it, as far as its
 // NPDM allows (guest_pack's: aoc:u, apm, appletOE, audren:u, biwa*, ectx:aw, fsp-srv, lm, pctl, pl:u,
-// time:u): apm
-// (the performance mode follows the docked state; configurations are kept for the system), appletOE
-// as far as the SDK's oe initialization goes (the application proxy and its interfaces, the first
-// message, the modes as apm's), what the SDK's initialization gets of aoc:u, ectx:aw and pctl,
-// time:u's shared memory with the clocks, through svcMapSharedMemory and svcUnmapSharedMemory, a
-// transfer memory a service keeps, set's language and region, and acc:u0's one user and its
-// profile, pl:u's shared fonts, and audren:u's silent renderer. Returns 0 when all is as the console does it, else the
-// number of the check that failed.
+// prepo:u, time:u): apm (the performance mode follows the docked state; configurations are kept for
+// the system), appletOE as far as the SDK's oe initialization goes (the application proxy and its
+// interfaces, the first message, the modes as apm's), what the SDK's initialization gets of aoc:u,
+// ectx:aw and pctl, prepo:u's play reports, time:u's shared memory with the clocks, through
+// svcMapSharedMemory and svcUnmapSharedMemory, and its calendar, a transfer memory a service keeps,
+// set's language and region, and acc:u0's one user and its profile, pl:u's shared fonts, and audren:u's
+// silent renderer. Returns 0 when all is as the console does it, else the number of the check that failed.
 
 #include "ipc.h"
 
@@ -22,6 +21,7 @@ enum {
     kInvalidNewMemoryPermission = 0xD801,
     kInvalidMemoryRegion = 0xDC01,
     kInvalidHandle = 0xE401,
+    kTimeOverflow = 0x19274,
 };
 enum { kRead = 1, kReadWrite = 3, kStateFree = 0, kStateShared = 6, kLocked = 1 };
 enum { kDocked = 1, kInFocus = 1, kFocusStateChanged = 15, kProcessId = 0x81 };
@@ -667,6 +667,14 @@ int main(void) {
                   CallCmif(self, &plain, 12, &on, 1, 0).result == kSuccess);
     CHECK(58, CallCmif(self, &plain, 14, &on, 1, 0).result == kSuccess &&
                   CallCmif(self, &plain, 1, 0, 0, 0).result == kSuccess);
+    // The idle time's extension, 0 until set, and UnlockExit.
+    reply = CallCmif(self, &plain, 63, 0, 0, 4);
+    CHECK(48, reply.result == kSuccess && U32(&reply) == 0);
+    const uint32_t extended = 2;
+    CHECK(49, CallCmif(self, &plain, 62, &extended, 4, 0).result == kSuccess &&
+                  CallCmif(self, &plain, 2, 0, 0, 0).result == kSuccess);
+    reply = CallCmif(self, &plain, 63, 0, 0, 4);
+    CHECK(49, U32(&reply) == 2);
     CHECK(59, CloseHandle(proxy) == kSuccess && CloseHandle(applet) == kSuccess && CloseHandle(apm) == kSuccess);
 
     // What the SDK's initialization does with aoc:u (gets it; opening a user checks its mounts),
@@ -690,11 +698,41 @@ int main(void) {
     CHECK(65, CallCmif(parental, &plain, 1, 0, 0, 0).result == kSuccess);
     CHECK(66, CloseHandle(parental) == kSuccess && CloseHandle(pctl) == kSuccess);
 
+    // prepo:u: play reports, accepted, for no user and for one.
+    const uint32_t prepo = GetService(sm.value, "prepo:u");
+    static const char event[] = "event";
+    static const uint8_t report[4] = {0xDE, 0, 0, 0};
+    Req save = {.type = kCmifRequest, .send_pid = 1, .na = 1, .nx = 1};
+    save.x[0] = (Buf){(uint64_t)event, sizeof event};
+    save.a[0] = (Buf){(uint64_t)report, sizeof report};
+    const uint64_t of_user[3] = {1, 0, 0};
+    CHECK(67, prepo != 0 && CallCmif(prepo, &save, 10104, &reserved, 8, 0).result == kSuccess);
+    CHECK(68, CallCmif(prepo, &save, 10105, of_user, sizeof of_user, 0).result == kSuccess &&
+                  CloseHandle(prepo) == kSuccess);
+
     // time:u: a time zone service, and the shared memory with the clocks.
     const uint32_t time = GetService(sm.value, "time:u");
     CHECK(70, time != 0);
     reply = CallCmif(time, &plain, 3, 0, 0, 0);
-    CHECK(71, reply.result == kSuccess && reply.nmoves == 1 && CloseHandle(reply.moves[0]) == kSuccess);
+    CHECK(71, reply.result == kSuccess && reply.nmoves == 1);
+    // A moment on the host's calendar (ToCalendarTimeWithMyRule): 2025-12-23 03:04:05 UTC, a Tuesday,
+    // whatever the host's time zone, whose offset the calendar gives; and one no calendar has.
+    const uint32_t zone = reply.moves[0];
+    const int64_t moment = 1766459045;
+    reply = CallCmif(zone, &plain, 101, &moment, 8, 0x20);
+    int16_t year;
+    int32_t weekday, year_day, offset;
+    __builtin_memcpy(&year, reply.out, 2);
+    __builtin_memcpy(&weekday, reply.out + 8, 4);
+    __builtin_memcpy(&year_day, reply.out + 12, 4);
+    __builtin_memcpy(&offset, reply.out + 0x1C, 4);
+    const int64_t local = moment + offset, day = local / 86400 - 20445;  // from 2025-12-23
+    CHECK(73, reply.result == kSuccess && offset > -86400 && offset < 86400 && year == 2025 && reply.out[2] == 12);
+    CHECK(74, reply.out[3] == 23 + day && weekday == 2 + day && year_day == 356 + day);
+    CHECK(75, reply.out[4] * 3600 + reply.out[5] * 60 + reply.out[6] == local % 86400 && reply.out[0x10] != 0 &&
+                  reply.out[0x17] == 0);
+    const int64_t never = 0x7FFFFFFFFFFFFFFF;
+    CHECK(76, CallCmif(zone, &plain, 101, &never, 8, 0x20).result == kTimeOverflow && CloseHandle(zone) == kSuccess);
     reply = CallCmif(time, &plain, 20, 0, 0, 0);
     CHECK(72, reply.result == kSuccess && reply.ncopies == 1);
     uint32_t clocks = reply.copies[0];

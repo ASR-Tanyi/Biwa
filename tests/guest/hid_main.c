@@ -198,6 +198,20 @@ int main(void) {
     CHECK(77, ClearEvent(no2_event) == kSuccess && PushPlayer(test, 1, 0, 0) == kSuccess);
     CHECK(78, Poll(no2_event) == kSuccess && Load32(kPlayer2) == 0 && Load32(kPlayer2 + 0x4188) == 0 &&
                   Load32(Newest(player2_lifo) + 40) == 0);
+    // The game puts player 1 on No2 and back (SwapNpadAssignment), and disconnects No2's controller,
+    // which stays the host's.
+    const struct {
+        uint32_t ids[2];
+        uint64_t aruid;
+    } swap = {{1, 0}, aruid};
+    CHECK(65,
+          ClearEvent(no2_event) == kSuccess && CallCmif(hid, &with_pid, 130, &swap, sizeof swap, 0).result == kSuccess);
+    CHECK(66, Load32(kPlayer1) == 0 && Load32(kPlayer2) == 1 && Poll(no2_event) == kSuccess);
+    CHECK(67, Push(test, kButtonX, 0, 0, 0, 0) == kSuccess && Load64(Newest(player2_lifo) + 16) == kButtonX);
+    const uint64_t no2[2] = {1, aruid};
+    CHECK(68, CallCmif(hid, &with_pid, 107, no2, sizeof no2, 0).result == kSuccess && Load32(kPlayer2) == 1);
+    CHECK(69, CallCmif(hid, &with_pid, 130, &swap, sizeof swap, 0).result == kSuccess && Load32(kPlayer1) == 1 &&
+                  Load32(kPlayer2) == 0);
     CHECK(79, CloseHandle(no2_event) == kSuccess);
 
     // Handheld only: player 1 is the handheld console (both Joy-Cons attached), and No1 is free.

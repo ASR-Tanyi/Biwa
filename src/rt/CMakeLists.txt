@@ -13,7 +13,7 @@ biwa_add_module(rt LAYER 4
             src/services/acc.cpp src/services/am.cpp src/services/aoc.cpp src/services/apm.cpp
             src/services/audio_dsp.cpp src/services/audout.cpp src/services/audren.cpp
             src/services/ectx.cpp
-            src/services/fs.cpp src/services/hid.cpp src/services/hwopus.cpp src/services/lm.cpp src/services/pctl.cpp
+            src/services/fs.cpp src/services/hid.cpp src/services/hwopus.cpp src/services/lm.cpp src/services/pctl.cpp src/services/prepo.cpp
             src/services/pl.cpp
             src/services/registry.cpp src/services/set.cpp src/services/sm.cpp src/services/test.cpp
             src/services/time.cpp src/services/vi.cpp

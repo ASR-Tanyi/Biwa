@@ -7,11 +7,17 @@
 
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <format>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <span>
+#include <string>
 
 #include "biwa/a64/lowering.h"
 #include "biwa/rt/kernel.h"
@@ -82,12 +88,85 @@ std::shared_ptr<SharedMemory> MakeTimeMemory() {
     return memory;
 }
 
+constexpr std::uint32_t kResultTimeOverflow = MakeResult(116, 201);
+
+// A moment on the calendar of the host's time zone (nn::time::CalendarTime, then
+// CalendarAdditionalInfo): the time zone named by its offset ("+09", "-0330"; "UTC" for none), as the
+// zone database names those with no abbreviation of their own.
+struct Calendar {
+    std::int16_t year = 0;
+    std::int8_t month = 0;  // from 1
+    std::int8_t day = 0;
+    std::int8_t hour = 0;
+    std::int8_t minute = 0;
+    std::int8_t second = 0;
+    std::int8_t padding = 0;
+    std::int32_t weekday = 0;   // from Sunday, 0
+    std::int32_t year_day = 0;  // from 0
+    std::array<char, 8> zone{};
+    std::int32_t daylight_saving = 0;
+    std::int32_t offset = 0;  // seconds ahead of UTC
+};
+static_assert(sizeof(Calendar) == 0x20);
+
+std::optional<Calendar> CalendarOf(std::int64_t posix) {
+    const auto time = static_cast<std::time_t>(posix);
+    std::tm local{};
+#ifdef _WIN32
+    if (localtime_s(&local, &time) != 0) {
+        return std::nullopt;
+    }
+#else
+    if (localtime_r(&time, &local) == nullptr) {
+        return std::nullopt;
+    }
+#endif
+    const std::int64_t year = std::int64_t{local.tm_year} + 1900;
+    if (year < 1 || year > std::numeric_limits<std::int16_t>::max()) {
+        return std::nullopt;
+    }
+    // The offset: the same fields as if they were UTC's, less the time itself.
+    const std::chrono::sys_days day = std::chrono::year(static_cast<int>(year)) /
+                                      std::chrono::month(static_cast<unsigned>(local.tm_mon + 1)) /
+                                      std::chrono::day(static_cast<unsigned>(local.tm_mday));
+    const std::int64_t as_utc = (std::int64_t{day.time_since_epoch().count()} * 86400) +
+                                (std::int64_t{local.tm_hour} * 3600) + (std::int64_t{local.tm_min} * 60) + local.tm_sec;
+    Calendar out{.year = static_cast<std::int16_t>(year),
+                 .month = static_cast<std::int8_t>(local.tm_mon + 1),
+                 .day = static_cast<std::int8_t>(local.tm_mday),
+                 .hour = static_cast<std::int8_t>(local.tm_hour),
+                 .minute = static_cast<std::int8_t>(local.tm_min),
+                 .second = static_cast<std::int8_t>(local.tm_sec),
+                 .weekday = local.tm_wday,
+                 .year_day = local.tm_yday,
+                 .daylight_saving = local.tm_isdst > 0 ? 1 : 0,
+                 .offset = static_cast<std::int32_t>(as_utc - posix)};
+    const std::int32_t minutes = std::abs(out.offset) / 60;
+    std::string name = "UTC";
+    if (minutes != 0) {
+        name = std::format("{}{:02}", out.offset < 0 ? '-' : '+', minutes / 60);
+        if (minutes % 60 != 0) {
+            name += std::format("{:02}", minutes % 60);
+        }
+    }
+    std::memcpy(out.zone.data(), name.data(), std::min(name.size(), out.zone.size() - 1));
+    return out;
+}
+
 class TimeZoneService final : public ServiceObject {
    public:
     [[nodiscard]] std::string_view Name() const override { return "time::ITimeZoneService"; }
 
     void Invoke(IpcContext& ctx) override {
         switch (ctx.command()) {
+            case 101: {  // ToCalendarTimeWithMyRule(PosixTime) -> CalendarTime, CalendarAdditionalInfo
+                const std::optional<Calendar> calendar = CalendarOf(ctx.In<std::int64_t>(0));
+                if (!calendar) {
+                    return ctx.SetResult(kResultTimeOverflow);
+                }
+                ctx.Out(0, *calendar);
+                return;
+            }
             default:
                 ctx.NotImplemented(Name());
         }

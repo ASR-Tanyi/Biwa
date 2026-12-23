@@ -174,7 +174,8 @@ class SelfController final : public ServiceObject {
 
     void Invoke(IpcContext& ctx) override {
         switch (ctx.command()) {
-            case 1:   // LockExit: nothing closes the application from outside yet
+            case 1:   // LockExit and
+            case 2:   // UnlockExit: nothing closes the application from outside yet
             case 11:  // SetOperationModeChangedNotification(b8) and
             case 12:  // SetPerformanceModeChangedNotification(b8): neither mode changes while it runs
             case 13:  // SetFocusHandlingMode(u8, u8, u8): the application stays in focus
@@ -188,6 +189,13 @@ class SelfController final : public ServiceObject {
                 ctx.Out(0, CreateManagedLayer(ctx.kernel()));
                 ctx.Out(8, CreateManagedLayer(ctx.kernel()));
                 return;
+            case 62:  // SetIdleTimeDetectionExtension(u32): 0 none, 1 extended, 2 extended (unsafe), as a
+                      // game asks while a movie plays; kept, as Biwa neither dims nor sleeps
+                idle_time_extension_ = ctx.In<std::uint32_t>(0);
+                return;
+            case 63:  // GetIdleTimeDetectionExtension -> u32
+                ctx.Out(0, idle_time_extension_);
+                return;
             case 91:  // GetAccumulatedSuspendedTickChangedEvent: never signaled, as nothing suspends it
                 ctx.OutCopyHandle(suspended_tick_changed_->readable);
                 return;
@@ -198,6 +206,7 @@ class SelfController final : public ServiceObject {
 
    private:
     std::shared_ptr<Event> suspended_tick_changed_ = std::make_shared<Event>();
+    std::uint32_t idle_time_extension_ = 0;
 };
 
 class WindowController final : public ServiceObject {

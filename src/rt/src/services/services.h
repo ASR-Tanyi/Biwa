@@ -42,6 +42,7 @@ std::shared_ptr<ServiceObject> MakeAudioOutManager();                // "audout:
 std::shared_ptr<ServiceObject> MakeOpusDecoderManager();             // "hwopus"
 std::shared_ptr<ServiceObject> MakeErrorContextWriter();             // "ectx:aw"
 std::shared_ptr<ServiceObject> MakeParentalControlServiceFactory();  // "pctl"
+std::shared_ptr<ServiceObject> MakePlayReportService();              // "prepo:u"
 std::shared_ptr<ServiceObject> MakeTimeService();                    // "time:u"
 std::shared_ptr<ServiceObject> MakeFileSystemProxy();                // "fsp-srv"
 std::shared_ptr<ServiceObject> MakeSettingsServer();                 // "set"

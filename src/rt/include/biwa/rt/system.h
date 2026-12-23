@@ -83,6 +83,8 @@ struct SystemState {
     std::mutex hid_mutex;
     std::shared_ptr<SharedMemory> hid_memory;
     std::array<bool, 8> hid_players = {true};
+    // The npad each player is on, its own until a game swaps two (SwapNpadAssignment).
+    std::array<std::uint8_t, 8> hid_player_npads = {0, 1, 2, 3, 4, 5, 6, 7};
     std::uint32_t hid_styles = ~0U;
     std::uint32_t hid_npads = ~0U;
     std::array<bool, 10> hid_connected{};

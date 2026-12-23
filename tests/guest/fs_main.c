@@ -261,6 +261,11 @@ int main(void) {
     CHECK(73, CreateFile(fs, "/lost.bin", 1) == kSuccess && CloseHandle(fs) == kSuccess);
     fs = OpenSave(proxy, &result);
     CHECK(74, fs != 0 && PathCall(fs, 7, "/lost.bin") == kPathNotFound && PathCall(fs, 7, "/top.bin") == kSuccess);
+    // Cleaned, a directory stays and all that was in it goes, directories in it too.
+    CHECK(76, PathCall(fs, 2, "/dir/inner") == kSuccess && CreateFile(fs, "/dir/inner/b.bin", 1) == kSuccess);
+    CHECK(77, PathCall(fs, 13, "/top.bin") == kPathNotFound && PathCall(fs, 13, "/dir") == kSuccess);
+    CHECK(78, PathCall(fs, 7, "/dir") == kSuccess && PathCall(fs, 7, "/dir/inner") == kPathNotFound &&
+                  PathCall(fs, 7, "/dir/a.bin") == kPathNotFound && PathCall(fs, 7, "/top.bin") == kSuccess);
     CHECK(75, CloseHandle(fs) == kSuccess && CloseHandle(proxy) == kSuccess);
     return 0;
 }

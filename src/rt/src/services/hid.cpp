@@ -165,23 +165,24 @@ std::size_t NpadLifo(std::size_t index, Connection as) {
     return NpadOffset(index) + kNpadFullKeyLifo + (as == Connection::kHandheld ? kNpadCommonLifoSize : 0);
 }
 
-// Where a player is (`player` 0 to 7) with what the application supports: its own npad as a Pro
-// Controller, or for player 1 the handheld console, or a Pro Controller as player 1 whatever it
-// says when it supports neither; none otherwise.
+// Where a player is (`player` 0 to 7) with what the application supports: the npad the player is on
+// as a Pro Controller, or for the first npad the handheld console, or a Pro Controller there whatever
+// it says when it supports neither; none otherwise.
 struct Placement {
     std::size_t npad;
     Connection as;
 };
 std::optional<Placement> Place(const SystemState& system, std::size_t player) {
-    const bool full_key = (system.hid_styles & kStyleFullKey) != 0 && (system.hid_npads & (1U << player)) != 0;
+    const std::size_t npad = system.hid_player_npads.at(player);
+    const bool full_key = (system.hid_styles & kStyleFullKey) != 0 && (system.hid_npads & (1U << npad)) != 0;
     const bool handheld = (system.hid_styles & kStyleHandheld) != 0 && (system.hid_npads & (1U << kIndexHandheld)) != 0;
     if (full_key) {
-        return Placement{.npad = player, .as = Connection::kFullKey};
+        return Placement{.npad = npad, .as = Connection::kFullKey};
     }
-    if (player == 0 && handheld) {
+    if (npad == 0 && handheld) {
         return Placement{.npad = kIndexHandheld, .as = Connection::kHandheld};
     }
-    if (player == 0 && (system.hid_styles & (kStyleFullKey | kStyleHandheld)) == 0) {
+    if (npad == 0 && (system.hid_styles & (kStyleFullKey | kStyleHandheld)) == 0) {
         return Placement{.npad = 0, .as = Connection::kFullKey};
     }
     return std::nullopt;
@@ -419,6 +420,27 @@ class HidServer final : public ServiceObject {
                     ctx.kernel().Signal(*event);
                 }
                 ctx.OutCopyHandle(event->readable);
+                return;
+            }
+            case 107:  // DisconnectNpad(u32 ID, u64 ARUID), the client's process ID: a player's controller is
+                       // the host's, which stays, as if it had connected again at once
+                NpadIndex(ctx.In<std::uint32_t>(0));
+                return;
+            case 130: {  // SwapNpadAssignment(u32 ID, u32 ID, u64 ARUID), the client's process ID: the
+                         // players on the two npads change places
+                const std::size_t one = NpadIndex(ctx.In<std::uint32_t>(0));
+                const std::size_t other = NpadIndex(ctx.In<std::uint32_t>(4));
+                if (one >= kPlayerCount || other >= kPlayerCount) {
+                    StopRequest(
+                        std::format("hid SwapNpadAssignment of npads {} and {}: only the first eight are "
+                                    "swapped yet",
+                                    one, other));
+                }
+                UpdateNpads(ctx.kernel(), [&](SystemState& system) {
+                    for (std::uint8_t& npad : system.hid_player_npads) {
+                        npad = static_cast<std::uint8_t>(npad == one ? other : npad == other ? one : npad);
+                    }
+                });
                 return;
             }
             case 120: {  // SetNpadJoyHoldType(u64 ARUID, u64 hold type), the client's process ID
