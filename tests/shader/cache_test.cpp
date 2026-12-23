@@ -106,6 +106,16 @@ TEST(TranslationCacheTest, KeysChangeWithWhatATranslationDependsOn) {
     changed = stage;
     changed.inputs[2] = biwa::shader::InputType::kSignedInt;
     EXPECT_NE(key(changed), base);
+    // The alpha test: whether there is one, its function and its reference.
+    using biwa::shader::AlphaFunction;
+    changed = stage;
+    changed.alpha_test = {.function = AlphaFunction::kGreater, .reference = 0.5F};
+    const biwa::Sha256Digest tested = key(changed);
+    EXPECT_NE(tested, base);
+    changed.alpha_test->reference = 0.25F;
+    EXPECT_NE(key(changed), tested);
+    changed.alpha_test = {.function = AlphaFunction::kGreaterOrEqual, .reference = 0.5F};
+    EXPECT_NE(key(changed), tested);
     EXPECT_NE(key(stage, biwa::shader::DepthMode::kNearIsMinusW), base);
     EXPECT_NE(key(stage, biwa::shader::DepthMode::kNearIsZero, {.denorm_flush_32 = true}), base);
     // Bytes past the stage's extent are not its own: they change nothing.

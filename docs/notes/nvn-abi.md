@@ -225,15 +225,16 @@ depth bias: units of the depth target's smallest step, which on a device renderi
 is a float's step at the polygon's depth, not D24's).
 `nvnCommandBufferBindColorState` sets the colour targets blended into and the logic op (`NVNlogicOp`
 `CLEAR` 0 … `SET` 15, GL's order and Vulkan's; `COPY`, 3, is none), which takes blending's place on
-normalized formats, `nvnCommandBufferBindChannelMaskState` the channels written of each target, and
+normalized formats, and the alpha test's function (`NVNalphaFunc` `NEVER` 1 … `ALWAYS` 8, which is
+none), which compares the first colour output's alpha with `nvnCommandBufferSetAlphaRef`'s;
+`nvnCommandBufferBindChannelMaskState` the channels written of each target, and
 `nvnCommandBufferBindBlendState` one target's blending: `NVNblendFunc` `ZERO` 1 …
 `SRC_ALPHA_SATURATE` 11 and the constant colour's `CONSTANT_COLOR` 0x61 … `ONE_MINUS_CONSTANT_ALPHA`
 0x64, with `NVNblendEquation` `ADD` 1, `SUB` 2, `REVERSE_SUB` 3, `MIN` 4, `MAX` 5;
 `nvnCommandBufferSetBlendColor` the constant colour. Debug groups and markers (`Push`/`PopDebugGroup`
 and `InsertDebugMarker`, static, dynamic or plain) record nothing. Fixed-function state Biwa does not draw with yet
 records nothing while it is off and stops when it is on: the second source's blend functions
-(0x10–0x13) and advanced blend modes, the alpha test's functions
-other than `ALWAYS` (8), sample masks that leave out a sample,
+(0x10–0x13) and advanced blend modes, sample masks that leave out a sample,
 polygon modes other than fill, alpha to coverage, coverage to colour, programmable sample
 locations, multisampled targets, the depth bounds test, rasterizer discard and conservative
 rasterization. `nvnCommandBufferSetDepthClamp` clamps depths to the depth range instead of clipping

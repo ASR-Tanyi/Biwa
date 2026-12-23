@@ -337,10 +337,19 @@ struct TranslatedStage {
 // What a translated program is translated again for, where a draw or dispatch needs other than its
 // first translation (which reads every vertex attribute and samples every texture as floats): the
 // kinds of the vertex attributes a vertex stage reads, and each stage's textures (by index,
-// ascending) sampled as unsigned integers. A compute program's stage is the first.
+// ascending) sampled as unsigned integers; and the alpha test its fragment stage makes, which Vulkan
+// does not have. A compute program's stage is the first.
 struct ProgramVariant {
+    // The fragments kept: those whose first colour output's alpha compares so with the reference (a
+    // float's bits, so that variants have an order).
+    struct AlphaTest {
+        CompareOp compare = CompareOp::kAlways;
+        std::uint32_t reference = 0;
+        auto operator<=>(const AlphaTest&) const = default;
+    };
     InputKinds inputs{};
     std::array<std::vector<std::uint32_t>, kGraphicsStages> integer_textures{};
+    std::optional<AlphaTest> alpha_test{};
     auto operator<=>(const ProgramVariant&) const = default;
 };
 
@@ -570,11 +579,17 @@ enum class LogicOp : std::uint8_t {
     kSet,
 };
 // What NVN's colour state sets for later draws: the colour targets they blend into (bit i, target
-// i), and the bitwise operation that takes blending's place, if any (on the targets of normalized
-// formats that are not sRGB; the others take the colour as drawn).
+// i); the bitwise operation that takes blending's place, if any (on the targets of normalized
+// formats that are not sRGB; the others take the colour as drawn); and the alpha test, which keeps
+// the fragments whose first colour output's alpha compares so with the reference (kAlways: no test).
 struct SetColorState {
     std::uint32_t blended = 0;
     std::optional<LogicOp> logic_op{};
+    CompareOp alpha_test = CompareOp::kAlways;
+};
+// What the alpha test compares with.
+struct SetAlphaReference {
+    float reference = 0.0F;
 };
 // The channels later draws write of each colour target: 4 bits each, red in the lowest.
 struct SetChannelMasks {
@@ -783,9 +798,9 @@ using Command =
     std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer,
                  CopyBufferToTexture, ClearTexture, BlitTexture, Barrier, BindProgram, BindUniformBuffer,
                  BindStorageBuffer, BindTexture, BindImage, SetViewport, SetDepthRange, SetDepthState, SetStencilState,
-                 SetStencilValue, SetCullState, SetDepthBias, SetDepthClamp, SetColorState, SetChannelMasks,
-                 SetBlendFunction, SetBlendColor, SetScissor, SetVertexAttributes, SetVertexStreams, BindVertexBuffer,
-                 Draw, DrawIndexed, DrawIndexedIndirect, Dispatch, Call>;
+                 SetStencilValue, SetCullState, SetDepthBias, SetDepthClamp, SetColorState, SetAlphaReference,
+                 SetChannelMasks, SetBlendFunction, SetBlendColor, SetScissor, SetVertexAttributes, SetVertexStreams,
+                 BindVertexBuffer, Draw, DrawIndexed, DrawIndexedIndirect, Dispatch, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

@@ -349,6 +349,11 @@ Shader::RuntimeInfo RuntimeFor(const StageCode& code, const std::optional<Previo
     if (previous) {
         runtime.previous_stage_stores = previous->stores;
         runtime.previous_stage_legacy_stores_mapping = previous->legacy;
+        if (code.stage == Stage::kFragment && code.alpha_test) {
+            // The recompiler's functions are in the same order.
+            runtime.alpha_test_func = static_cast<Shader::CompareFunction>(code.alpha_test->function);
+            runtime.alpha_test_reference = code.alpha_test->reference;
+        }
         return runtime;
     }
     for (std::size_t i = 0; i < kGenericAttributes; ++i) {

@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -39,6 +40,23 @@ enum class InputType : std::uint8_t {
 };
 inline constexpr std::size_t kGenericAttributes = 32;
 
+// The alpha test, which Vulkan does not have: the fragment stage discards a fragment whose first
+// colour output's alpha does not compare so with the reference (as NVN's and OpenGL's functions do).
+enum class AlphaFunction : std::uint8_t {
+    kNever,
+    kLess,
+    kEqual,
+    kLessOrEqual,
+    kGreater,
+    kNotEqual,
+    kGreaterOrEqual,
+    kAlways,
+};
+struct AlphaTest {
+    AlphaFunction function = AlphaFunction::kAlways;
+    float reference = 0.0F;
+};
+
 struct StageCode {
     Stage stage = Stage::kVertex;
     std::span<const std::byte> bytes;
@@ -49,6 +67,8 @@ struct StageCode {
     // handles' offsets (Texture::offset), ascending: the stage samples them as unsigned integers,
     // and gets their bits as the GPU's registers hold them. It samples every other one as floats.
     std::vector<std::uint32_t> integer_textures{};
+    // The fragment stage's: the alpha test it ends with, if any.
+    std::optional<AlphaTest> alpha_test{};
     // A compute stage's: it has no program header; its code starts at `code_offset` of its bytes,
     // and its workgroups are this many invocations each way.
     std::uint32_t code_offset = kCodeOffset;

@@ -656,6 +656,11 @@ class Translator {
         return {};
     }
 
+    Status Do(const SetAlphaReference& set, int /*depth*/) {
+        impl_.state.alpha_reference = set.reference;
+        return {};
+    }
+
     Status Do(const SetChannelMasks& set, int /*depth*/) {
         if (std::ranges::any_of(set.masks, [](std::uint8_t mask) { return mask > SetChannelMasks::kAll; })) {
             return Fail(Errc::kInvalidArgument, "a channel mask of more than four channels");
@@ -1733,12 +1738,19 @@ class Translator {
             stages = std::span(&*compute_stage, 1);
         } else if (graphics) {
             stages = *graphics;
+        } else if (impl_.state.color.alpha_test != CompareOp::kAlways) {
+            return Fail(Errc::kUnsupported, "the alpha test in one of Biwa's own programs");
         } else {
             return &bound;
         }
         const bool compute = compute_stage.has_value();
         ProgramVariant variant;
         bool plain = true;
+        if (!compute && impl_.state.color.alpha_test != CompareOp::kAlways) {
+            variant.alpha_test = {.compare = impl_.state.color.alpha_test,
+                                  .reference = std::bit_cast<std::uint32_t>(impl_.state.alpha_reference)};
+            plain = false;
+        }
         std::optional<std::uint32_t> missing;
         if (!compute) {
             for (const std::uint32_t location : stages[0].inputs) {
@@ -1781,8 +1793,12 @@ class Translator {
             }
             const bool stencil =
                 std::ranges::any_of(variant.integer_textures, [](const auto& indices) { return !indices.empty(); });
-            return Fail(Errc::kUnsupported, stencil ? "a stencil sampled by a program that samples floats only"
-                                                    : "integer vertex attributes for a vertex stage that reads floats");
+            if (stencil) {
+                return Fail(Errc::kUnsupported, "a stencil sampled by a program that samples floats only");
+            }
+            return Fail(Errc::kUnsupported, variant.alpha_test
+                                                ? "the alpha test for a program that is not translated again for it"
+                                                : "integer vertex attributes for a vertex stage that reads floats");
         }
         Result<ProgramBacking*> backing = ProgramOf(impl_.core, bound);
         if (!backing) {

@@ -1966,6 +1966,13 @@ TEST_F(NvnTest, StopsAtProgramsAndDrawsItCannotRun) {
         ASSERT_EQ(again->size(), 2U);
         EXPECT_EQ(again->at(0), vertex.spirv);
         EXPECT_EQ(again->at(1), fragment.spirv);
+        // And for the alpha test, which the fragment stage alone makes.
+        variant = {.alpha_test = {{.compare = biwa::gpu::CompareOp::kGreater, .reference = 0}}};
+        std::ranges::fill(variant.inputs, biwa::gpu::InputKind::kFloat);
+        const biwa::Result<std::vector<std::vector<std::uint32_t>>> tested = gpu->retranslate()(variant);
+        ASSERT_TRUE(tested) << tested.error();
+        EXPECT_EQ(tested->at(0), vertex.spirv);
+        EXPECT_NE(tested->at(1), fragment.spirv);
     }
     // NVNshaderDataExt: 24 bytes a stage.
     const std::uint64_t ext = At(0x480);
@@ -2385,7 +2392,7 @@ TEST_F(NvnTest, RecordsBlending) {
                                                            .alpha = biwa::gpu::BlendOp::kMax}));
     EXPECT_EQ(std::get<biwa::gpu::SetBlendColor>(list[2]).color, constant);
 
-    // Logic ops and the alpha test at what changes nothing (COPY 3, ALWAYS 8), then otherwise.
+    // Logic ops and the alpha test: at what changes nothing (COPY 3, ALWAYS 8), then each on.
     Call("nvnCommandBufferBeginRecording", {commands});
     Call("nvnColorStateSetLogicOp", {color, 3});
     Call("nvnColorStateSetAlphaTest", {color, 8});
@@ -2395,15 +2402,18 @@ TEST_F(NvnTest, RecordsBlending) {
     Call("nvnCommandBufferBindColorState", {commands, color});
     Call("nvnColorStateSetLogicOp", {color, 3});
     Call("nvnColorStateSetAlphaTest", {color, 5});  // GREATER
-    EXPECT_EQ(Stops("nvnCommandBufferBindColorState", {commands, color}),
-              "[nvn] nvnCommandBufferBindColorState: the alpha test (function 5) is not drawn yet");
+    Call("nvnCommandBufferBindColorState", {commands, color});
     EXPECT_EQ(Stops("nvnColorStateSetAlphaTest", {color, 0}), "[nvn] nvnColorStateSetAlphaTest: alpha function 0");
     const std::uint64_t plain = Call("nvnCommandBufferEndRecording", {commands});
-    const std::vector<biwa::gpu::Command>& nothing_more = nvn_->state().lists.at(plain)->commands;
-    ASSERT_EQ(nothing_more.size(), 2U);
-    EXPECT_EQ(std::get<biwa::gpu::SetColorState>(nothing_more[0]).blended, 2U);
-    EXPECT_FALSE(std::get<biwa::gpu::SetColorState>(nothing_more[0]).logic_op);
-    EXPECT_EQ(std::get<biwa::gpu::SetColorState>(nothing_more[1]).logic_op, biwa::gpu::LogicOp::kXor);
+    const std::vector<biwa::gpu::Command>& states = nvn_->state().lists.at(plain)->commands;
+    ASSERT_EQ(states.size(), 4U);
+    EXPECT_EQ(std::get<biwa::gpu::SetColorState>(states[0]).blended, 2U);
+    EXPECT_FALSE(std::get<biwa::gpu::SetColorState>(states[0]).logic_op);
+    EXPECT_EQ(std::get<biwa::gpu::SetColorState>(states[0]).alpha_test, biwa::gpu::CompareOp::kAlways);
+    EXPECT_EQ(std::get<biwa::gpu::SetAlphaReference>(states[1]).reference, 0.5F);
+    EXPECT_EQ(std::get<biwa::gpu::SetColorState>(states[2]).logic_op, biwa::gpu::LogicOp::kXor);
+    EXPECT_FALSE(std::get<biwa::gpu::SetColorState>(states[3]).logic_op);
+    EXPECT_EQ(std::get<biwa::gpu::SetColorState>(states[3]).alpha_test, biwa::gpu::CompareOp::kGreater);
 }
 
 // A depth range for each viewport, of which the first is kept, and the state that matters only to

@@ -76,6 +76,13 @@ third_party/yuzu/UPSTREAM.md); a depth comparison with one fails. A program is f
 sampling every texture as floats; a draw or dispatch that binds a stencil gets a variant translated
 again for it ([06](06-gpu-nvn-vulkan.md)), as one with integer vertex attributes does.
 
+Vulkan has no alpha test, so a draw with one gets a variant whose fragment stage ends with it
+(`StageCode::alpha_test`: the function and the reference, both constants of the shader). Both are in
+the variant's key (`gpu::ProgramVariant`), in the translation's in `cache/shaders.bin`, and in the
+pipeline's in `cache/pipelines.bin` through the variant's SPIR-V, so shaders with and without a test,
+or with different ones, never stand for each other. A reference that changes every frame would
+translate every frame: the reference would then have to be given at the draw instead.
+
 Images (P6.4): a bound image is named, like a bound texture, by its handle's offset in constant
 buffer 2 (NVN keeps images' from 0x120), whether the instruction names the offset or a register
 loaded from there, and reported with its binding (after the textures'), its type and whether it is

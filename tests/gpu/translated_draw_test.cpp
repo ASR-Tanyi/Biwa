@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -339,6 +340,93 @@ TEST_F(TranslatedDrawTest, ReadsIntegerVertexAttributesAsIntegers) {
     const biwa::Result<std::uint64_t> refused = drawn(program({}));
     ASSERT_FALSE(refused);
     EXPECT_EQ(refused.error().message(), "integer vertex attributes for a vertex stage that reads floats");
+}
+
+// The alpha test: a fragment is kept where its alpha (here the constants', 0.5) compares with the
+// reference as the colour state says. The program is translated again once for each function and
+// reference, and drawn as it is where there is no test.
+TEST_F(TranslatedDrawTest, KeepsTheFragmentsThatPassTheAlphaTest) {
+    using biwa::gpu::CompareOp;
+    using biwa::gpu::SetAlphaReference;
+    using biwa::gpu::SetColorState;
+    Put(kConstants, std::array<float, 4>{1.0F, 0.0F, 0.0F, 0.5F});
+    const std::vector<std::byte> vertex =
+        StageBytes(kVertexHeader, 0, {Ald(0, 0x80, 2), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), AstPosition(0), kExit});
+    const std::vector<std::byte> fragment = StageBytes(
+        kFragmentHeader, 0xF, {MovCbuf(0, 1, 0), MovCbuf(1, 1, 4), MovCbuf(2, 1, 8), MovCbuf(3, 1, 12), kExit});
+    std::array<biwa::shader::StageCode, 2> codes = {
+        biwa::shader::StageCode{.stage = biwa::shader::Stage::kVertex, .bytes = vertex},
+        biwa::shader::StageCode{.stage = biwa::shader::Stage::kFragment, .bytes = fragment}};
+    codes[0].inputs[0] = biwa::shader::InputType::kFloat;
+    biwa::Result<std::vector<biwa::shader::Translated>> plain = biwa::shader::TranslateProgram(codes);
+    ASSERT_TRUE(plain) << plain.error();
+    int retranslated = 0;
+    const auto program = [&](const Program::Retranslate& again) {
+        return std::make_shared<Program>(
+            biwa::gpu::TranslatedStage{.spirv = (*plain)[0].spirv, .inputs = (*plain)[0].inputs},
+            biwa::gpu::TranslatedStage{.spirv = (*plain)[1].spirv,
+                                       .constants = {{.binding = (*plain)[1].constant_buffers.at(0).binding,
+                                                      .pool = pool_,
+                                                      .offset = kConstants,
+                                                      .size = (*plain)[1].constant_buffers.at(0).size}}},
+            again);
+    };
+    const std::shared_ptr<Program> tested =
+        program([&](const biwa::gpu::ProgramVariant& variant) -> biwa::Result<std::vector<std::vector<std::uint32_t>>> {
+            ++retranslated;
+            if (!variant.alpha_test) {
+                return biwa::Fail(Errc::kInvalidArgument, "no alpha test");
+            }
+            codes[1].alpha_test = {.function = static_cast<biwa::shader::AlphaFunction>(variant.alpha_test->compare),
+                                   .reference = std::bit_cast<float>(variant.alpha_test->reference)};
+            biwa::Result<std::vector<biwa::shader::Translated>> again = biwa::shader::TranslateProgram(codes);
+            if (!again) {
+                return std::unexpected(std::move(again).error());
+            }
+            return std::vector<std::vector<std::uint32_t>>{(*again)[0].spirv, (*again)[1].spirv};
+        });
+    const auto list = [&](const std::shared_ptr<Program>& bound, CompareOp compare, float reference) {
+        std::vector<biwa::gpu::Command> commands = Prepared();
+        commands.at(2) = BindProgram{.program = bound};
+        commands.emplace_back(SetAlphaReference{.reference = reference});
+        commands.emplace_back(SetColorState{.alpha_test = compare});
+        commands.emplace_back(
+            DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices, .base_vertex = 1});
+        commands.emplace_back(CopyTextureToBuffer{
+            .texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback});
+        return commands;
+    };
+    const auto kept = [&](CompareOp compare, float reference) {
+        const biwa::Result<std::uint64_t> number = Submit(list(tested, compare, reference));
+        EXPECT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->WaitFor(number.value_or(0), kForever).value_or(Device::Wait::kTimedOut),
+                  Device::Wait::kDone);
+        EXPECT_EQ(Texel(kSize - 1, 0), kBlueTexel);
+        return Texel(0, 0) != kBlueTexel;
+    };
+    EXPECT_TRUE(kept(CompareOp::kAlways, 0.0F));
+    EXPECT_EQ(retranslated, 0);
+    const std::array<std::array<bool, 3>, 7> expected = {{{false, false, false},  // never
+                                                          {false, false, true},   // less
+                                                          {false, true, false},   // equal
+                                                          {false, true, true},    // less or equal
+                                                          {true, false, false},   // greater
+                                                          {true, false, true},    // not equal
+                                                          {true, true, false}}};  // greater or equal
+    const std::array<float, 3> references = {0.25F, 0.5F, 0.75F};
+    for (int time = 0; time < 2; ++time) {
+        for (std::size_t op = 0; op < expected.size(); ++op) {
+            for (std::size_t i = 0; i < references.size(); ++i) {
+                EXPECT_EQ(kept(static_cast<CompareOp>(op), references.at(i)), expected.at(op).at(i))
+                    << op << " with " << references.at(i);
+            }
+        }
+        EXPECT_EQ(retranslated, 21);  // once each
+    }
+    EXPECT_TRUE(kept(CompareOp::kAlways, 0.0F));
+    const biwa::Result<std::uint64_t> refused = Submit(list(program({}), CompareOp::kGreater, 0.5F));
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().message(), "the alpha test for a program that is not translated again for it");
 }
 
 // A depth-stencil target, cleared to 1, and the depth test: a red quad over the whole target at

@@ -138,6 +138,11 @@ Sha256Digest TranslationKey(std::span<const StageCode> stages, DepthMode depth, 
         HashValue(hash, stage.inputs);
         HashValue(hash, static_cast<std::uint64_t>(stage.integer_textures.size()));
         hash.Update(std::as_bytes(std::span(stage.integer_textures)));
+        HashValue(hash, stage.alpha_test.has_value());
+        if (stage.alpha_test) {
+            HashValue(hash, stage.alpha_test->function);
+            HashValue(hash, stage.alpha_test->reference);
+        }
         HashValue(hash, stage.code_offset);
         HashValue(hash, stage.workgroup);
     }

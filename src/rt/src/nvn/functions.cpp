@@ -1708,8 +1708,8 @@ gpu::ViewType ViewTypeOf(shader::TextureType type) {
 // How a game program is translated again for a variant (gpu::ProgramVariant): from copies of its
 // stages' code and constants (the fragment stage reads what the vertex stage writes), with each
 // location's type as the draw's attributes give it and each stage's textures that are sampled as
-// unsigned integers (bound texture i's handle at 0x20 + 8 i), through the translation cache if
-// there is one.
+// unsigned integers (bound texture i's handle at 0x20 + 8 i), and the fragment stage's alpha test,
+// through the translation cache if there is one.
 gpu::Program::Retranslate Retranslation(const std::vector<shader::StageCode>& codes, shader::DepthMode depth,
                                         const shader::FloatControls& floats,
                                         std::shared_ptr<shader::TranslationCache> cache) {
@@ -1742,6 +1742,11 @@ gpu::Program::Retranslate Retranslation(const std::vector<shader::StageCode>& co
             }
         }
         const bool graphics = codes.front().stage == shader::Stage::kVertex;
+        if (graphics && variant.alpha_test) {
+            // Both have NVN's functions, in its order.
+            codes.back().alpha_test = {.function = static_cast<shader::AlphaFunction>(variant.alpha_test->compare),
+                                       .reference = std::bit_cast<float>(variant.alpha_test->reference)};
+        }
         const gpu::InputKinds& kinds = variant.inputs;
         for (std::size_t i = 0; graphics && i < kinds.size(); ++i) {
             switch (kinds.at(i)) {
@@ -2729,11 +2734,13 @@ void CommandBufferSetConservativeRasterEnable(Nvn& nvn, Address buffer, std::int
 void CommandBufferSetSampleMask(Nvn& nvn, Address buffer, std::uint32_t mask) {
     Unsupported(nvn, buffer, (mask & 0xFF) != 0xFF, "nvnCommandBufferSetSampleMask", "a sample mask");
 }
-// What the alpha test compares with, and the vertices of a patch: they matter only to a colour state
-// with the alpha test on and to draws of patches, which stop.
-void CommandBufferSetAlphaRef(Nvn& nvn, Address buffer, float /*ref*/) {
-    Unsupported(nvn, buffer, false, "nvnCommandBufferSetAlphaRef", "the alpha test");
+// What the alpha test compares with.
+void CommandBufferSetAlphaRef(Nvn& nvn, Address buffer, float ref) {
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, "nvnCommandBufferSetAlphaRef")
+        .commands.emplace_back(gpu::SetAlphaReference{.reference = ref});
 }
+// The vertices of a patch: they matter only to draws of patches, which stop.
 void CommandBufferSetPatchSize(Nvn& nvn, Address buffer, std::int32_t /*size*/) {
     Unsupported(nvn, buffer, false, "nvnCommandBufferSetPatchSize", "patches");
 }
@@ -3517,19 +3524,18 @@ void CommandBufferBindBlendState(Nvn& nvn, Address buffer, Address state) {
     Recording(StateOf(nvn), buffer, kFunction)
         .commands.emplace_back(gpu::SetBlendFunction{.target = bytes[0], .function = function});
 }
-// The colour targets blended into and the logic op (NVNlogicOp, GL's order and Vulkan's; COPY, the
-// default, changes nothing). The alpha test is not drawn yet.
+// The colour targets blended into, the logic op (NVNlogicOp, GL's order and Vulkan's; COPY, the
+// default, changes nothing) and the alpha test's function (NVNalphaFunc, NEVER 1 to ALWAYS 8, the
+// default).
 void CommandBufferBindColorState(Nvn& nvn, Address buffer, Address state) {
     constexpr std::string_view kFunction = "nvnCommandBufferBindColorState";
     const auto bytes = Load<std::array<std::uint8_t, 4>>(state);
-    if (bytes[2] != 0) {
-        Stop(std::format("{}: the alpha test (function {}) is not drawn yet", kFunction, bytes[2] ^ kAlphaFuncAlways));
-    }
-    const Lock lock(StateOf(nvn).mutex);
-    gpu::SetColorState color{.blended = bytes[0]};
+    gpu::SetColorState color{.blended = bytes[0],
+                             .alpha_test = static_cast<gpu::CompareOp>((bytes[2] ^ kAlphaFuncAlways) - 1)};
     if (bytes[1] != 0) {
         color.logic_op = static_cast<gpu::LogicOp>(bytes[1] ^ kLogicOpCopy);
     }
+    const Lock lock(StateOf(nvn).mutex);
     Recording(StateOf(nvn), buffer, kFunction).commands.emplace_back(color);
 }
 void CommandBufferBindChannelMaskState(Nvn& nvn, Address buffer, Address state) {
