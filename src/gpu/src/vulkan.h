@@ -255,10 +255,11 @@ struct Device::Impl {
     // not copied back), made when first needed.
     std::shared_ptr<Pool> zero_storage;
     // Copies of render targets that draws sample (TargetCopy), one for each target, kept while their
-    // target lasts.
+    // target lasts and draws go on sampling them.
     struct TargetCopy {
         std::weak_ptr<Texture> of;
         std::shared_ptr<Texture> copy;
+        std::uint64_t last_use = 0;  // the last submission that sampled it
     };
     std::map<const Texture*, TargetCopy> target_copies;
 

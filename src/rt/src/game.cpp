@@ -226,7 +226,7 @@ class StatsReporter {
             line += std::format(
                 "; GPU busy {:.0f} ms/s, recording {:.0f} ms/s, hashing textures {:.0f} ms/s ({:.0f} MB/s); a frame: "
                 "{:.0f} draws, {:.0f} dispatches, {:.0f} renderings, {:.0f} barriers, {:.1f} copies of render targets "
-                "({:.1f} MB), {:.1f} uploads ({:.1f} MB)",
+                "({:.1f} of depth, {:.1f} MB), {:.1f} depth targets sampled in place, {:.1f} uploads ({:.1f} MB)",
                 per_second(gpu_now.gpu_ns, gpu_before.gpu_ns) / 1e6,
                 per_second(gpu_now.record_ns, gpu_before.record_ns) / 1e6,
                 per_second(gpu_now.hash_ns, gpu_before.hash_ns) / 1e6,
@@ -234,7 +234,9 @@ class StatsReporter {
                 per_frame(gpu_now.draws, gpu_before.draws), per_frame(gpu_now.dispatches, gpu_before.dispatches),
                 per_frame(gpu_now.renderings, gpu_before.renderings), per_frame(gpu_now.barriers, gpu_before.barriers),
                 per_frame(gpu_now.target_copies, gpu_before.target_copies),
+                per_frame(gpu_now.depth_target_copies, gpu_before.depth_target_copies),
                 per_frame(gpu_now.target_copy_bytes, gpu_before.target_copy_bytes) / 1e6,
+                per_frame(gpu_now.targets_in_place, gpu_before.targets_in_place),
                 per_frame(gpu_now.uploads, gpu_before.uploads),
                 per_frame(gpu_now.upload_bytes, gpu_before.upload_bytes) / 1e6);
             if (const std::shared_ptr<shader::TranslationCache> cache = graphics_.state().shader_cache) {

@@ -788,6 +788,35 @@ class ShadowTest : public TextureTest {
         return {SetRenderTargets{.colors = {target_}, .depth_stencil = depth},
                 biwa::gpu::ClearDepthStencil{.depth = 0.5F}};
     }
+    // Runs `parts` in turn, drawing into the target and `depth` (cleared to `cleared`, its stencil to
+    // 0) with the quad's vertices, `depth` bound to be sampled; then reads the target back.
+    biwa::Result<std::uint64_t> Commands(const std::shared_ptr<Texture>& depth, float cleared,
+                                         const std::vector<std::vector<biwa::gpu::Command>>& parts) {
+        std::vector<biwa::gpu::Command> commands = {
+            SetRenderTargets{.colors = {target_}, .depth_stencil = depth},
+            ClearColor{.color = {0.0F, 0.0F, 0.0F, 0.0F}, .mask = 0xF},
+            biwa::gpu::ClearDepthStencil{.depth = cleared},
+            BindProgram{.program = program_},
+            SetViewport{.width = kSize, .height = kSize},
+            SetVertexAttributes{.attributes = {{.location = 0, .format = VertexFormat::kFloat2},
+                                               {.location = 1, .offset = 8, .format = VertexFormat::kFloat2}}},
+            SetVertexStreams{.streams = {{.stride = 16}}},
+            BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = 64},
+            Shadow(depth)};
+        for (const std::vector<biwa::gpu::Command>& part : parts) {
+            commands.insert(commands.end(), part.begin(), part.end());
+        }
+        commands.emplace_back(CopyTextureToBuffer{
+            .texture = target_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback});
+        const std::vector<std::shared_ptr<const CommandList>> lists = {
+            std::make_shared<const CommandList>(CommandList{.commands = std::move(commands)})};
+        biwa::Result<std::uint64_t> number = device_->Submit(lists);
+        EXPECT_TRUE(number) << number.error();
+        if (number) {
+            EXPECT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+        }
+        return number;
+    }
     static BindTexture Shadow(std::shared_ptr<Texture> texture, biwa::gpu::ViewDesc view = {}) {
         return {.stage = biwa::gpu::Stage::kFragment,
                 .texture = std::move(texture),
@@ -871,6 +900,69 @@ TEST_F(ShadowTest, ComparesWithItsOwnDepthTarget) {
         EXPECT_EQ(Pixel(0, 0), 0xFF00'0000U | red) << reference;
         EXPECT_EQ(Pixel(9, 14), 0xFF00'0000U | red) << reference;
     }
+}
+
+// Draws that sample their depth target and do not write it (a game's soft particles) sample it in
+// place, in one rendering; one that writes it samples a copy made before it, and the draws after
+// it sample what it wrote. Each draws a quarter of the target, comparing 0.75 with the depth, 1 at
+// first and at most 0.5 once drawn.
+TEST_F(ShadowTest, SamplesADepthTargetInPlaceWhereItIsNotWritten) {
+    const auto depth = std::make_shared<Texture>(
+        TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
+    program_ = Comparing(0.75F);
+    ASSERT_TRUE(program_);
+    const auto quarter = [&](std::int32_t first, std::int32_t count, bool write) -> std::vector<biwa::gpu::Command> {
+        return {biwa::gpu::SetDepthState{.test = true, .write = write, .compare = biwa::gpu::CompareOp::kAlways},
+                SetScissor{.x = first * 4, .width = count * 4, .height = kSize},
+                DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices}};
+    };
+    const Device::Stats before = device_->stats();
+    ASSERT_TRUE(
+        Commands(depth, 1.0F, {quarter(0, 1, false), quarter(1, 1, false), quarter(2, 2, true), quarter(3, 1, false)}));
+    for (const auto& [x, red] :
+         {std::pair{1U, 0xFFU}, std::pair{5U, 0xFFU}, std::pair{9U, 0xFFU}, std::pair{13U, 0U}}) {
+        EXPECT_EQ(Pixel(x, 7), 0xFF00'0000U | red) << x;
+    }
+    const Device::Stats after = device_->stats();
+    EXPECT_EQ(after.targets_in_place - before.targets_in_place, 3U);
+    EXPECT_EQ(after.target_copies - before.target_copies, 1U);
+    EXPECT_EQ(after.depth_target_copies - before.depth_target_copies, 1U);
+    EXPECT_EQ(after.draws - before.draws, 4U);
+    // The clears', the first two draws', the writing one's and the last's.
+    EXPECT_EQ(after.renderings - before.renderings, 4U);
+}
+
+// A draw that writes its depth target's stencil and samples its depth samples it in place too, the
+// stencil written; and so does one whose stencil operations have no bits to write.
+TEST_F(ShadowTest, SamplesATargetsDepthWhileWritingItsStencil) {
+    using biwa::gpu::SetStencilValue;
+    using biwa::gpu::StencilOp;
+    const auto depth = std::make_shared<Texture>(
+        TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
+    program_ = Comparing(0.75F);
+    ASSERT_TRUE(program_);
+    const auto draw = [&](biwa::gpu::CompareOp compare, StencilOp pass, std::uint32_t mask, std::int32_t width,
+                          std::uint32_t reference) -> std::vector<biwa::gpu::Command> {
+        const biwa::gpu::StencilFace face{.compare = compare, .pass = pass};
+        return {biwa::gpu::SetStencilState{.test = true, .front = face, .back = face},
+                SetStencilValue{.which = SetStencilValue::Which::kWriteMask, .value = mask},
+                SetStencilValue{.which = SetStencilValue::Which::kReference, .value = reference},
+                SetScissor{.width = width, .height = kSize},
+                DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices}};
+    };
+    const Device::Stats before = device_->stats();
+    // The left half's stencil written; then what has it, twice: the first time would clear it.
+    ASSERT_TRUE(Commands(depth, 1.0F,
+                         {draw(biwa::gpu::CompareOp::kAlways, StencilOp::kReplace, 0xFF, 8, 0x5A),
+                          {ClearColor{.color = {0.0F, 0.0F, 0.0F, 0.0F}, .mask = 0xF}},
+                          draw(biwa::gpu::CompareOp::kEqual, StencilOp::kZero, 0, kSize, 0x5A),
+                          {ClearColor{.color = {0.0F, 0.0F, 0.0F, 0.0F}, .mask = 0xF}},
+                          draw(biwa::gpu::CompareOp::kEqual, StencilOp::kKeep, 0xFF, kSize, 0x5A)}));
+    EXPECT_EQ(Pixel(3, 7), 0xFF00'00FFU);
+    EXPECT_EQ(Pixel(12, 7), 0U);
+    const Device::Stats after = device_->stats();
+    EXPECT_EQ(after.targets_in_place - before.targets_in_place, 3U);
+    EXPECT_EQ(after.target_copies - before.target_copies, 0U);
 }
 
 // Whether a sample compares is the shader's: a plain sample through a sampler that compares reads

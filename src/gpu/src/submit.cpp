@@ -77,6 +77,12 @@ Use UseOf(VkImageLayout layout) {
         case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
             return {VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                     VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
+        case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL:  // one aspect drawn to, the other sampled
+        case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL:
+            return {kShaderStages | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
         case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
             return {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT};
         case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
@@ -84,6 +90,33 @@ Use UseOf(VkImageLayout layout) {
         default:  // UNDEFINED: nothing to wait for
             return {};
     }
+}
+
+// A depth-stencil target's depth and stencil: which of the two a draw writes, or samples.
+struct DepthStencilUse {
+    bool depth = false;
+    bool stencil = false;
+};
+// The layout of a depth-stencil target whose aspects in `written` can be written, the others only
+// read (tested against, and sampled).
+VkImageLayout TargetLayout(DepthStencilUse written) {
+    if (written.depth) {
+        return written.stencil ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                               : VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL;
+    }
+    return written.stencil ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL
+                           : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+}
+// What such a layout lets be written; none for a layout that is not a target's.
+std::optional<DepthStencilUse> WritableIn(VkImageLayout layout) {
+    for (const bool depth : {false, true}) {
+        for (const bool stencil : {false, true}) {
+            if (layout == TargetLayout({.depth = depth, .stencil = stencil})) {
+                return DepthStencilUse{.depth = depth, .stencil = stencil};
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 // The texture's image, made the first time a submission uses it.
@@ -540,7 +573,9 @@ class Translator {
         if (aspects == 0) {
             return {};
         }
-        if (Status begun = BeginRendering(); !begun) {
+        if (Status begun =
+                BeginRendering(DepthTargetLayout({.depth = clear.write_depth, .stencil = clear.stencil_mask != 0}, {}));
+            !begun) {
             return begun;
         }
         const VkClearAttachment attachment{
@@ -628,7 +663,7 @@ class Translator {
         if (clear.mask != 0xF) {
             return Fail(Errc::kUnsupported, std::format("a clear of some channels only (mask {:#x})", clear.mask));
         }
-        if (Status begun = BeginRendering(); !begun) {
+        if (Status begun = BeginRendering(DepthTargetLayout({}, {})); !begun) {
             return begun;
         }
         VkClearAttachment attachment{.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .colorAttachment = clear.index};
@@ -1182,6 +1217,7 @@ class Translator {
         vk_.vkCmdBindIndexBuffer(commands_, (*buffer)->buffer, draw.offset,
                                  draw.type == IndexType::kU32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
         vk_.vkCmdDrawIndexed(commands_, draw.count, draw.instances, 0, draw.base_vertex, draw.first_instance);
+        ++impl_.stats.draws;
         return {};
     }
 
@@ -1194,6 +1230,8 @@ class Translator {
         std::vector<VkDescriptorImageInfo> images;
         std::vector<VkWriteDescriptorSet> writes;
         bool writes_storage = false;
+        // The depth target's layout for the draw: what it samples of it in place is only read there.
+        VkImageLayout depth_target = VK_IMAGE_LAYOUT_UNDEFINED;
     };
     Status Prepare(ProgramBacking& program, bool graphics, Descriptors& out) {
         const Device::Impl::State& state = impl_.state;
@@ -1279,6 +1317,12 @@ class Translator {
                 out.writes_storage = true;
             }
         }
+        // What it samples of its depth target and does not write is sampled in place, in a layout
+        // that only lets it be read.
+        const DepthStencilUse written = graphics ? DepthStencilWrites() : DepthStencilUse{};
+        if (graphics) {
+            out.depth_target = DepthTargetLayout(written, SampledInPlace(program, written));
+        }
         // The textures it samples: uploaded and made readable before rendering resumes.
         struct TargetCopied {
             const Texture* target = nullptr;
@@ -1326,9 +1370,14 @@ class Translator {
                 }
             }
             // One of the draw's render targets: a copy of it as it is before the draw, made once for
-            // the draw however many times it samples it.
+            // the draw however many times it samples it; or the target itself, where it is the depth
+            // target and the draw does not write what it samples.
             const auto is = [&](const std::shared_ptr<Texture>& target) { return target == bound->texture; };
-            if (graphics && (std::ranges::any_of(state.targets, is) || is(state.depth_target))) {
+            const bool in_place = graphics && is(state.depth_target) &&
+                                  (SamplesStencil(sampled.texture, *bound) ? !written.stencil : !written.depth);
+            if (in_place) {
+                ++impl_.stats.targets_in_place;
+            } else if (graphics && (std::ranges::any_of(state.targets, is) || is(state.depth_target))) {
                 const auto copied = std::ranges::find(copies, bound->texture.get(), &TargetCopied::target);
                 if (copied != copies.end()) {
                     bound->texture = copied->copy;
@@ -1388,8 +1437,8 @@ class Translator {
             if (Status uploaded = Upload(*bound->texture, **image); !uploaded) {
                 return uploaded;
             }
-            const VkImageLayout layout = ShaderLayout(**image);
-            if ((*image)->layout != layout) {
+            const VkImageLayout layout = in_place ? out.depth_target : ShaderLayout(**image);
+            if (!in_place && (*image)->layout != layout) {  // the target gets its as rendering begins
                 EndRendering();
                 Transition(**image, layout);
             }
@@ -1462,17 +1511,76 @@ class Translator {
         return {};
     }
 
+    // The depth target's aspects the state's draws write: the depth where the test and its writes
+    // are on, the stencil where a face's test is on, changes it and has bits to write.
+    DepthStencilUse DepthStencilWrites() const {
+        const Device::Impl::State& state = impl_.state;
+        const auto changes = [](const StencilFace& face, std::uint32_t mask) {
+            return (mask & 0xFF) != 0 && (face.fail != StencilOp::kKeep || face.depth_fail != StencilOp::kKeep ||
+                                          face.pass != StencilOp::kKeep);
+        };
+        return {.depth = state.depth.test && state.depth.write,
+                .stencil = state.stencil.test && (changes(state.stencil.front, state.stencil_write_mask[0]) ||
+                                                  changes(state.stencil.back, state.stencil_write_mask[1]))};
+    }
+    // Whether a sample reads a depth-stencil texture's stencil: through a view of it, unless the
+    // sample compares, which reads the depth whatever the view.
+    static bool SamplesStencil(const StageTexture& texture, const BindTexture& bound) {
+        return bound.view.stencil && !texture.depth;
+    }
+    // The depth target's aspects the program samples and the draw does not write.
+    DepthStencilUse SampledInPlace(const ProgramBacking& program, DepthStencilUse written) const {
+        DepthStencilUse out;
+        const Device::Impl::State& state = impl_.state;
+        if (!state.depth_target) {
+            return out;
+        }
+        for (const ProgramBacking::Sampled& sampled : program.textures) {
+            if (sampled.texture.image) {  // an image is never a depth-stencil texture
+                continue;
+            }
+            const std::optional<BindTexture>& bound =
+                state.textures.at(static_cast<std::uint32_t>(sampled.stage)).at(sampled.texture.index);
+            if (!bound || bound->texture != state.depth_target) {
+                continue;
+            }
+            if (SamplesStencil(sampled.texture, *bound)) {
+                out.stencil = out.stencil || !written.stencil;
+            } else {
+                out.depth = out.depth || !written.depth;
+            }
+        }
+        return out;
+    }
+    // The layout for a draw that writes and samples these aspects of its depth target: the one it is
+    // in where that will do, so that rendering goes on; else every aspect writable where it samples
+    // none, and where it samples one, only what it writes.
+    VkImageLayout DepthTargetLayout(DepthStencilUse written, DepthStencilUse sampled) const {
+        const std::shared_ptr<Texture>& target = impl_.state.depth_target;
+        if (target && target->backing) {
+            const VkImageLayout now = static_cast<const TextureBacking&>(*target->backing).layout;
+            const std::optional<DepthStencilUse> writable = WritableIn(now);
+            if (writable && writable->depth >= written.depth && writable->stencil >= written.stencil &&
+                !(writable->depth && sampled.depth) && !(writable->stencil && sampled.stencil)) {
+                return now;
+            }
+        }
+        return sampled.depth || sampled.stencil ? TargetLayout(written)
+                                                : TargetLayout({.depth = true, .stencil = true});
+    }
+
     // A render target a draw samples, copied as it is before the draw for the draw to sample instead:
     // a game samples its target while drawing into it where each fragment reads the texel it writes
     // (after a barrier that makes the texture's earlier writes visible), or texels the draw does not
     // write, and either reads what the texture held before the draw. A copy for each target, made
-    // again for each draw that samples it.
+    // again for each such draw, as each changes the targets it draws into; a depth target it does not
+    // write is sampled in place instead (SampledInPlace).
     Result<std::shared_ptr<Texture>> CopyOfTarget(const std::shared_ptr<Texture>& target) {
-        std::erase_if(impl_.target_copies, [](const auto& entry) { return entry.second.of.expired(); });
         Device::Impl::TargetCopy& entry = impl_.target_copies[target.get()];
         if (entry.of.lock() != target || !entry.copy) {
             entry = {.of = target, .copy = std::make_shared<Texture>(target->desc())};
         }
+        entry.last_use = pending_.number;
         Result<TextureBacking*> source = ImageOf(impl_.core, *target);
         if (!source) {
             return std::unexpected(std::move(source).error());
@@ -1495,6 +1603,7 @@ class Translator {
         vk_.vkCmdCopyImage(commands_, (*source)->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (*destination)->image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         ++impl_.stats.target_copies;
+        impl_.stats.depth_target_copies += desc.format == Format::kDepth24Stencil8 ? 1 : 0;
         impl_.stats.target_copy_bytes +=
             std::uint64_t{desc.width} * desc.height * std::max(TexelBytes(desc.format), 4U);
         pending_.textures.push_back(entry.copy);
@@ -1699,7 +1808,7 @@ class Translator {
                 vertex_offsets.push_back(bound->offset);
             }
         }
-        if (Status begun = BeginRendering(); !begun) {
+        if (Status begun = BeginRendering(descriptors.depth_target); !begun) {
             return begun;
         }
         key.formats.reserve(state.targets.size());
@@ -1742,11 +1851,16 @@ class Translator {
         vk_.vkCmdSetDepthWriteEnable(commands_, state.depth.test && state.depth.write ? VK_TRUE : VK_FALSE);
         vk_.vkCmdSetDepthCompareOp(commands_, static_cast<VkCompareOp>(state.depth.compare));
         vk_.vkCmdSetStencilTestEnable(commands_, state.stencil.test ? VK_TRUE : VK_FALSE);
+        const bool writes_stencil = DepthStencilWrites().stencil;
         for (const auto& [face, which, index] :
              {std::tuple{VK_STENCIL_FACE_FRONT_BIT, &state.stencil.front, std::size_t{0}},
               std::tuple{VK_STENCIL_FACE_BACK_BIT, &state.stencil.back, std::size_t{1}}}) {
-            vk_.vkCmdSetStencilOp(commands_, face, static_cast<VkStencilOp>(which->fail),
-                                  static_cast<VkStencilOp>(which->pass), static_cast<VkStencilOp>(which->depth_fail),
+            // A draw that writes no stencil keeps it by its ops too, as a layout that only lets it be
+            // read asks (a write mask of 0 would do the same).
+            const auto op = [&](StencilOp wanted) {
+                return writes_stencil ? static_cast<VkStencilOp>(wanted) : VK_STENCIL_OP_KEEP;
+            };
+            vk_.vkCmdSetStencilOp(commands_, face, op(which->fail), op(which->pass), op(which->depth_fail),
                                   static_cast<VkCompareOp>(which->compare));
             vk_.vkCmdSetStencilCompareMask(commands_, face, state.stencil_compare_mask.at(index));
             vk_.vkCmdSetStencilWriteMask(commands_, face, state.stencil_write_mask.at(index));
@@ -2161,11 +2275,13 @@ class Translator {
 
     static Status NoTargets() { return Fail(Errc::kInvalidArgument, "a clear or draw with no render targets"); }
 
-    // Rendering to the targets, begun at the first clear or draw after they were set.
-    Status BeginRendering() {
-        if (rendering_) {
+    // Rendering to the targets, begun at the first clear or draw after they were set, and again where
+    // one needs the depth target in another layout (DepthTargetLayout).
+    Status BeginRendering(VkImageLayout depth_layout) {
+        if (rendering_ && (!impl_.state.depth_target || depth_layout == depth_layout_)) {
             return {};
         }
+        EndRendering();
         if (impl_.state.targets.empty() && !impl_.state.depth_target) {
             return NoTargets();
         }
@@ -2189,30 +2305,37 @@ class Translator {
             extent_.width = std::min(extent_.width, target->desc().width);
             extent_.height = std::min(extent_.height, target->desc().height);
         }
-        VkRenderingAttachmentInfo depth_stencil{};
+        VkRenderingAttachmentInfo depth_attachment{};
+        VkRenderingAttachmentInfo stencil_attachment{};
         if (const std::shared_ptr<Texture>& target = impl_.state.depth_target; target) {
             Result<TextureBacking*> image = ImageOf(impl_.core, *target);
             if (!image) {
                 return std::unexpected(std::move(image).error());
             }
-            Transition(**image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+            Transition(**image, depth_layout);
+            depth_layout_ = depth_layout;
             Written(**image);
-            depth_stencil = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-                             .imageView = (*image)->view,
-                             .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                             .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
-                             .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+            // What is only read is not stored either: a store is a write.
+            const DepthStencilUse writable = WritableIn(depth_layout).value_or(DepthStencilUse{});
+            const auto store = [](bool on) { return on ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_NONE; };
+            depth_attachment = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+                                .imageView = (*image)->view,
+                                .imageLayout = depth_layout,
+                                .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+                                .storeOp = store(writable.depth)};
+            stencil_attachment = depth_attachment;
+            stencil_attachment.storeOp = store(writable.stencil);
             extent_.width = std::min(extent_.width, target->desc().width);
             extent_.height = std::min(extent_.height, target->desc().height);
         }
-        const bool has_depth = depth_stencil.imageView != VK_NULL_HANDLE;
+        const bool has_depth = depth_attachment.imageView != VK_NULL_HANDLE;
         const VkRenderingInfo info{.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
                                    .renderArea = {.offset = {0, 0}, .extent = extent_},
                                    .layerCount = 1,
                                    .colorAttachmentCount = static_cast<std::uint32_t>(attachments.size()),
                                    .pColorAttachments = attachments.data(),
-                                   .pDepthAttachment = has_depth ? &depth_stencil : nullptr,
-                                   .pStencilAttachment = has_depth ? &depth_stencil : nullptr};
+                                   .pDepthAttachment = has_depth ? &depth_attachment : nullptr,
+                                   .pStencilAttachment = has_depth ? &stencil_attachment : nullptr};
         vk_.vkCmdBeginRendering(commands_, &info);
         ++impl_.stats.renderings;
         rendering_ = true;
@@ -2255,9 +2378,10 @@ class Translator {
     // the uses before them (a blit after a clear, rendering again into a target); stores in GENERAL
     // get theirs after the dispatch or the rendering (StorageWritten).
     void Transition(TextureBacking& image, VkImageLayout layout) {
+        const std::optional<DepthStencilUse> writable = WritableIn(layout);
         const bool written = layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL ||
                              layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ||
-                             layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                             (writable && (writable->depth || writable->stencil));
         if (image.layout == layout && !written) {
             return;
         }
@@ -2303,6 +2427,8 @@ class Translator {
     bool rendering_ = false;
     bool storage_written_ = false;  // by draws in the rendering under way
     VkExtent2D extent_{};
+    // The depth target's layout in the rendering under way.
+    VkImageLayout depth_layout_ = VK_IMAGE_LAYOUT_UNDEFINED;
     struct Before {  // an image as it was before this command buffer
         TextureBacking* image = nullptr;
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -2469,6 +2595,11 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
         vk.vkCmdWriteTimestamp2(submission.commands, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, impl.timestamps,
                                 *submission.timestamps);
     }
+    // Copies of targets that are gone, or that no draw has sampled for a while, are let go.
+    constexpr std::uint64_t kUnusedFor = 600;  // submissions: a game makes a few a frame
+    std::erase_if(impl.target_copies, [&](const auto& entry) {
+        return entry.second.of.expired() || entry.second.last_use + kUnusedFor < submission.number;
+    });
     translator.emplace(impl, submission.commands, submission);
     for (const std::shared_ptr<const CommandList>& list : lists) {
         if (Status done = translator->Run(*list, 0); !done) {
