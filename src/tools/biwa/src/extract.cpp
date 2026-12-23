@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
-// `biwa extract`: turns a game's NSPs (the base game, its update, add-on content) into a work
-// folder (docs/design/03-extract.md, "The work folder").
+// `biwa extract`: turns a game's dumps, NSPs or XCIs (the base game, its update, add-on content),
+// into a work folder (docs/design/03-extract.md, "The work folder").
 
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <filesystem>
 #include <format>
+#include <iterator>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -28,6 +29,7 @@
 #include "biwa/nx/nca.h"
 #include "biwa/nx/npdm.h"
 #include "biwa/nx/nso.h"
+#include "biwa/nx/package.h"
 #include "biwa/nx/pfs0.h"
 #include "biwa/nx/romfs.h"
 #include "biwa/nx/storage.h"
@@ -38,7 +40,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr std::string_view kUsage = "-k <prod.keys> -o <work> [--no-verify] [-j N] <nsp>...";
+constexpr std::string_view kUsage = "-k <prod.keys> -o <work> [--no-verify] [-j N] <nsp or xci>...";
 
 struct OpenedNca {
     std::string name;
@@ -46,7 +48,7 @@ struct OpenedNca {
     nx::NcaHeader header;
 };
 
-// One input NSP: its NCAs and its content meta.
+// One title of an input: its content meta, and the input's NCAs.
 struct Package {
     fs::path path;
     std::vector<OpenedNca> ncas;
@@ -61,66 +63,83 @@ Result<std::vector<std::byte>> ReadAll(const nx::Storage& storage) {
     return bytes;
 }
 
-// Opens an NSP: reads its tickets into `tickets`, every NCA header, and the content meta.
-Result<Package> OpenPackage(const fs::path& path, const nx::KeySet& keys, nx::TicketMap& tickets, nx::HashCheck check,
-                            std::ostream& err) {
+// The content meta in a meta NCA.
+Result<nx::Cnmt> ReadMeta(const OpenedNca& meta, const nx::KeySet& keys, const nx::TicketMap& tickets,
+                          nx::HashCheck check) {
+    if (meta.header.sections.empty()) {
+        return Fail(Errc::kCorrupt, "no sections");
+    }
+    Result<nx::StoragePtr> fs =
+        nx::OpenSectionFs(meta.storage, meta.header, meta.header.sections[0], keys, tickets, check);
+    if (!fs) {
+        return std::unexpected(std::move(fs).error());
+    }
+    Result<nx::Pfs0> files = nx::Pfs0::Open(std::move(*fs));
+    if (!files) {
+        return std::unexpected(std::move(files).error());
+    }
+    const auto entry =
+        std::ranges::find_if(files->entries(), [](const nx::Pfs0Entry& e) { return e.name.ends_with(".cnmt"); });
+    if (entry == files->entries().end()) {
+        return Fail(Errc::kCorrupt, "no .cnmt file");
+    }
+    const Result<nx::StoragePtr> storage = files->OpenEntry(*entry);
+    if (!storage) {
+        return std::unexpected(storage.error());
+    }
+    const Result<std::vector<std::byte>> bytes = ReadAll(**storage);
+    if (!bytes) {
+        return std::unexpected(bytes.error());
+    }
+    return nx::ParseCnmt(*bytes);
+}
+
+// Opens an NSP or an XCI: reads its tickets into `tickets`, every NCA header, and the content metas.
+// A title for each meta: a game card may hold an update and add-on content beside the game.
+Result<std::vector<Package>> OpenPackages(const fs::path& path, const nx::KeySet& keys, nx::TicketMap& tickets,
+                                          nx::HashCheck check, std::ostream& err) {
     Result<nx::StoragePtr> storage = nx::OpenFileStorage(path);
     if (!storage) {
         return std::unexpected(std::move(storage).error());
     }
-    Result<nx::Pfs0> pfs = nx::Pfs0::Open(std::move(*storage));
-    if (!pfs) {
-        return std::unexpected(std::move(pfs).error().WithContext(PathText(path)));
+    const Result<nx::GamePackage> opened = nx::OpenGamePackage(std::move(*storage));
+    if (!opened) {
+        return std::unexpected(Error(opened.error()).WithContext(PathText(path)));
     }
-    tickets.merge(nx::ReadTickets(*pfs, [&](std::string_view name, const Error& error) {
+    const nx::Pfs0& files = opened->files;
+    tickets.merge(nx::ReadTickets(files, [&](std::string_view name, const Error& error) {
         err << "biwa extract: warning: " << name << ": " << error.message() << '\n';
     }));
 
-    Package package{path, {}, {}};
-    for (const nx::Pfs0Entry& entry : pfs->entries()) {
+    std::vector<OpenedNca> ncas;
+    for (const nx::Pfs0Entry& entry : files.entries()) {
         if (!entry.name.ends_with(".nca")) {
             continue;
         }
-        Result<nx::StoragePtr> nca = pfs->OpenEntry(entry);
+        Result<nx::StoragePtr> nca = files.OpenEntry(entry);
         Result<nx::NcaHeader> header =
             nca ? nx::ReadNcaHeader(**nca, keys) : Result<nx::NcaHeader>(std::unexpected(nca.error()));
         if (!header) {
             return std::unexpected(std::move(header).error().WithContext(entry.name));
         }
-        package.ncas.push_back({entry.name, std::move(*nca), std::move(*header)});
+        ncas.push_back({entry.name, std::move(*nca), std::move(*header)});
     }
 
-    const auto meta = std::ranges::find(package.ncas, nx::NcaContentType::kMeta,
-                                        [](const OpenedNca& nca) { return nca.header.content_type; });
-    if (meta == package.ncas.end() || meta->header.sections.empty()) {
+    std::vector<Package> packages;
+    for (const OpenedNca& nca : ncas) {
+        if (nca.header.content_type != nx::NcaContentType::kMeta) {
+            continue;
+        }
+        Result<nx::Cnmt> cnmt = ReadMeta(nca, keys, tickets, check);
+        if (!cnmt) {
+            return std::unexpected(std::move(cnmt).error().WithContext(nca.name));
+        }
+        packages.push_back({.path = path, .ncas = ncas, .cnmt = std::move(*cnmt)});
+    }
+    if (packages.empty()) {
         return Failf(Errc::kInvalidArgument, "{} has no meta NCA", PathText(path));
     }
-    Result<nx::StoragePtr> meta_fs =
-        nx::OpenSectionFs(meta->storage, meta->header, meta->header.sections[0], keys, tickets, check);
-    if (!meta_fs) {
-        return std::unexpected(std::move(meta_fs).error().WithContext(meta->name));
-    }
-    Result<nx::Pfs0> meta_pfs = nx::Pfs0::Open(std::move(*meta_fs));
-    if (!meta_pfs) {
-        return std::unexpected(std::move(meta_pfs).error().WithContext(meta->name));
-    }
-    const auto cnmt_entry =
-        std::ranges::find_if(meta_pfs->entries(), [](const nx::Pfs0Entry& e) { return e.name.ends_with(".cnmt"); });
-    if (cnmt_entry == meta_pfs->entries().end()) {
-        return Failf(Errc::kCorrupt, "{}: no .cnmt file", meta->name);
-    }
-    Result<nx::StoragePtr> cnmt_storage = meta_pfs->OpenEntry(*cnmt_entry);
-    Result<std::vector<std::byte>> cnmt_bytes =
-        cnmt_storage ? ReadAll(**cnmt_storage) : Result<std::vector<std::byte>>(std::unexpected(cnmt_storage.error()));
-    if (!cnmt_bytes) {
-        return std::unexpected(std::move(cnmt_bytes).error().WithContext(meta->name));
-    }
-    Result<nx::Cnmt> cnmt = nx::ParseCnmt(*cnmt_bytes);
-    if (!cnmt) {
-        return std::unexpected(std::move(cnmt).error().WithContext(meta->name));
-    }
-    package.cnmt = std::move(*cnmt);
-    return package;
+    return packages;
 }
 
 // The NCA the content meta lists for `type`, or nullptr if it lists none.
@@ -144,51 +163,52 @@ struct Inputs {
     std::vector<Package> dlc;
 };
 
+// Of several updates, or several versions of one add-on content, the latest is the one kept: a game
+// card may hold an update older than the one given with it.
 Result<Inputs> SortInputs(std::vector<Package> packages) {
-    std::optional<Package> base;
     std::optional<Package> update;
     std::vector<Package> dlc;
+    const auto application =
+        std::ranges::find(packages, nx::ContentMetaType::kApplication, [](const Package& p) { return p.cnmt.type; });
+    if (application == packages.end()) {
+        return Fail(Errc::kInvalidArgument, "the base game's NSP or XCI is needed");
+    }
+    const std::uint64_t title = application->cnmt.title_id;
     for (Package& package : packages) {
         const std::string file = PathText(package.path.filename());
+        const bool addition =
+            package.cnmt.type == nx::ContentMetaType::kPatch || package.cnmt.type == nx::ContentMetaType::kAddOnContent;
+        if (addition && package.cnmt.related_title_id != title) {
+            return Failf(Errc::kInvalidArgument, "{} is for {}, not for {}", file,
+                         TitleText(package.cnmt.related_title_id), TitleText(title));
+        }
         switch (package.cnmt.type) {
             case nx::ContentMetaType::kApplication:
-                if (base) {
+                if (&package != &*application) {
                     return Failf(Errc::kInvalidArgument, "{}: only one base game at a time", file);
                 }
-                base = std::move(package);
                 break;
             case nx::ContentMetaType::kPatch:
-                if (update) {
-                    return Failf(Errc::kInvalidArgument, "{}: only one update at a time (give the latest)", file);
+                if (!update || update->cnmt.version < package.cnmt.version) {
+                    update = std::move(package);
                 }
-                update = std::move(package);
                 break;
-            case nx::ContentMetaType::kAddOnContent:
-                dlc.push_back(std::move(package));
+            case nx::ContentMetaType::kAddOnContent: {
+                const auto same = std::ranges::find(dlc, package.cnmt.title_id,
+                                                    [](const Package& other) { return other.cnmt.title_id; });
+                if (same == dlc.end()) {
+                    dlc.push_back(std::move(package));
+                } else if (same->cnmt.version < package.cnmt.version) {
+                    *same = std::move(package);
+                }
                 break;
+            }
             default:
                 return Failf(Errc::kUnsupported, "{}: {} packages are not supported", file,
                              nx::ContentMetaTypeName(package.cnmt.type));
         }
     }
-    if (!base) {
-        return Fail(Errc::kInvalidArgument, "the base game's NSP is needed");
-    }
-    const std::uint64_t title = base->cnmt.title_id;
-    auto check = [&](const Package& package) -> Status {
-        if (package.cnmt.related_title_id != title) {
-            return Failf(Errc::kInvalidArgument, "{} is for {}, not for {}", PathText(package.path.filename()),
-                         TitleText(package.cnmt.related_title_id), TitleText(title));
-        }
-        return {};
-    };
-    if (update) {
-        BIWA_RETURN_IF_ERROR(check(*update));
-    }
-    for (const Package& package : dlc) {
-        BIWA_RETURN_IF_ERROR(check(package));
-    }
-    Inputs inputs{std::move(*base), std::move(update), std::move(dlc)};
+    Inputs inputs{std::move(*application), std::move(update), std::move(dlc)};
     return inputs;
 }
 
@@ -683,7 +703,7 @@ int RunExtract(Args args, std::ostream& out, std::ostream& err) {
         }
     }
     if (!keys_path || !work || files.empty()) {
-        return UsageError("extract", kUsage, "-k, -o and at least one NSP are needed", err);
+        return UsageError("extract", kUsage, "-k, -o and at least one NSP or XCI are needed", err);
     }
     Result<nx::KeySet> keys = nx::KeySet::Load(fs::path(*keys_path));
     if (!keys) {
@@ -693,11 +713,11 @@ int RunExtract(Args args, std::ostream& out, std::ostream& err) {
     nx::TicketMap tickets;
     std::vector<Package> packages;
     for (const std::string_view file : files) {
-        Result<Package> package = OpenPackage(fs::path(file), *keys, tickets, check, err);
-        if (!package) {
-            return Report("extract", package.error(), err);
+        Result<std::vector<Package>> opened = OpenPackages(fs::path(file), *keys, tickets, check, err);
+        if (!opened) {
+            return Report("extract", opened.error(), err);
         }
-        packages.push_back(std::move(*package));
+        std::ranges::move(*opened, std::back_inserter(packages));
     }
     Result<Inputs> inputs = SortInputs(std::move(packages));
     if (!inputs) {

@@ -79,7 +79,8 @@ inline NcaBuildSection RomfsSection(const HashedSection& hashed, std::uint64_t c
     return section;
 }
 
-inline std::vector<std::byte> BuildTitleNsp(const TitleBuild& title) {
+// The files of a title's NSP: its NCAs, the meta last.
+inline std::vector<BuildFile> BuildTitleFiles(const TitleBuild& title) {
     std::vector<BuildFile> files;
     std::vector<CnmtBuildContent> contents;
     if (!title.program_sections.empty()) {
@@ -122,7 +123,9 @@ inline std::vector<std::byte> BuildTitleNsp(const TitleBuild& title) {
     files.push_back({ToHex(meta_id) + ".cnmt.nca",
                      BuildNca(TitleNcaOptions(nx::NcaContentType::kMeta, title.title_id),
                               {Pfs0Section({{std::format("{}_{:016x}.cnmt", kind, title.title_id), cnmt}})})});
-    return BuildPfs0(files);
+    return files;
 }
+
+inline std::vector<std::byte> BuildTitleNsp(const TitleBuild& title) { return BuildPfs0(BuildTitleFiles(title)); }
 
 }  // namespace biwa::test

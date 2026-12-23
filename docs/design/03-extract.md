@@ -4,7 +4,7 @@
 
 ## Inputs
 
-- The base game NSP, the latest update NSP, and any DLC NSPs. XCI (game card) dumps come later, when someone needs them.
+- The base game, the latest update and any DLC, each as an NSP or an XCI (a game card's image, whole or trimmed, with or without the card's key area before it). A card may hold an update and DLC beside the game; of several updates, on a card or given, the latest is used.
 - `prod.keys`, and optionally `title.keys`. Biwa reads **derived** keys only: `header_key`, `key_area_key_application_XX`, `titlekek_XX`. It does not derive keys from console secrets.
 - Keys are never printed, logged, or written into the work folder. Error messages name the missing key (`titlekek_0f`), never a value.
 
@@ -12,6 +12,10 @@
 
 ```mermaid
 flowchart LR
+  XCI[XCI: secure partition = HFS0] --> TIK
+  XCI --> META
+  XCI --> PROG
+  XCI --> CTRL
   NSP[NSP = PFS0] --> TIK[.tik tickets]
   NSP --> META[meta NCA → CNMT]
   NSP --> PROG[program NCA]
@@ -27,6 +31,7 @@ flowchart LR
 | Step | Detail |
 |---|---|
 | PFS0 | NSP container: file table, string table, data |
+| XCI | Game card image: the header (`HEAD` at 0x100) gives the root HFS0, whose `secure` partition, an HFS0 too, holds what an NSP does; the other partitions are not read. HFS0 is PFS0 with a hash for each file, not checked as the NCAs' own hashes cover their contents |
 | Tickets | Common tickets: title key = AES-ECB-decrypt(`titlekek[generation]`, ticket's key). Personalised tickets (console-unique RSA) are refused with exit code 5 and a hint to dump with console data removed |
 | NCA header | 0xC00 bytes, AES-XTS with `header_key`, 0x200-byte sectors numbered from 0; magic `NCA3` (NCA2 only if a game needs it). Master key index = max(old key generation, new key generation) − 1, or 0 when both are 0 |
 | Section keys | Rights ID set → the ticket's title key; otherwise the key area decrypted with `key_area_key_application[generation]` |
@@ -74,13 +79,13 @@ Later tools add `lift/`, `gen/`, `build/`, `coverage/`, `nro/`, `shaders/`, `sav
 ## Command
 
 ```
-biwa info [-k prod.keys] [--verify] <file.nsp>
-biwa extract -k prod.keys -o <work> [--no-verify] [-j N] <base.nsp> [<update.nsp>] [<dlc.nsp> ...]
+biwa info [-k prod.keys] [--verify] <file.nsp | file.xci>
+biwa extract -k prod.keys -o <work> [--no-verify] [-j N] <base.nsp | base.xci> [<update.nsp>] [<dlc.nsp> ...]
 biwa romfs ls  [-k prod.keys] [-u update.nsp] [-r] <file> [path]
 biwa romfs cat [-k prod.keys] [-u update.nsp] [-o out] <file> <path>
 ```
 
-`extract` takes its NSPs in any order and sorts them by their content meta. Small outputs are written first, then `romfs.bin` and `aoc/`, then the manifest. `romfs` reads a work folder, a RomFS image, or an NSP directly (its program or add-on data NCA, with `-k`); `-u` lays an update's patch over the base game's RomFS.
+`extract` takes its files in any order and sorts them by their content meta. Small outputs are written first, then `romfs.bin` and `aoc/`, then the manifest. `romfs` reads a work folder, a RomFS image, or an NSP or XCI directly (its program or add-on data NCA, with `-k`); `-u` lays an update's patch over the base game's RomFS.
 
 | Exit code | Meaning |
 |---|---|
@@ -93,9 +98,9 @@ biwa romfs cat [-k prod.keys] [-u update.nsp] [-o out] <file> <path>
 
 ## Tests
 
-All synthetic, built by the tests with made-up keys: PFS0 and NCA builders, tickets, sections of every crypto type, IVFC and HierarchicalSha256 trees, a BKTR patch over a base, compressed sections, CNMT, NSO with and without compression. Damage tests flip bits and expect exit code 3; missing-key tests expect 4 and a message without key bytes. Tests never read real game files.
+All synthetic, built by the tests with made-up keys: PFS0, HFS0, XCI and NCA builders, tickets, sections of every crypto type, IVFC and HierarchicalSha256 trees, a BKTR patch over a base, compressed sections, CNMT, NSO with and without compression. Damage tests flip bits and expect exit code 3; missing-key tests expect 4 and a message without key bytes. Tests never read real game files.
 
 ## Open questions
 
-- XCI support (HFS0, secure partition): small, added when a dump needs it.
+- Compressed dumps (NSZ, XCZ: NCZ files): not read; decompress them first.
 - Whether `extract` should also lay out save data imported from the console (`save/`), or leave that to a separate `biwa save import`.

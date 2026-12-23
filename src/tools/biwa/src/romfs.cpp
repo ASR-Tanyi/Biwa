@@ -2,16 +2,15 @@
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
 // `biwa romfs ls|cat`: look inside a RomFS: a work folder's romfs.bin, a RomFS image, or the RomFS
-// of an NSP's program (or add-on data) NCA.
+// of an NSP's or an XCI's program (or add-on data) NCA.
 
 #include "biwa/nx/romfs.h"
 
 #include <algorithm>
-#include <array>
-#include <cstring>
 #include <filesystem>
 #include <format>
 #include <optional>
+#include <span>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -21,6 +20,7 @@
 #include "biwa/nx/content.h"
 #include "biwa/nx/keys.h"
 #include "biwa/nx/nca.h"
+#include "biwa/nx/package.h"
 #include "biwa/nx/pfs0.h"
 #include "biwa/nx/storage.h"
 #include "commands.h"
@@ -32,7 +32,8 @@ constexpr std::string_view kUsage =
     "ls [-k <prod.keys>] [-u <update.nsp>] [-r] <file> [path]\n"
     "       biwa romfs cat [-k <prod.keys>] [-u <update.nsp>] [-o <out>] <file> <path>";
 
-// The program (or public data) NCA of a package that has a RomFS, and that section.
+// The program (or public data) NCA of a package that has a RomFS, and that section. Of several, as on
+// a game card with an update, the game's own or, with `update`, the update's.
 struct RomfsNca {
     std::string name;
     nx::StoragePtr storage;
@@ -40,7 +41,8 @@ struct RomfsNca {
     nx::NcaSection section;
 };
 
-Result<RomfsNca> FindRomfsNca(const nx::Pfs0& package, const nx::KeySet& keys) {
+Result<RomfsNca> FindRomfsNca(const nx::Pfs0& package, const nx::KeySet& keys, bool update) {
+    std::optional<RomfsNca> other;
     std::optional<Error> first_error;
     for (const nx::Pfs0Entry& entry : package.entries()) {
         if (!entry.name.ends_with(".nca")) {
@@ -60,9 +62,19 @@ Result<RomfsNca> FindRomfsNca(const nx::Pfs0& package, const nx::KeySet& keys) {
             continue;
         }
         const auto section = std::ranges::find(header->sections, nx::NcaFsType::kRomFs, &nx::NcaSection::fs_type);
-        if (section != header->sections.end()) {
-            return RomfsNca{entry.name, std::move(*nca), *header, *section};
+        if (section == header->sections.end()) {
+            continue;
         }
+        RomfsNca found{entry.name, std::move(*nca), *header, *section};
+        if (section->HasPatch() == update) {
+            return found;
+        }
+        if (!other) {
+            other = std::move(found);
+        }
+    }
+    if (other) {
+        return std::move(*other);
     }
     if (first_error) {
         return std::unexpected(std::move(*first_error));
@@ -70,12 +82,12 @@ Result<RomfsNca> FindRomfsNca(const nx::Pfs0& package, const nx::KeySet& keys) {
     return Fail(Errc::kNotFound, "the package has no program or data NCA with a RomFS");
 }
 
-Result<nx::Pfs0> OpenPackage(const std::filesystem::path& path) {
+Result<nx::GamePackage> OpenPackage(const std::filesystem::path& path) {
     Result<nx::StoragePtr> storage = nx::OpenFileStorage(path);
     if (!storage) {
         return std::unexpected(std::move(storage).error());
     }
-    Result<nx::Pfs0> package = nx::Pfs0::Open(std::move(*storage));
+    Result<nx::GamePackage> package = nx::OpenGamePackage(std::move(*storage));
     if (!package) {
         return std::unexpected(std::move(package).error().WithContext(PathText(path)));
     }
@@ -83,28 +95,24 @@ Result<nx::Pfs0> OpenPackage(const std::filesystem::path& path) {
 }
 
 // The RomFS of a package, with an update's patch laid over it if `update` is given.
-Result<nx::Romfs> OpenPackageRomfs(const nx::StoragePtr& storage, const std::optional<std::filesystem::path>& update,
+Result<nx::Romfs> OpenPackageRomfs(const nx::Pfs0& base, const std::optional<std::filesystem::path>& update,
                                    const nx::KeySet& keys, std::ostream& err) {
-    Result<nx::Pfs0> base = nx::Pfs0::Open(storage);
-    if (!base) {
-        return std::unexpected(std::move(base).error());
-    }
     auto warn = [&](std::string_view name, const Error& error) {
         err << "biwa romfs: warning: " << name << ": " << error.message() << '\n';
     };
-    nx::TicketMap tickets = nx::ReadTickets(*base, warn);
-    const Result<RomfsNca> base_nca = FindRomfsNca(*base, keys);
+    nx::TicketMap tickets = nx::ReadTickets(base, warn);
+    const Result<RomfsNca> base_nca = FindRomfsNca(base, keys, false);
     if (!base_nca) {
         return std::unexpected(base_nca.error());
     }
     Result<nx::StoragePtr> fs = Fail(Errc::kInternal, "no RomFS opened");
     if (update) {
-        const Result<nx::Pfs0> patch = OpenPackage(*update);
+        const Result<nx::GamePackage> patch = OpenPackage(*update);
         if (!patch) {
             return std::unexpected(patch.error());
         }
-        tickets.merge(nx::ReadTickets(*patch, warn));
-        Result<RomfsNca> patch_nca = FindRomfsNca(*patch, keys);
+        tickets.merge(nx::ReadTickets(patch->files, warn));
+        Result<RomfsNca> patch_nca = FindRomfsNca(patch->files, keys, true);
         if (!patch_nca) {
             return std::unexpected(std::move(patch_nca).error().WithContext(PathText(*update)));
         }
@@ -118,7 +126,7 @@ Result<nx::Romfs> OpenPackageRomfs(const nx::StoragePtr& storage, const std::opt
     } else {
         if (base_nca->section.HasPatch()) {
             return Fail(Errc::kInvalidArgument,
-                        "this is an update; give the base game's NSP, with the update as -u <update.nsp>");
+                        "this is an update; give the base game's NSP or XCI, with the update as -u <update.nsp>");
         }
         fs = nx::OpenSectionFs(base_nca->storage, base_nca->header, base_nca->section, keys, tickets);
         if (!fs) {
@@ -128,13 +136,13 @@ Result<nx::Romfs> OpenPackageRomfs(const nx::StoragePtr& storage, const std::opt
     return nx::Romfs::Open(std::move(*fs));
 }
 
-// `file` is a work folder (its romfs.bin), an NSP (keys needed) or a RomFS image.
+// `path` is a work folder (its romfs.bin), an NSP or an XCI (keys needed) or a RomFS image.
 Result<nx::Romfs> OpenRomfs(const std::filesystem::path& path, const std::optional<std::filesystem::path>& update,
                             const std::optional<nx::KeySet>& keys, std::ostream& err) {
     std::error_code ec;
     if (std::filesystem::is_directory(path, ec)) {
         if (update) {
-            return Fail(Errc::kInvalidArgument, "-u needs the base game's NSP, not a work folder");
+            return Fail(Errc::kInvalidArgument, "-u needs the base game's NSP or XCI, not a work folder");
         }
         return OpenRomfs(path / "romfs.bin", std::nullopt, keys, err);
     }
@@ -142,25 +150,27 @@ Result<nx::Romfs> OpenRomfs(const std::filesystem::path& path, const std::option
     if (!storage) {
         return std::unexpected(std::move(storage).error());
     }
-    std::array<std::byte, 8> magic{};
-    if ((*storage)->Size() >= magic.size()) {
-        BIWA_RETURN_IF_ERROR((*storage)->Read(0, magic));
+    std::uint64_t header_size = 0;  // what a RomFS starts with
+    if ((*storage)->Size() >= sizeof(header_size)) {
+        BIWA_RETURN_IF_ERROR((*storage)->Read(0, std::as_writable_bytes(std::span(&header_size, 1))));
     }
-    if (std::memcmp(magic.data(), "PFS0", 4) == 0) {
-        if (!keys) {
-            return Fail(Errc::kMissingKey, "an NSP needs -k <prod.keys>");
+    if (header_size == 0x50) {
+        if (update) {
+            return Fail(Errc::kInvalidArgument, "-u needs the base game's NSP or XCI, not a RomFS image");
         }
-        return OpenPackageRomfs(*storage, update, *keys, err);
+        return nx::Romfs::Open(std::move(*storage));
     }
-    std::uint64_t header_size = 0;
-    std::memcpy(&header_size, magic.data(), sizeof(header_size));
-    if (header_size != 0x50) {
-        return Failf(Errc::kInvalidArgument, "{} is neither an NSP nor a RomFS image", PathText(path));
+    Result<nx::GamePackage> package = nx::OpenGamePackage(std::move(*storage));
+    if (!package) {
+        if (package.error().code() == Errc::kInvalidArgument) {
+            return Failf(Errc::kInvalidArgument, "{} is neither an NSP, an XCI nor a RomFS image", PathText(path));
+        }
+        return std::unexpected(std::move(package).error().WithContext(PathText(path)));
     }
-    if (update) {
-        return Fail(Errc::kInvalidArgument, "-u needs the base game's NSP, not a RomFS image");
+    if (!keys) {
+        return Fail(Errc::kMissingKey, "an NSP or XCI needs -k <prod.keys>");
     }
-    return nx::Romfs::Open(std::move(*storage));
+    return OpenPackageRomfs(package->files, update, *keys, err);
 }
 
 int RunLs(const nx::Romfs& romfs, std::string_view path, bool recursive, std::ostream& out, std::ostream& err) {

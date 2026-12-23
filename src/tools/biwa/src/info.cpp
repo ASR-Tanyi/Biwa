@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Biwa contributors
 
-// `biwa info [-k <keys>] [--verify] <file>`: what is inside an NSP. With keys, each NCA's header,
+// `biwa info [-k <keys>] [--verify] <file>`: what is inside an NSP or an XCI (its
+// secure partition). With keys, each NCA's header,
 // its sections and the files of its PFS0 sections; with --verify, every section is read in full
 // and checked against its hashes.
 
@@ -16,6 +17,7 @@
 #include "biwa/nx/content.h"
 #include "biwa/nx/keys.h"
 #include "biwa/nx/nca.h"
+#include "biwa/nx/package.h"
 #include "biwa/nx/pfs0.h"
 #include "biwa/nx/storage.h"
 #include "commands.h"
@@ -62,14 +64,14 @@ Status ReadThrough(const nx::Storage& data) {
     return nx::ForEachPiece(data, [](std::uint64_t, std::span<const std::byte>) -> Status { return {}; });
 }
 
-void DescribeNca(const nx::Pfs0& nsp, const nx::Pfs0Entry& entry, const nx::KeySet& keys, const nx::TicketMap& tickets,
-                 bool verify, std::ostream& out, FirstError& first) {
+void DescribeNca(const nx::Pfs0& package, const nx::Pfs0Entry& entry, const nx::KeySet& keys,
+                 const nx::TicketMap& tickets, bool verify, std::ostream& out, FirstError& first) {
     auto fail = [&](const Error& error, std::string_view indent) {
         out << indent << "error: " << error << '\n';
         first.Note(error);
     };
     out << '\n' << "  " << entry.name << '\n';
-    Result<nx::StoragePtr> storage = nsp.OpenEntry(entry);
+    Result<nx::StoragePtr> storage = package.OpenEntry(entry);
     if (!storage) {
         return fail(storage.error(), "    ");
     }
@@ -152,15 +154,17 @@ int RunInfo(Args args, std::ostream& out, std::ostream& err) {
     if (!storage) {
         return Report("info", storage.error(), err);
     }
-    Result<nx::Pfs0> nsp = nx::Pfs0::Open(*storage);
-    if (!nsp) {
-        return Report("info", std::move(nsp).error().WithContext(PathText(path)), err);
+    const Result<nx::GamePackage> opened = nx::OpenGamePackage(*storage);
+    if (!opened) {
+        return Report("info", Error(opened.error()).WithContext(PathText(path)), err);
     }
+    const nx::Pfs0& package = opened->files;
     std::uint64_t total = 0;
-    out << PathText(path) << "\n  PFS0, " << nsp->entries().size() << (nsp->entries().size() == 1 ? " file" : " files")
-        << '\n';
-    ListPfs0(*nsp, "  ", out);
-    for (const nx::Pfs0Entry& entry : nsp->entries()) {
+    out << std::format("{}\n  {}, {} {}\n", PathText(path),
+                       opened->game_card ? "XCI, the secure partition (HFS0)" : "PFS0", package.entries().size(),
+                       package.entries().size() == 1 ? "file" : "files");
+    ListPfs0(package, "  ", out);
+    for (const nx::Pfs0Entry& entry : package.entries()) {
         total += entry.size;
     }
     out << std::format("  {:>14}  bytes in all\n", total);
@@ -169,13 +173,13 @@ int RunInfo(Args args, std::ostream& out, std::ostream& err) {
     }
 
     FirstError first;
-    const nx::TicketMap tickets = nx::ReadTickets(*nsp, [&](std::string_view name, const Error& error) {
+    const nx::TicketMap tickets = nx::ReadTickets(package, [&](std::string_view name, const Error& error) {
         out << "  " << name << ": error: " << error << '\n';
         first.Note(error);
     });
-    for (const nx::Pfs0Entry& entry : nsp->entries()) {
+    for (const nx::Pfs0Entry& entry : package.entries()) {
         if (entry.name.ends_with(".nca")) {
-            DescribeNca(*nsp, entry, *keys, tickets, verify, out, first);
+            DescribeNca(package, entry, *keys, tickets, verify, out, first);
         }
     }
     return first.code ? ExitCodeFor(*first.code) : kExitOk;

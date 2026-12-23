@@ -34,6 +34,8 @@ struct Game {
     std::string base;
     std::string update;
     std::string dlc;
+    std::string card;       // a game card with the base game alone
+    std::string full_card;  // and one with all three
     std::string keys;
     std::string work;
     std::vector<std::byte> old_image;
@@ -80,6 +82,16 @@ struct Game {
         EXPECT_TRUE(biwa::WriteFileAtomic(dir / "base.nsp", biwa::test::BuildTitleNsp(base_title)));
         EXPECT_TRUE(biwa::WriteFileAtomic(dir / "update.nsp", biwa::test::BuildTitleNsp(update_title)));
         EXPECT_TRUE(biwa::WriteFileAtomic(dir / "dlc.nsp", biwa::test::BuildTitleNsp(dlc_title)));
+        std::vector<biwa::test::BuildFile> files = biwa::test::BuildTitleFiles(base_title);
+        EXPECT_TRUE(biwa::WriteFileAtomic(dir / "game.xci", biwa::test::BuildXci(files)));
+        for (const biwa::test::TitleBuild& title : {update_title, dlc_title}) {
+            for (biwa::test::BuildFile& file : biwa::test::BuildTitleFiles(title)) {
+                files.push_back(std::move(file));
+            }
+        }
+        EXPECT_TRUE(biwa::WriteFileAtomic(dir / "full.xci", biwa::test::BuildXci(files)));
+        card = PathText(dir / "game.xci");
+        full_card = PathText(dir / "full.xci");
         const std::string text = biwa::test::TestKeysText(biwa::test::TestKey(1), 0);
         EXPECT_TRUE(biwa::WriteFileAtomic(dir / "prod.keys", std::as_bytes(std::span(text))));
         base = PathText(dir / "base.nsp");
@@ -177,6 +189,65 @@ TEST(CliExtractTest, WritesTheRomfsWithTheUpdateAndAddOnContent) {
     EXPECT_EQ(biwa::ReadFileBytes(work / "romfs.bin").value_or(std::vector<std::byte>{}), game.old_image);
 }
 
+// A game card's image in place of the base game's NSP, the update and add-on content in it or beside
+// it: the same work folder.
+TEST(CliExtractTest, TakesGameCards) {
+    const Game game;
+    const std::filesystem::path work(game.work);
+    for (const std::vector<std::string>& inputs :
+         {std::vector{game.card, game.update, game.dlc}, std::vector{game.full_card},
+          std::vector{game.full_card, game.update, game.dlc}}) {
+        std::filesystem::remove_all(work);
+        std::vector<std::string_view> args = {"extract", "-k", game.keys, "-o", game.work};
+        args.insert(args.end(), inputs.begin(), inputs.end());
+        const auto r = RunBiwa(args);
+        ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;
+        EXPECT_EQ(biwa::ReadFileBytes(work / "romfs.bin").value_or(std::vector<std::byte>{}), game.new_image);
+        EXPECT_EQ(biwa::ReadFileBytes(work / "aoc/3.bin").value_or(std::vector<std::byte>{}), game.dlc_image);
+        const auto main = biwa::ReadJson(work / "modules/main.json");
+        ASSERT_TRUE(main.has_value());
+        EXPECT_EQ((*main)["build_id"], BuildIdOf(0x22));
+        const auto manifest = biwa::ReadJson(work / "manifest.json");
+        ASSERT_TRUE(manifest.has_value());
+        EXPECT_EQ((*manifest)["title_id"], "0100000000004000");
+        EXPECT_EQ((*manifest)["update"]["version"], 0x10000);
+        EXPECT_EQ((*manifest)["inputs"].size(), 3U);  // each title once
+        EXPECT_EQ((*manifest)["dlc"].size(), 1U);
+    }
+    std::filesystem::remove_all(work);
+    const auto r = RunBiwa({"extract", "-k", game.keys, "-o", game.work, game.card});
+    ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;
+    EXPECT_EQ(biwa::ReadFileBytes(work / "romfs.bin").value_or(std::vector<std::byte>{}), game.old_image);
+}
+
+// Of two updates, whichever order they come in, the latest.
+TEST(CliExtractTest, KeepsTheLatestUpdate) {
+    const Game game;
+    biwa::test::TitleBuild later;
+    later.meta_type = 0x81;
+    later.title_id = kTitle + 0x800;
+    later.version = 0x20000;
+    later.related = kTitle;
+    later.id_seed = 0x60;
+    later.program_sections = {biwa::test::ExefsSection(0x44, kTitle),
+                              biwa::test::RomfsSection(biwa::test::BuildIvfcSection(game.new_image))};
+    ASSERT_TRUE(biwa::WriteFileAtomic(game.dir / "later.nsp", biwa::test::BuildTitleNsp(later)));
+    const std::string update = PathText(game.dir / "later.nsp");
+    for (const std::vector<std::string>& inputs :
+         {std::vector{game.full_card, update}, std::vector{update, game.full_card}}) {
+        std::vector<std::string_view> args = {"extract", "-k", game.keys, "-o", game.work};
+        args.insert(args.end(), inputs.begin(), inputs.end());
+        const auto r = RunBiwa(args);
+        ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;
+        const auto manifest = biwa::ReadJson(std::filesystem::path(game.work) / "manifest.json");
+        ASSERT_TRUE(manifest.has_value());
+        EXPECT_EQ((*manifest)["update"]["version"], 0x20000);
+        const auto main = biwa::ReadJson(std::filesystem::path(game.work) / "modules/main.json");
+        ASSERT_TRUE(main.has_value());
+        EXPECT_EQ((*main)["build_id"], BuildIdOf(0x44));
+    }
+}
+
 TEST(CliExtractTest, WritesControlDataAndTheTitle) {
     const Game game;
     auto r = RunBiwa({"extract", "-k", game.keys, "-o", game.work, game.base});
@@ -207,7 +278,7 @@ TEST(CliExtractTest, ProblemsHaveExitCodes) {
 
     auto r = RunBiwa({"extract", "-k", game.keys, "-o", game.work, game.update});
     EXPECT_EQ(r.code, biwa::cli::kExitInput);
-    EXPECT_EQ(r.err, "biwa extract: the base game's NSP is needed\n");
+    EXPECT_EQ(r.err, "biwa extract: the base game's NSP or XCI is needed\n");
 
     r = RunBiwa({"extract", "-k", game.keys, "-o", game.work, game.base, game.base});
     EXPECT_EQ(r.code, biwa::cli::kExitInput);

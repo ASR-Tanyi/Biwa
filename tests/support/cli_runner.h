@@ -21,12 +21,14 @@ struct RunResult {
 };
 
 // Runs the biwa command line in this process.
-inline RunResult RunBiwa(std::initializer_list<std::string_view> args) {
-    const std::vector<std::string_view> list(args);
+inline RunResult RunBiwa(const std::vector<std::string_view>& args) {
     std::ostringstream out;
     std::ostringstream err;
-    const int code = biwa::cli::Run(list, out, err);
+    const int code = biwa::cli::Run(args, out, err);
     return {code, out.str(), err.str()};
+}
+inline RunResult RunBiwa(std::initializer_list<std::string_view> args) {
+    return RunBiwa(std::vector<std::string_view>(args));
 }
 
 inline std::string PathText(const std::filesystem::path& path) {

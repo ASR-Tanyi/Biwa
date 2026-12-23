@@ -21,7 +21,7 @@ Run Switch games as native Windows x64 programs, built on the player's PC from t
 
 ```mermaid
 flowchart LR
-  D[NSP base + update + DLC<br/>prod.keys] --> X[biwa extract]
+  D[NSP or XCI base + update + DLC<br/>prod.keys] --> X[biwa extract]
   X --> W[(work folder)]
   P[port<br/>profile + hooks] --> A
   W --> A[biwa lift<br/>find functions,<br/>emit C]

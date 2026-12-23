@@ -15,6 +15,7 @@ biwa_add_module(nx LAYER 1
         src/nca.cpp
         src/npdm.cpp
         src/nso.cpp
+        src/package.cpp
         src/patch.cpp
         src/pfs0.cpp
         src/romfs.cpp

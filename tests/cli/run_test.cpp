@@ -85,6 +85,19 @@ TEST(CliInfoTest, ListsTheFilesOfAnNsp) {
     EXPECT_TRUE(r.err.empty());
 }
 
+TEST(CliInfoTest, ListsTheSecurePartitionOfAnXci) {
+    const biwa::test::TempDir dir;
+    const auto card = biwa::test::BuildXci({{"0123456789abcdef0123456789abcdef.nca", biwa::test::Bytes("12345")}});
+    ASSERT_TRUE(biwa::WriteFileAtomic(dir / "game.xci", card).has_value());
+    const std::string path = PathText(dir / "game.xci");
+    const Result r = RunBiwa({"info", path});
+    EXPECT_EQ(r.code, biwa::cli::kExitOk) << r.err;
+    EXPECT_EQ(r.out, path +
+                         "\n  XCI, the secure partition (HFS0), 1 file\n"
+                         "               5  0123456789abcdef0123456789abcdef.nca\n"
+                         "               5  bytes in all\n");
+}
+
 TEST(CliInfoTest, MapsErrorsToExitCodes) {
     const biwa::test::TempDir dir;
     const Result missing = RunBiwa({"info", PathText(dir / "none.nsp")});
@@ -94,7 +107,7 @@ TEST(CliInfoTest, MapsErrorsToExitCodes) {
     ASSERT_TRUE(biwa::WriteFileAtomic(dir / "text.txt", biwa::test::Bytes("hello, not a container")).has_value());
     const Result wrong = RunBiwa({"info", PathText(dir / "text.txt")});
     EXPECT_EQ(wrong.code, biwa::cli::kExitInput);
-    EXPECT_NE(wrong.err.find("not a PFS0 container"), std::string::npos) << wrong.err;
+    EXPECT_NE(wrong.err.find("neither an NSP nor an XCI"), std::string::npos) << wrong.err;
 
     auto damaged = biwa::test::BuildPfs0({{"a", biwa::test::Bytes("abc")}});
     biwa::test::PutU64(damaged, 0x10 + 8, 100);
@@ -263,12 +276,12 @@ TEST(CliRomfsTest, ProblemsHaveExitCodes) {
     ASSERT_TRUE(biwa::WriteFileAtomic(t.dir / "other.bin", biwa::test::Bytes("something else")).has_value());
     r = RunBiwa({"romfs", "ls", PathText(t.dir / "other.bin")});
     EXPECT_EQ(r.code, biwa::cli::kExitInput);
-    EXPECT_NE(r.err.find("is neither an NSP nor a RomFS image"), std::string::npos) << r.err;
+    EXPECT_NE(r.err.find("is neither an NSP, an XCI nor a RomFS image"), std::string::npos) << r.err;
 
     ASSERT_TRUE(biwa::WriteFileAtomic(t.dir / "empty.nsp", biwa::test::BuildPfs0({})).has_value());
     r = RunBiwa({"romfs", "ls", PathText(t.dir / "empty.nsp")});
     EXPECT_EQ(r.code, biwa::cli::kExitMissingKeys);
-    EXPECT_NE(r.err.find("an NSP needs -k <prod.keys>"), std::string::npos) << r.err;
+    EXPECT_NE(r.err.find("an NSP or XCI needs -k <prod.keys>"), std::string::npos) << r.err;
 }
 
 TEST(CliRomfsTest, ReadsTheRomfsOfAnNsp) {
@@ -337,6 +350,9 @@ struct UpdatePair {
         const auto update_nca = biwa::test::BuildNca(options, {romfs});
 
         EXPECT_TRUE(biwa::WriteFileAtomic(dir / "base.nsp", biwa::test::BuildPfs0({{"b.nca", base_nca}})));
+        // A game card with both, the update first.
+        EXPECT_TRUE(biwa::WriteFileAtomic(dir / "both.xci",
+                                          biwa::test::BuildXci({{"a.nca", update_nca}, {"b.nca", base_nca}})));
         EXPECT_TRUE(biwa::WriteFileAtomic(dir / "update.nsp", biwa::test::BuildPfs0({{"u.nca", update_nca}})));
         const std::string text = biwa::test::TestKeysText(biwa::test::TestKey(1), 0);
         EXPECT_TRUE(biwa::WriteFileAtomic(dir / "prod.keys", std::as_bytes(std::span(text))));
@@ -345,6 +361,20 @@ struct UpdatePair {
         keys = PathText(dir / "prod.keys");
     }
 };
+
+// A game card's own RomFS, and with -u the update's that it holds beside it, or another file's.
+TEST(CliRomfsTest, ReadsAnXciWithItsUpdate) {
+    const UpdatePair t;
+    const std::string card = PathText(t.dir / "both.xci");
+    Result r = RunBiwa({"romfs", "cat", "-k", t.keys, card, "a.txt"});
+    EXPECT_EQ(r.code, biwa::cli::kExitOk) << r.err;
+    EXPECT_EQ(r.out, "old text");
+    for (const std::string& update : {card, t.update}) {
+        r = RunBiwa({"romfs", "cat", "-k", t.keys, "-u", update, card, "a.txt"});
+        EXPECT_EQ(r.code, biwa::cli::kExitOk) << r.err;
+        EXPECT_EQ(r.out, "new text");
+    }
+}
 
 TEST(CliRomfsTest, AppliesAnUpdate) {
     const UpdatePair t;
@@ -357,7 +387,7 @@ TEST(CliRomfsTest, AppliesAnUpdate) {
 
     r = RunBiwa({"romfs", "ls", "-k", t.keys, t.update});
     EXPECT_EQ(r.code, biwa::cli::kExitInput);
-    EXPECT_NE(r.err.find("this is an update; give the base game's NSP, with the update as -u <update.nsp>"),
+    EXPECT_NE(r.err.find("this is an update; give the base game's NSP or XCI, with the update as -u <update.nsp>"),
               std::string::npos)
         << r.err;
 }

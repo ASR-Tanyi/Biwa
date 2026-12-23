@@ -27,11 +27,16 @@ struct Pfs0Entry {
 //   0x10  file count x { data offset (u64), size (u64), name offset (u32), reserved (u32) }
 //         string table (NUL-terminated names)
 //         file data; data offsets count from here
+//
+// HFS0, a game card's, is the same but for its magic and its entries, which are 0x40 bytes: after the
+// name offset, the size (u32) and offset (u64) of the part of the file that is hashed, and its
+// SHA-256. Those hashes are not checked: an NCA's own are, over all of it.
 class Pfs0 {
    public:
     // Errc::kInvalidArgument if the storage is not a PFS0 at all (wrong magic), Errc::kCorrupt if
     // it is one but its tables are damaged.
     static Result<Pfs0> Open(StoragePtr storage);
+    static Result<Pfs0> OpenHfs0(StoragePtr storage);
 
     [[nodiscard]] std::span<const Pfs0Entry> entries() const { return entries_; }
 

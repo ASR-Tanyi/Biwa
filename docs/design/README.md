@@ -7,7 +7,7 @@ Read them in order. Each document ends with its open questions; a decision taken
 | 00 | [Overview](00-overview.md) | Goals, non-goals, the pipeline, the process at run time, principles, data policy, glossary |
 | 01 | [Build and toolchain](01-build-and-toolchain.md) | CMake + Ninja, Clang (llvm-mingw), presets, the repo layout, how a game is built |
 | 02 | [Dependencies](02-dependencies.md) | Third-party projects and licences, ported code, references |
-| 03 | [Extract](03-extract.md) | NSP / NCA / tickets / BKTR / DLC, the work folder, `biwa extract` |
+| 03 | [Extract](03-extract.md) | NSP / XCI / NCA / tickets / BKTR / DLC, the work folder, `biwa extract` |
 | 04 | [CPU recompiler](04-cpu-recompiler.md) | A64 decoder and semantics, function discovery, C generation, dispatch, interpreter fallback, exceptions |
 | 05 | [Runtime OS](05-runtime-os.md) | Address space, loader, threads, synchronisation, SVCs, IPC, services |
 | 06 | [GPU: NVN on Vulkan](06-gpu-nvn-vulkan.md) | NVN objects, command recording and replay, memory pools, textures, presentation |

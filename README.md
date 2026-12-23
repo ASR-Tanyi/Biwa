@@ -45,7 +45,7 @@ Linting (Linux) needs clang-format and clang-tidy 23.1.4, e.g. `pip install clan
 
 | Part | What it does | Design |
 |---|---|---|
-| `biwa extract` | NSP + update + DLC + your keys → a work folder (ExeFS modules, RomFS image, metadata) | [extract](docs/design/03-extract.md) |
+| `biwa extract` | NSP or XCI + update + DLC + your keys → a work folder (ExeFS modules, RomFS image, metadata) | [extract](docs/design/03-extract.md) |
 | `biwa lift` / `biwa build` | A port + the game's AArch64 modules → C → one x64 executable | [cpu](docs/design/04-cpu-recompiler.md) |
 | Runtime library | Loader, kernel (SVCs), threads, memory, IPC services; linked into each game executable | [os](docs/design/05-runtime-os.md) |
 | Ports | A profile and hook code per game; they live in their own repositories | [ports](docs/design/10-game-bring-up.md) |
