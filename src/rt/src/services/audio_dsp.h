@@ -108,4 +108,88 @@ class Delay {
     float lowpass_feedback_ = 0;
 };
 
+// A biquad filter, as voices have two of: out = b0 in + b1 in' + b2 in'' + a0 out' + a1 out'' (the
+// feedback added), each prime a sample before.
+struct Biquad {
+    bool enabled = false;
+    std::array<float, 3> b{};
+    std::array<float, 2> a{};
+};
+struct BiquadHistory {
+    std::array<double, 2> in{};  // the last sample, then the one before
+    std::array<double, 2> out{};
+};
+// `samples` filtered in place, from the history and into it. Its output stays within 32 bits, as the
+// console's does, whatever an unstable filter would make of it.
+void ApplyBiquad(std::span<float> samples, const Biquad& filter, BiquadHistory& history);
+
+// The renderer's reverb effect (ReverbInfo), after yuzu's audio_core: the channels summed into a
+// pre-delay line, whose ten taps are the early reflections and whose end feeds the late
+// reverberation, four delay lines fed back into one another through a matrix, each with a low-pass
+// (the high frequencies decay faster) and an all-pass. Its output is the input at the dry gain plus
+// both at the wet gain.
+struct ReverbParameters {
+    std::uint32_t channels = 0;  // 1, 2, 4 or 6
+    float sample_rate = 0;       // samples a millisecond
+    std::uint32_t early_mode = 0;
+    float early_gain = 0;
+    float pre_delay = 0;  // milliseconds
+    std::uint32_t late_mode = 0;
+    float late_gain = 0;
+    float decay_time = 0;  // seconds, to -60 dB
+    float high_frequency_decay_ratio = 0;
+    float colouration = 0;
+    float base_gain = 0;
+    float wet = 0;
+    float dry = 0;
+};
+
+class Reverb {
+   public:
+    static constexpr std::size_t kMaxChannels = 6;
+    static constexpr std::size_t kTaps = 10;
+    static constexpr std::size_t kLines = 4;
+    static constexpr std::uint32_t kModes = 5;  // of early reflections, and of late reverberation
+
+    // Silent lines for the parameters' rate, a pre-delay of up to 350 ms (`long_pre_delay`) or 150;
+    // then the rest of the parameters.
+    void Initialize(const ReverbParameters& parameters, bool long_pre_delay);
+    // The delays within the lines and the gains, the lines' samples as they are.
+    void Set(const ReverbParameters& parameters);
+    [[nodiscard]] bool initialized() const { return initialized_; }
+
+    // Each sample of the channels' inputs into their outputs, which may be the same buffers.
+    void Process(const ReverbParameters& parameters, std::span<const std::span<const float>> inputs,
+                 std::span<const std::span<float>> outputs);
+
+   private:
+    // The last samples written, up to `length` of them kept.
+    struct Line {
+        std::vector<float> samples;
+        std::size_t length = 1;
+        std::size_t next = 0;
+
+        void Allocate(std::size_t count);
+        void SetLength(std::size_t count);
+        // The oldest sample kept, which the next one written replaces.
+        [[nodiscard]] float Read() const { return samples[next]; }
+        void Write(float sample);
+        // The sample written `ago` writes ago, 1 the last.
+        [[nodiscard]] float Before(std::size_t ago) const;
+    };
+
+    bool initialized_ = false;
+    Line pre_delay_{};
+    Line centre_{};  // 5.1's centre is 5 ms late
+    std::array<std::size_t, kTaps> early_delays_{};
+    std::array<float, kTaps> early_gains_{};
+    std::size_t late_delay_ = 0;
+    std::array<Line, kLines> feedback_{};
+    std::array<Line, kLines> all_pass_{};
+    float all_pass_gain_ = 0;
+    std::array<float, kLines> gains_{};     // a line's decay
+    std::array<float, kLines> lowpass_{};   // and its low-pass's feedback
+    std::array<float, kLines> filtered_{};  // whose last output this is
+};
+
 }  // namespace biwa::rt::audio

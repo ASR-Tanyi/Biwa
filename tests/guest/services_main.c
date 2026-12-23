@@ -114,8 +114,9 @@ static uint32_t Interface(uint32_t proxy, uint32_t command) {
 
 // audren:u: its work buffer's size, a renderer opened on a transfer memory of it, and updates of
 // revision 15 as the SDK lays them out: a memory pool attached then detached (one with no memory
-// left as it is), a new effect in use, a final mix of two buffers output by a device sink, and two
-// voices into it: a PCM16 one playing 480 then 240 samples of 4096 into the left buffer, and an
+// left as it is), a final mix of two buffers output at volume 2 by a device sink, a new reverb on it
+// (its dry gain a half, nothing going into its lines), and two voices into it: a PCM16 one playing
+// 480 then 240 samples of 8192, which its second biquad filter halves, into the left buffer, and an
 // ADPCM one playing 280 samples of 2048 into the right (a third voice not in use, its channel
 // resource all zeros as the SDK leaves it). Once the renderer has rendered three frames
 // (240 samples each, its event signalled after each), the voices have played all their samples and
@@ -242,11 +243,23 @@ static uint32_t Renderer(uint32_t sm) {
     Put64(update_in + kAtPools + 8, sizeof samples);
     Put32(update_in + kAtPools + 0x10, 4);         // RequestAttach
     Put32(update_in + kAtPools + 0x20 + 0x10, 4);  // RequestAttach, of nothing
-    update_in[kAtEffects] = 1;                     // a buffer mixer
-    update_in[kAtEffects + 1] = 1;                 // new
-    update_in[kAtEffects + 2] = 1;                 // enabled
+    uint8_t* const reverb = update_in + kAtEffects;
+    reverb[0] = 4;     // a reverb
+    reverb[1] = 1;     // new
+    reverb[2] = 1;     // enabled
+    reverb[0x21] = 1;  // buffers 0 and 1 into themselves
+    reverb[0x27] = 1;
+    Put16(reverb + 0x2C, 2);  // its most channels, and its channels
+    Put16(reverb + 0x2E, 2);
+    Put32(reverb + 0x30, 48 << 14);  // samples a millisecond, as all of these in 14 fraction bits
+    Put32(reverb + 0x38, 1 << 14);   // its early reflections' gain
+    Put32(reverb + 0x44, 1 << 14);   // its late reverberation's
+    Put32(reverb + 0x48, 1 << 14);   // decaying in a second
+    Put32(reverb + 0x4C, 1 << 13);   // half that, its high frequencies
+    Put32(reverb + 0x58, 1 << 14);   // its wet gain, of the nothing that its base gain of 0 lets in
+    Put32(reverb + 0x5C, 1 << 13);   // its dry gain, a half
     for (uint32_t i = 0; i < 480; ++i) {
-        Put16(samples + (i * 2), 4096);
+        Put16(samples + (i * 2), 8192);
     }
     for (uint32_t i = 0; i < kAdpcmSamples / 14; ++i) {  // frames of predictor 0, scale 2^11, nibbles 1: 2048
         samples[kAdpcmAt + (i * 8)] = 0x0B;
@@ -258,8 +271,8 @@ static uint32_t Renderer(uint32_t sm) {
         Put32(resource + 4 + (i * 4), 0x3F800000);
         resource[0x64] = 1;
     }
-    uint8_t* const mix = update_in + kAtMixes + 0x20;  // the final mix: volume 1, two buffers
-    Put32(mix, 0x3F800000);
+    uint8_t* const mix = update_in + kAtMixes + 0x20;  // the final mix: volume 2, two buffers
+    Put32(mix, 0x40000000);
     Put32(mix + 4, 48000);
     Put32(mix + 8, 2);
     mix[0xC] = 1;
@@ -270,6 +283,9 @@ static uint32_t Renderer(uint32_t sm) {
     update_in[kAtSinks + 0x125] = 1;
     uint8_t* const voice = update_in + kAtVoices;
     uint8_t* const adpcm = voice + kVoiceSize;
+    voice[0x24 + 0x18] = 1;  // its second filter, on: b0 0.5
+    Put32(voice + 0x24 + 0x18 + 4, 0x3F000000);
+    Put32(voice + 0x24 + 4, 0x40000000);  // the first, off, whatever its b0
     for (uint32_t v = 0; v < 2; ++v) {
         uint8_t* const at = voice + (v * kVoiceSize);
         Put32(at, v);

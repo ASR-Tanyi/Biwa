@@ -92,6 +92,7 @@ std::uint32_t RevisionNumber(std::uint32_t revision) {
 constexpr std::uint64_t kWorkBufferSize = 0x1000;
 constexpr std::uint32_t kWaveBuffers = 4;
 constexpr std::uint32_t kMaxChannels = 6;
+constexpr std::uint32_t kBiquads = 2;         // a voice's
 constexpr std::uint32_t kMixBuffersMax = 24;  // a mix's buffers, and a channel's volumes
 constexpr std::int32_t kFinalMix = 0;
 constexpr std::int32_t kUnusedMix = 0x7FFFFFFF;
@@ -153,9 +154,10 @@ enum : std::uint8_t { kEffectUsed = 3, kEffectRemoved = 4 };
 enum : std::uint8_t { kSinkInvalid = 0, kSinkDevice = 1, kSinkCircularBuffer = 2 };
 // Voices' sample formats.
 enum : std::uint8_t { kPcm8 = 1, kPcm16 = 2, kPcmFloat = 5, kAdpcm = 6 };
-// The effects rendered: delays, and reverbs at their dry gain.
+// The effects rendered.
 enum : std::uint8_t { kEffectDelay = 3, kEffectReverb = 4 };
-enum : std::uint8_t { kDelayInitialize = 0, kDelayUpdate = 1, kDelayUpdated = 2 };  // a delay's parameter states
+// The states of their parameters.
+enum : std::uint8_t { kParametersInitialize = 0, kParametersUpdate = 1, kParametersUpdated = 2 };
 
 // Things Biwa does not render yet, each said once on stderr when a game first asks for it.
 void Unrendered(std::string_view what) {
@@ -204,6 +206,8 @@ struct Voice {
     std::uint8_t format = 0;
     float volume = 0;
     float previous_volume = 0;  // the last frame's, which the next ramps from
+    std::array<audio::Biquad, kBiquads> biquads{};
+    std::array<bool, kBiquads> filtered{};  // by each in the last frame rendered: one newly on starts anew
     std::int32_t mix = kUnusedMix;
     std::uint64_t adpcm_parameter = 0;  // its ADPCM coefficients
     std::uint64_t adpcm_parameter_size = 0;
@@ -212,7 +216,7 @@ struct Voice {
 
 // A voice channel's resource: the volumes it mixes into its mix's buffers with, this frame's and
 // the last's, and what decoding it keeps from frame to frame (the two samples it resamples
-// between, an ADPCM history).
+// between, an ADPCM history, its filters').
 struct ChannelResource {
     bool used = false;
     std::array<float, kMixBuffersMax> volumes{};
@@ -220,6 +224,7 @@ struct ChannelResource {
     float last = 0;
     float current = 0;
     audio::AdpcmHistory history{};
+    std::array<audio::BiquadHistory, kBiquads> biquads{};
 };
 
 // A mix: its volume, its buffers, where it mixes them (another mix and the volumes from each of its
@@ -263,12 +268,12 @@ struct Effect {
     std::array<std::uint8_t, kMaxChannels> input{};
     std::array<std::uint8_t, kMaxChannels> output{};
     std::uint32_t channels = 0;
-    float dry = 1;  // a reverb's dry gain
-    // A delay's parameters, their state (0: to initialize, 1: to update, 2: up to date), and its
-    // lines.
+    // A delay's or a reverb's parameters, their state (kParametersInitialize…), and its lines.
     audio::DelayParameters delay{};
-    std::uint8_t delay_state = 0;
+    audio::ReverbParameters reverb{};
+    std::uint8_t parameter_state = kParametersInitialize;
     audio::Delay delay_lines{};
+    audio::Reverb reverb_lines{};
 };
 
 class Renderer final : public ServiceObject, public AudioSource {
@@ -564,9 +569,16 @@ class Renderer final : public ServiceObject, public AudioSource {
         if (is_new) {
             voice.previous_volume = voice.volume;
         }
-        // Its biquad filters (two, from 0x24): enabled is a filter's first byte.
-        if (Get<std::uint8_t>(in, 0x24) != 0 || Get<std::uint8_t>(in, 0x24 + (moved == 0 ? 0xC : 0x18)) != 0) {
-            Unrendered("voices' biquad filters");
+        // Its biquad filters (from 0x24): whether each is on, then b0, b1, b2, a0 and a1, in 14
+        // fraction bits (0xC bytes in all) or, at revision 15, floats (0x18).
+        for (std::size_t i = 0; i < kBiquads; ++i) {
+            const auto filter = in.subspan(0x24 + (i * (moved == 0 ? 0xC : 0x18)));
+            const auto coefficient = [&](std::size_t n) {
+                return moved == 0 ? Q14(Get<std::int16_t>(filter, 0x2 + (n * 2))) : Get<float>(filter, 0x4 + (n * 4));
+            };
+            voice.biquads[i] = {.enabled = Get<std::uint8_t>(filter, 0x00) != 0,
+                                .b = {coefficient(0), coefficient(1), coefficient(2)},
+                                .a = {coefficient(3), coefficient(4)}};
         }
         voice.adpcm_parameter = Get<std::uint64_t>(in, moved + 0x48);
         voice.adpcm_parameter_size = Get<std::uint64_t>(in, moved + 0x50);
@@ -634,11 +646,10 @@ class Renderer final : public ServiceObject, public AudioSource {
             effect.output[c] = Get<std::uint8_t>(in, 0x26 + c);
         }
         effect.channels = std::min<std::uint32_t>(Get<std::uint16_t>(in, 0x2E), kMaxChannels);
-        effect.dry = 1;
         if (type == kEffectDelay) {
             UpdateDelay(effect, in, is_new);
         } else if (type == kEffectReverb) {
-            effect.dry = Q14(Get<std::int32_t>(in, 0x5C));
+            UpdateReverb(effect, in, is_new);
         }
         if (type != 0 && is_new) {
             effect.usage = Usage::kNew;
@@ -671,11 +682,40 @@ class Renderer final : public ServiceObject, public AudioSource {
                         .spread = Q14(Get<std::int32_t>(in, 0x4C)),
                         .lowpass = Q14(Get<std::int32_t>(in, 0x50))};
         effect.channels = effect.delay.channels;
-        if (channels_valid && effect.delay_state == kDelayUpdated) {
-            effect.delay_state = Get<std::uint8_t>(in, 0x54);
+        TakeParameterState(effect, Get<std::uint8_t>(in, 0x54), channels_valid, is_new);
+    }
+
+    // A reverb's (ReverbInfo::ParameterVersion1 from 0x20), taken as a delay's.
+    static void UpdateReverb(Effect& effect, std::span<const std::byte> in, bool is_new) {
+        const auto most = Get<std::uint16_t>(in, 0x2C);
+        if (!audio::Delay::ValidChannels(most)) {
+            return;
+        }
+        const auto channels = Get<std::uint16_t>(in, 0x2E);
+        const bool channels_valid = audio::Delay::ValidChannels(channels);
+        effect.reverb = {.channels = channels_valid ? channels : most,
+                         .sample_rate = Q14(Get<std::int32_t>(in, 0x30)),
+                         .early_mode = Get<std::uint32_t>(in, 0x34),
+                         .early_gain = Q14(Get<std::int32_t>(in, 0x38)),
+                         .pre_delay = Q14(Get<std::int32_t>(in, 0x3C)),
+                         .late_mode = Get<std::uint32_t>(in, 0x40),
+                         .late_gain = Q14(Get<std::int32_t>(in, 0x44)),
+                         .decay_time = Q14(Get<std::int32_t>(in, 0x48)),
+                         .high_frequency_decay_ratio = Q14(Get<std::int32_t>(in, 0x4C)),
+                         .colouration = Q14(Get<std::int32_t>(in, 0x50)),
+                         .base_gain = Q14(Get<std::int32_t>(in, 0x54)),
+                         .wet = Q14(Get<std::int32_t>(in, 0x58)),
+                         .dry = Q14(Get<std::int32_t>(in, 0x5C))};
+        effect.channels = effect.reverb.channels;
+        TakeParameterState(effect, Get<std::uint8_t>(in, 0x60), channels_valid, is_new);
+    }
+
+    static void TakeParameterState(Effect& effect, std::uint8_t state, bool channels_valid, bool is_new) {
+        if (channels_valid && effect.parameter_state == kParametersUpdated) {
+            effect.parameter_state = state;
         }
         if (is_new) {
-            effect.delay_state = kDelayInitialize;
+            effect.parameter_state = kParametersInitialize;
         }
     }
 
@@ -760,6 +800,7 @@ class Renderer final : public ServiceObject, public AudioSource {
                     resource.current = 0;
                     resource.history = {};
                 }
+                voice.filtered = {};
                 voice.is_new = false;
             }
             Flush(voice, state);
@@ -772,6 +813,9 @@ class Renderer final : public ServiceObject, public AudioSource {
                         }
                     }
                     Render(voice, state, buffers);
+                    for (std::size_t i = 0; i < kBiquads; ++i) {
+                        voice.filtered[i] = voice.biquads[i].enabled;
+                    }
                     break;
                 case Play::kRequestStop:
                     for (std::uint32_t i = 0; i < kWaveBuffers; ++i) {
@@ -862,8 +906,8 @@ class Renderer final : public ServiceObject, public AudioSource {
 
     // A playing voice's frame: its channels decoded as Advance goes through its wave buffers,
     // resampled to the renderer's rate between each channel's two last samples (linearly, the
-    // output a sample behind), scaled by the voice's volume and mixed by each channel's volumes
-    // into its mix's buffers, the volumes ramping from the last frame's.
+    // output a sample behind), filtered by the voice's biquad filters, scaled by its volume and mixed
+    // by each channel's volumes into its mix's buffers, the volumes ramping from the last frame's.
     void Render(const Voice& voice, VoiceState& state, std::vector<float>& buffers) {
         const std::size_t count = parameter_.sample_count;
         const double ratio = static_cast<double>(voice.sample_rate) / parameter_.sample_rate * voice.pitch;
@@ -903,6 +947,14 @@ class Renderer final : public ServiceObject, public AudioSource {
             }
             resource.last = at(read);
             resource.current = at(read + 1);
+            for (std::size_t i = 0; i < kBiquads; ++i) {
+                if (voice.biquads[i].enabled) {
+                    if (!voice.filtered[i]) {
+                        resource.biquads[i] = {};
+                    }
+                    audio::ApplyBiquad(channel, voice.biquads[i], resource.biquads[i]);
+                }
+            }
             audio::ScaleRamp(channel, voice.previous_volume, voice.volume);
             if (mix == nullptr) {
                 continue;
@@ -973,9 +1025,8 @@ class Renderer final : public ServiceObject, public AudioSource {
         }
     }
 
-    // A mix's effects, in their order: a delay or a reverb (enabled) leaves its input scaled by its
-    // dry gain in its output, its wet output not rendered; another leaves it as it is; a disabled one
-    // (bypassed) copies its input to its output.
+    // A mix's effects, in their order: the delays and the reverbs; one of another type, not rendered
+    // yet, or disabled (bypassed) copies its input to its output.
     void ApplyEffects(std::size_t id, std::vector<float>& buffers) {
         const Mix& mix = mixes_[id];
         std::vector<Effect*> effects;
@@ -990,10 +1041,11 @@ class Renderer final : public ServiceObject, public AudioSource {
                 Delay(*effect, mix, buffers);
                 continue;
             }
-            const bool dry = effect->enabled && effect->type == kEffectReverb;
-            if (dry) {
-                Unrendered("reverbs' wet output");
-            } else if (effect->enabled) {
+            if (effect->enabled && effect->type == kEffectReverb) {
+                Reverb(*effect, mix, buffers);
+                continue;
+            }
+            if (effect->enabled) {
                 Unrendered(std::format("effects of type {}", effect->type));
             }
             for (std::uint32_t c = 0; c < effect->channels; ++c) {
@@ -1002,10 +1054,7 @@ class Renderer final : public ServiceObject, public AudioSource {
                 }
                 const std::span<float> input = Buffer(buffers, mix.offset + effect->input[c]);
                 const std::span<float> output = Buffer(buffers, mix.offset + effect->output[c]);
-                const float gain = dry ? effect->dry : 1.0F;
-                for (std::size_t k = 0; k < input.size(); ++k) {
-                    output[k] = input[k] * gain;
-                }
+                std::ranges::copy(input, output.begin());
             }
         }
     }
@@ -1013,21 +1062,39 @@ class Renderer final : public ServiceObject, public AudioSource {
     // An enabled delay: its lines made (again) or its gains taken as its parameter state says,
     // then this frame of its channels.
     void Delay(Effect& effect, const Mix& mix, std::vector<float>& buffers) {
-        if (effect.delay_state == kDelayInitialize || !effect.delay_lines.initialized()) {
+        if (effect.parameter_state == kParametersInitialize || !effect.delay_lines.initialized()) {
             effect.delay_lines.Initialize(effect.delay);
-        } else if (effect.delay_state == kDelayUpdate) {
+        } else if (effect.parameter_state == kParametersUpdate) {
             effect.delay_lines.SetGains(effect.delay);
         }
-        effect.delay_state = kDelayUpdated;
+        Process(effect, mix, buffers, effect.delay_lines, effect.delay);
+    }
+
+    // An enabled reverb, the same way. Its pre-delay line is longer from revision 3.
+    void Reverb(Effect& effect, const Mix& mix, std::vector<float>& buffers) {
+        if (effect.parameter_state == kParametersInitialize || !effect.reverb_lines.initialized()) {
+            effect.reverb_lines.Initialize(effect.reverb, revision_ >= 3);
+        } else if (effect.parameter_state == kParametersUpdate) {
+            effect.reverb_lines.Set(effect.reverb);
+        }
+        Process(effect, mix, buffers, effect.reverb_lines, effect.reverb);
+    }
+
+    // A frame of an effect's channels through its lines, whose parameters are up to date.
+    template <class Lines, class Parameters>
+    void Process(Effect& effect, const Mix& mix, std::vector<float>& buffers, Lines& lines,
+                 const Parameters& parameters) {
+        effect.parameter_state = kParametersUpdated;
         std::array<std::span<const float>, kMaxChannels> inputs{};
         std::array<std::span<float>, kMaxChannels> outputs{};
-        std::vector<float> unused(parameter_.sample_count);  // a channel whose buffer is not the mix's
-        for (std::uint32_t c = 0; c < effect.delay.channels; ++c) {
-            inputs[c] = effect.input[c] < mix.buffers ? Buffer(buffers, mix.offset + effect.input[c]) : unused;
+        std::vector<float> none(parameter_.sample_count);  // a channel whose buffer is not the mix's
+        std::vector<float> unused(parameter_.sample_count);
+        for (std::uint32_t c = 0; c < parameters.channels; ++c) {
+            inputs[c] = effect.input[c] < mix.buffers ? Buffer(buffers, mix.offset + effect.input[c]) : none;
             outputs[c] = effect.output[c] < mix.buffers ? Buffer(buffers, mix.offset + effect.output[c]) : unused;
         }
-        effect.delay_lines.Process(effect.delay, std::span(inputs).first(effect.delay.channels),
-                                   std::span(outputs).first(effect.delay.channels));
+        lines.Process(parameters, std::span(inputs).first(parameters.channels),
+                      std::span(outputs).first(parameters.channels));
     }
 
     // A sub-mix into the mix it names: each of its buffers into each of that one's, by its volume
