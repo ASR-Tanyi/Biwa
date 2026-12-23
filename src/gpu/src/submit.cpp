@@ -542,6 +542,7 @@ class Translator {
     // Ends the command buffer's work so that the host may read what it wrote.
     void Finish() {
         EndRendering();
+        Settle();  // for the submissions after this one
         MemoryBarrier({VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT},
                       {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT});
     }
@@ -553,6 +554,10 @@ class Translator {
         };
         if (std::ranges::any_of(set.colors, is_depth) || (set.depth_stencil && !is_depth(set.depth_stencil))) {
             return Fail(Errc::kInvalidArgument, "a depth-stencil texture as a colour target, or the reverse");
+        }
+        // The targets already set (a game sets them again before each pass over them): rendering goes on.
+        if (set.colors == impl_.state.targets && set.depth_stencil == impl_.state.depth_target) {
+            return {};
         }
         EndRendering();
         impl_.state.targets = set.colors;
@@ -693,13 +698,19 @@ class Translator {
             return std::unexpected(std::move(buffer).error());
         }
         EndRendering();
-        MemoryBarrier(
-            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT},
-            {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT});
+        // Updates one after another (a game makes many of a few bytes each before a draw) need one
+        // barrier before them all, and one after: another between two only where they overlap.
+        const auto overlaps = [&](const Updated& earlier) {
+            return earlier.buffer == (*buffer)->buffer && update.offset < earlier.end &&
+                   earlier.begin < update.offset + size;
+        };
+        if (updated_.empty() || std::ranges::any_of(updated_, overlaps)) {
+            barrier_owed_ = true;
+            Settle();
+        }
         vk_.vkCmdUpdateBuffer(commands_, (*buffer)->buffer, update.offset, size, update.data.data());
-        MemoryBarrier(
-            {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT},
-            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT});
+        updated_.push_back({.buffer = (*buffer)->buffer, .begin = update.offset, .end = update.offset + size});
+        barrier_owed_ = true;
         pending_.write_backs.push_back({.pool = update.pool, .offset = update.offset, .size = size});
         return {};
     }
@@ -894,10 +905,8 @@ class Translator {
             return std::unexpected(std::move(buffer).error());
         }
         EndRendering();
+        barrier_owed_ = true;  // the pool's earlier reads and writes come before
         Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        MemoryBarrier(
-            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT},
-            {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT});
         // Bottom up: a region for each row, the last row first.
         std::vector<VkBufferImageCopy> regions;
         const std::uint32_t rows = copy.bottom_up ? copy.height : 1;
@@ -915,9 +924,7 @@ class Translator {
         }
         vk_.vkCmdCopyImageToBuffer(commands_, (*image)->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (*buffer)->buffer,
                                    static_cast<std::uint32_t>(regions.size()), regions.data());
-        MemoryBarrier(
-            {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT},
-            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT});
+        barrier_owed_ = true;
         // What reaches the game's memory: the rows, not the bytes between them (the game's own).
         const std::uint32_t pieces = pitch == row_bytes ? 1 : copy.height;
         for (std::uint32_t row = 0; row < pieces; ++row) {
@@ -953,8 +960,7 @@ class Translator {
             return uploaded;
         }
         EndRendering();
-        MemoryBarrier({VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT},
-                      {VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT});
+        barrier_owed_ = true;  // the pool's earlier writes come before
         Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         Written(**image);
         const VkBufferImageCopy region{
@@ -973,9 +979,7 @@ class Translator {
 
     Status Do(const Barrier& /*barrier*/, int /*depth*/) {
         EndRendering();
-        MemoryBarrier(
-            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT},
-            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT});
+        barrier_owed_ = true;
         return {};
     }
 
@@ -1028,6 +1032,7 @@ class Translator {
                                           static_cast<std::uint32_t>(descriptors.writes.size()),
                                           descriptors.writes.data());
         }
+        Settle();
         vk_.vkCmdDispatch(commands_, dispatch.x, dispatch.y, dispatch.z);
         ++impl_.stats.dispatches;
         StorageWritten();
@@ -2285,6 +2290,7 @@ class Translator {
         if (impl_.state.targets.empty() && !impl_.state.depth_target) {
             return NoTargets();
         }
+        Settle();
         std::vector<VkRenderingAttachmentInfo> attachments;
         extent_ = {std::numeric_limits<std::uint32_t>::max(), std::numeric_limits<std::uint32_t>::max()};
         for (const std::shared_ptr<Texture>& target : impl_.state.targets) {
@@ -2354,8 +2360,19 @@ class Translator {
     // What shaders wrote to storage buffers and images, made visible to every later read and write.
     void StorageWritten() {
         storage_written_ = false;
+        barrier_owed_ = true;
+    }
+    // The barrier owed, recorded before the work that needs it: everything before is done, its writes
+    // visible to everything after. Whatever asks for one (a game's barrier, a buffer's update or copy,
+    // what shaders wrote) only owes it, outside rendering, so that several in a row make one.
+    void Settle() {
+        if (!barrier_owed_) {
+            return;
+        }
+        barrier_owed_ = false;
+        updated_.clear();
         MemoryBarrier(
-            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT},
+            {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT},
             {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT});
     }
 
@@ -2378,6 +2395,7 @@ class Translator {
     // the uses before them (a blit after a clear, rendering again into a target); stores in GENERAL
     // get theirs after the dispatch or the rendering (StorageWritten).
     void Transition(TextureBacking& image, VkImageLayout layout) {
+        Settle();
         const std::optional<DepthStencilUse> writable = WritableIn(layout);
         const bool written = layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL ||
                              layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ||
@@ -2426,6 +2444,13 @@ class Translator {
     Pending& pending_;
     bool rendering_ = false;
     bool storage_written_ = false;  // by draws in the rendering under way
+    bool barrier_owed_ = false;     // before the next work (Settle)
+    struct Updated {                // bytes of a buffer updated since the last barrier
+        VkBuffer buffer = VK_NULL_HANDLE;
+        std::uint64_t begin = 0;
+        std::uint64_t end = 0;
+    };
+    std::vector<Updated> updated_;
     VkExtent2D extent_{};
     // The depth target's layout in the rendering under way.
     VkImageLayout depth_layout_ = VK_IMAGE_LAYOUT_UNDEFINED;

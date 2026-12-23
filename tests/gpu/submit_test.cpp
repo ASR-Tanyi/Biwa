@@ -91,6 +91,40 @@ class SubmitTest : public ::testing::Test {
     std::shared_ptr<Texture> texture_ = std::make_shared<Texture>(biwa::gpu::TextureDesc{.width = 4, .height = 4});
 };
 
+// Updates one after another share their barriers, but for one that writes over another's bytes,
+// which comes after it; barriers in a row, with nothing between them, are one.
+TEST_F(SubmitTest, SharesBarriersBetweenUpdatesInARow) {
+    const auto update = [&](std::uint64_t offset, std::byte value) {
+        return UpdateBuffer{.pool = pool_, .offset = offset, .data = std::vector<std::byte>(16, value)};
+    };
+    const auto barriers = [&](std::vector<biwa::gpu::Command> commands) {
+        const std::uint64_t before = device_->stats().barriers;
+        Finish(Submit({List(std::move(commands))}));
+        return device_->stats().barriers - before;
+    };
+    const std::uint64_t one = barriers({update(0x40, std::byte{1})});
+    EXPECT_EQ(barriers({update(0x40, std::byte{2}), update(0x50, std::byte{3}), update(0x30, std::byte{4})}), one);
+    EXPECT_EQ(Texel(0x30), 0x0404'0404U);
+    EXPECT_EQ(Texel(0x40), 0x0202'0202U);
+    EXPECT_EQ(Texel(0x50), 0x0303'0303U);
+    EXPECT_EQ(barriers({update(0x40, std::byte{5}), update(0x60, std::byte{6}), update(0x48, std::byte{7})}), one + 1);
+    EXPECT_EQ(Texel(0x44), 0x0505'0505U);
+    EXPECT_EQ(Texel(0x48), 0x0707'0707U);
+    EXPECT_EQ(Texel(0x54), 0x0707'0707U);
+    EXPECT_EQ(Texel(0x60), 0x0606'0606U);
+    EXPECT_EQ(barriers({update(0x40, std::byte{8}), biwa::gpu::Barrier{}, biwa::gpu::Barrier{}}), one);
+}
+
+// Setting the targets that are set leaves the rendering under way as it is.
+TEST_F(SubmitTest, GoesOnRenderingToTheSameTargets) {
+    const std::uint64_t before = device_->stats().renderings;
+    Finish(Submit({List({SetRenderTargets{.colors = {texture_}}, ClearColor{.index = 0, .color = kRed, .mask = 0xF},
+                         SetRenderTargets{.colors = {texture_}}, ClearColor{.index = 0, .color = kBlue, .mask = 0xF},
+                         ReadBack(texture_)})}));
+    EXPECT_EQ(Texel(kReadback), kBlueTexel);
+    EXPECT_EQ(device_->stats().renderings - before, 1U);
+}
+
 TEST_F(SubmitTest, ClearsAndReadsBackExactly) {
     const std::uint64_t number =
         Submit({List({SetRenderTargets{.colors = {texture_}}, ClearColor{.index = 0, .color = kRed, .mask = 0xF},

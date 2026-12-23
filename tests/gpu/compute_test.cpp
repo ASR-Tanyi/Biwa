@@ -101,6 +101,23 @@ TEST_F(ComputeTest, DispatchesAProgramThatWritesAStorageBuffer) {
     EXPECT_EQ(Word(kStorage), 0x1234'5678U);
 }
 
+// What a dispatch reads that an update or a dispatch before it wrote comes after a barrier: one
+// before the update, one before each dispatch, and at the end one for the submissions after and one
+// for the host.
+TEST_F(ComputeTest, WaitsForWhatWasWrittenBeforeEachDispatch) {
+    const std::uint64_t before = device_->stats().barriers;
+    const biwa::Result<std::uint64_t> number = Submit(
+        {BindProgram{.program = program_},
+         BindUniformBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kDriver, .size = 0x400},
+         BindStorageBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kStorage, .size = 0x10},
+         biwa::gpu::UpdateBuffer{.pool = pool_, .offset = kStorage, .data = std::vector<std::byte>(4, std::byte{0x5A})},
+         Dispatch{}, Dispatch{}});
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Word(kStorage + 4), 0x5A5A'5A5AU);
+    EXPECT_EQ(device_->stats().barriers - before, 5U);
+}
+
 // The storage buffer in a pool of its own, which only the binding names: its bytes reach the GPU.
 TEST_F(ComputeTest, UploadsAStorageBufferInAPoolOfItsOwn) {
     std::vector<std::byte> own(0x100);
