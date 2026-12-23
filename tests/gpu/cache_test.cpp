@@ -144,10 +144,16 @@ TEST(PipelineCacheTest, RecordsEveryPartOfAPipelinesKey) {
                                        .streams = {{2, {.stride = 16, .divisor = 1}}}},
                             .blends = {std::nullopt, biwa::gpu::BlendFunction{}},
                             .masks = {0xF, 0xF}};
-    std::vector<PipelineKey> keys(4, plain);
+    std::vector<PipelineKey> keys(7, plain);
     keys[1].masks[1] = 0x7;
     keys[2].logic_op = biwa::gpu::LogicOp::kXor;
     keys[3].logic_op = biwa::gpu::LogicOp::kCopy;  // not the same as none: it turns blending off
+    keys[4].samples = 4;
+    keys[4].sample_mask = 0xF;
+    keys[5] = keys[4];
+    keys[5].sample_mask = 0x5;
+    keys[6] = keys[4];
+    keys[6].alpha_to_coverage = true;
     for (const PipelineKey& key : keys) {
         const std::vector<std::byte> bytes = biwa::gpu::SerializeKey(key);
         EXPECT_EQ(biwa::gpu::DeserializeKey(bytes), key);
@@ -158,6 +164,12 @@ TEST(PipelineCacheTest, RecordsEveryPartOfAPipelinesKey) {
     wrong.masks = {0xF};  // one mask for two targets
     EXPECT_FALSE(biwa::gpu::DeserializeKey(biwa::gpu::SerializeKey(wrong)));
     wrong.masks = {0xF, 0x10};
+    EXPECT_FALSE(biwa::gpu::DeserializeKey(biwa::gpu::SerializeKey(wrong)));
+    wrong = plain;
+    wrong.samples = 3;
+    EXPECT_FALSE(biwa::gpu::DeserializeKey(biwa::gpu::SerializeKey(wrong)));
+    wrong.samples = 4;
+    wrong.sample_mask = 0x10;  // a fifth sample
     EXPECT_FALSE(biwa::gpu::DeserializeKey(biwa::gpu::SerializeKey(wrong)));
 }
 

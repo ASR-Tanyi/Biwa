@@ -1472,7 +1472,8 @@ TEST_F(NvnTest, LaysLinearTexturesOutInRows) {
     const std::uint64_t data = At(0xC00);
     sem_write(data, 8, 0x0000'0605'0403'0201ULL);
     Call("nvnTextureWriteTexels", {texture, 0, region, data});
-    const auto* const bytes = static_cast<const std::uint8_t*>(sem_host(kPoolStorage + 0x1000));
+    std::array<std::uint8_t, 0x280> bytes{};
+    std::memcpy(bytes.data(), sem_host(kPoolStorage + 0x1000), bytes.size());
     EXPECT_EQ(bytes[(4 * 0x40) + 5], 1);
     EXPECT_EQ(bytes[(4 * 0x40) + 7], 3);
     EXPECT_EQ(bytes[(5 * 0x40) + 5], 4);
@@ -2433,11 +2434,10 @@ TEST_F(NvnTest, RecordsTheFirstDepthRange) {
     Call("nvnCommandBufferSetPatchSize", {commands, 3});
     EXPECT_EQ(Stops("nvnCommandBufferSetDepthRanges", {commands, 0, 0xFFFF'FFFF, ranges}),
               "[nvn] nvnCommandBufferSetDepthRanges: -1 depth ranges from 0");
-    EXPECT_EQ(Stops("nvnCommandBufferSetSampleMask", {commands, 1}),
-              "[nvn] nvnCommandBufferSetSampleMask: a sample mask is not drawn yet");
     const std::uint64_t handle = Call("nvnCommandBufferEndRecording", {commands});
     const std::vector<biwa::gpu::Command>& list = nvn_->state().lists.at(handle)->commands;
-    ASSERT_EQ(list.size(), 1U);
+    ASSERT_EQ(list.size(), 2U);
+    EXPECT_EQ(std::get<biwa::gpu::SetSampleMask>(list[1]).mask, 0xFFFF'FFFFU);
     EXPECT_EQ(std::get<biwa::gpu::SetDepthRange>(list[0]).min_depth, 1.0F);
     EXPECT_EQ(std::get<biwa::gpu::SetDepthRange>(list[0]).max_depth, 0.25F);
 }
@@ -2468,8 +2468,39 @@ TEST_F(NvnTest, RecordsIndirectDraws) {
     EXPECT_EQ(draw.arguments, 0x480U);
 }
 
-// Resolving a texture into another: a copy of all of it, as Biwa's hold one sample a texel.
-TEST_F(NvnTest, RecordsDownsamplesAsCopies) {
+// Multisampled textures (2D_MULTISAMPLE, 5): their samples in their descriptions, laid out as texels
+// in their storage's size (2 x 1, 2 x 2 and 4 x 2 of them a texel), which nothing reads.
+TEST_F(NvnTest, MakesMultisampledTextures) {
+    const std::uint64_t device = Device();
+    const std::uint64_t pool = MemoryPool(device);
+    const std::uint64_t builder = At(0x880);
+    Call("nvnTextureBuilderSetDevice", {builder, device});
+    Call("nvnTextureBuilderSetDefaults", {builder});
+    Call("nvnTextureBuilderSetFormat", {builder, 37});  // RGBA8
+    Call("nvnTextureBuilderSetSize2D", {builder, 32, 8});
+    const std::uint64_t one = Call("nvnTextureBuilderGetStorageSize", {builder});
+    Call("nvnTextureBuilderSetSamples", {builder, 4});
+    EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), one);  // a 2D texture has one, whatever is set
+    Call("nvnTextureBuilderSetTarget", {builder, 5});
+    for (const std::uint64_t samples : {2U, 4U, 8U}) {
+        Call("nvnTextureBuilderSetSamples", {builder, samples});
+        EXPECT_EQ(Call("nvnTextureBuilderGetStorageSize", {builder}), one * samples);
+    }
+    Call("nvnTextureBuilderSetSamples", {builder, 4});
+    Call("nvnTextureBuilderSetStorage", {builder, pool, 0});
+    ASSERT_EQ(Call("nvnTextureInitialize", {At(0xA00), builder}), 1U);
+    const std::shared_ptr<biwa::gpu::Texture> texture = GpuTexture(At(0xA00));
+    EXPECT_EQ(texture->desc().samples, 4U);
+    EXPECT_EQ(texture->desc().width, 32U);
+    EXPECT_EQ(texture->desc().height, 8U);
+    EXPECT_FALSE(texture->storage());
+    Call("nvnTextureBuilderSetSamples", {builder, 3});
+    EXPECT_EQ(Stops("nvnTextureBuilderGetStorageSize", {builder}),
+              "[nvn] nvnTextureBuilderGetStorageSize: a texture of 3 samples a texel");
+}
+
+// Resolving a texture into another: a blit of all of it, which copies one of one sample a texel.
+TEST_F(NvnTest, RecordsDownsamplesAsBlits) {
     const std::uint64_t device = Device();
     const std::uint64_t pool = MemoryPool(device);
     const std::uint64_t source = Texture(device, pool, At(0xA00), 0);
@@ -2750,9 +2781,31 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     Call("nvnPolygonStateSetPolygonMode", {states + 0x40, 1});  // LINE
     EXPECT_EQ(Stops("nvnCommandBufferBindPolygonState", {commands, states + 0x40}),
               "[nvn] nvnCommandBufferBindPolygonState: polygons other than filled ones are not drawn yet");
-    Call("nvnMultisampleStateSetAlphaToCoverageEnable", {states + 0x50, 1});
-    EXPECT_EQ(Stops("nvnCommandBufferBindMultisampleState", {commands, states + 0x50}),
-              "[nvn] nvnCommandBufferBindMultisampleState: alpha to coverage is not drawn yet");
+    // Multisampling: the samples are the targets', whatever the state's say, but not other raster
+    // samples; alpha to coverage only while multisampling is on.
+    const std::uint64_t multisample = states + 0x50;
+    const auto coverage = [&] {
+        Call("nvnCommandBufferBindMultisampleState", {commands, multisample});
+        return std::get<biwa::gpu::SetAlphaToCoverage>(
+                   nvn_->state()
+                       .Get<nvn::CommandBuffer>(nvn::Kind::kCommandBuffer, commands, "test")
+                       .commands.commands.back())
+            .enable;
+    };
+    Call("nvnMultisampleStateSetSamples", {multisample, 4});
+    EXPECT_FALSE(coverage());
+    Call("nvnMultisampleStateSetAlphaToCoverageEnable", {multisample, 1});
+    EXPECT_TRUE(coverage());
+    Call("nvnMultisampleStateSetMultisampleEnable", {multisample, 0});
+    EXPECT_FALSE(coverage());
+    Call("nvnMultisampleStateSetRasterSamples", {multisample, 8});
+    EXPECT_EQ(Stops("nvnCommandBufferBindMultisampleState", {commands, multisample}),
+              "[nvn] nvnCommandBufferBindMultisampleState: rasterization at samples other than the targets' is not "
+              "drawn yet");
+    Call("nvnMultisampleStateSetRasterSamples", {multisample, 4});
+    Call("nvnMultisampleStateSetCoverageToColorEnable", {multisample, 1});
+    EXPECT_EQ(Stops("nvnCommandBufferBindMultisampleState", {commands, multisample}),
+              "[nvn] nvnCommandBufferBindMultisampleState: coverage to colour is not drawn yet");
     EXPECT_EQ(Stops("nvnCommandBufferSetRasterizerDiscard", {commands, 1}),
               "[nvn] nvnCommandBufferSetRasterizerDiscard: rasterizer discard is not drawn yet");
 }

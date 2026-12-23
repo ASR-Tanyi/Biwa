@@ -34,7 +34,7 @@ namespace {
 
 // The record (a RecordFile): each record a kind, 'S' for a shape (its hash, then the shape) or 'P'
 // for a pipeline (its shape's hash, then its key).
-constexpr std::string_view kMagic = "BIWA pipelines 2; ";
+constexpr std::string_view kMagic = "BIWA pipelines 3; ";
 constexpr char kShapeRecord = 'S';
 constexpr char kPipelineRecord = 'P';
 constexpr std::size_t kHashSize = std::tuple_size_v<Sha256Digest>;
@@ -185,6 +185,9 @@ std::vector<std::byte> SerializeKey(const PipelineKey& key) {
     }
     out.Put(static_cast<std::uint8_t>(key.logic_op ? 1 : 0));
     out.Put(key.logic_op.value_or(LogicOp::kCopy));
+    out.Put(key.samples);
+    out.Put(key.sample_mask);
+    out.Put(static_cast<std::uint8_t>(key.alpha_to_coverage ? 1 : 0));
     out.Put(static_cast<std::uint8_t>(key.depth_clamp ? 1 : 0));
     out.Put(key.primitive);
     return out.Take();
@@ -240,6 +243,10 @@ std::optional<PipelineKey> DeserializeKey(std::span<const std::byte> bytes) {
     LogicOp logic_op = LogicOp::kCopy;
     ok = ok && in.Get(has_logic_op) && has_logic_op <= 1 && in.Get(logic_op) && Within(logic_op, LogicOp::kSet);
     key.logic_op = has_logic_op == 1 ? std::optional(logic_op) : std::nullopt;
+    std::uint8_t coverage = 0;
+    ok = ok && in.Get(key.samples) && std::has_single_bit(key.samples) && key.samples <= 8 && in.Get(key.sample_mask) &&
+         (key.sample_mask >> key.samples) == 0 && in.Get(coverage) && coverage <= 1;
+    key.alpha_to_coverage = coverage == 1;
     std::uint8_t clamp = 0;
     ok = ok && in.Get(clamp) && clamp <= 1 && in.Get(key.primitive) && Within(key.primitive, Primitive::kLineStrip);
     key.depth_clamp = clamp == 1;

@@ -126,6 +126,10 @@ struct TextureDesc {
     // Shaders may store to it as an image (BindImage), where its format allows that on the device;
     // a texture that may be is kept in the GENERAL layout for shaders, sampled or stored to.
     bool storage = false;
+    // How many samples a texel has: 1, or 2, 4 or 8 for a multisampled 2D texture of one level, a
+    // render target only the GPU writes. Its samples are read by resolving it (BlitTexture) into a
+    // texture of one sample a texel; shaders do not sample it yet.
+    std::uint32_t samples = 1;
 };
 
 class Pool;
@@ -460,6 +464,8 @@ struct Rect {
 // Copies a rectangle of one texture into a rectangle of another, scaling it (sampling the
 // nearest texel, or filtering linearly) and converting between their formats; each rectangle is
 // in a level and layer of its texture. Mirrored in y, the source's rows land in the opposite order.
+// A multisampled source is resolved instead, whole, into a texture of its size and format and one
+// sample a texel: its colour averaged, its depth and stencil its first sample's.
 struct BlitTexture {
     std::shared_ptr<Texture> source{};
     Rect from{};
@@ -586,6 +592,15 @@ struct SetColorState {
     std::uint32_t blended = 0;
     std::optional<LogicOp> logic_op{};
     CompareOp alpha_test = CompareOp::kAlways;
+};
+// What later draws into multisampled targets do with a fragment's samples: which are drawn to (bit i,
+// sample i), and whether the fragment's alpha leaves out some of them (alpha to coverage). Neither
+// does anything to targets of one sample a texel, as in NVN and OpenGL.
+struct SetSampleMask {
+    std::uint32_t mask = 0xFFFF'FFFF;
+};
+struct SetAlphaToCoverage {
+    bool enable = false;
 };
 // What the alpha test compares with.
 struct SetAlphaReference {
@@ -794,13 +809,13 @@ struct Call {
     std::shared_ptr<const CommandList> list{};
 };
 
-using Command =
-    std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer,
-                 CopyBufferToTexture, ClearTexture, BlitTexture, Barrier, BindProgram, BindUniformBuffer,
-                 BindStorageBuffer, BindTexture, BindImage, SetViewport, SetDepthRange, SetDepthState, SetStencilState,
-                 SetStencilValue, SetCullState, SetDepthBias, SetDepthClamp, SetColorState, SetAlphaReference,
-                 SetChannelMasks, SetBlendFunction, SetBlendColor, SetScissor, SetVertexAttributes, SetVertexStreams,
-                 BindVertexBuffer, Draw, DrawIndexed, DrawIndexedIndirect, Dispatch, Call>;
+using Command = std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer,
+                             CopyBufferToTexture, ClearTexture, BlitTexture, Barrier, BindProgram, BindUniformBuffer,
+                             BindStorageBuffer, BindTexture, BindImage, SetViewport, SetDepthRange, SetDepthState,
+                             SetStencilState, SetStencilValue, SetCullState, SetDepthBias, SetDepthClamp, SetColorState,
+                             SetAlphaReference, SetSampleMask, SetAlphaToCoverage, SetChannelMasks, SetBlendFunction,
+                             SetBlendColor, SetScissor, SetVertexAttributes, SetVertexStreams, BindVertexBuffer, Draw,
+                             DrawIndexed, DrawIndexedIndirect, Dispatch, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

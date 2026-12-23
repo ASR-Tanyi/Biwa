@@ -146,6 +146,9 @@ struct PipelineKey {
     std::vector<std::optional<BlendFunction>> blends;  // each colour target's, if it blends
     std::vector<std::uint8_t> masks;                   // the channels written of each (SetChannelMasks)
     std::optional<LogicOp> logic_op{};
+    std::uint32_t samples = 1;      // the targets', a texel
+    std::uint32_t sample_mask = 1;  // those drawn to, no bits past the last
+    bool alpha_to_coverage = false;
     bool depth_clamp = false;
     Primitive primitive = Primitive::kTriangles;
     auto operator<=>(const PipelineKey&) const = default;
@@ -251,6 +254,8 @@ struct Device::Impl {
         std::array<std::uint32_t, 2> stencil_reference = {0, 0};
         SetColorState color;
         float alpha_reference = 0.0F;
+        std::uint32_t sample_mask = SetSampleMask{}.mask;
+        bool alpha_to_coverage = false;
         SetChannelMasks channels;
         std::array<BlendFunction, kColorTargets> blends{};
         std::array<float, 4> blend_color{};

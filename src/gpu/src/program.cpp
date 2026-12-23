@@ -447,9 +447,12 @@ Result<VkPipeline> MakeGraphicsPipeline(const Core& core, const ShapeBacking& pr
         .cullMode = VK_CULL_MODE_NONE,
         .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
         .lineWidth = 1.0F};
+    const VkSampleMask sample_mask = key.sample_mask;
     const VkPipelineMultisampleStateCreateInfo multisample{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+        .rasterizationSamples = static_cast<VkSampleCountFlagBits>(key.samples),
+        .pSampleMask = &sample_mask,
+        .alphaToCoverageEnable = key.alpha_to_coverage ? VK_TRUE : VK_FALSE};
     // BlendFactor and BlendOp are Vulkan's, in its order.
     static_assert(static_cast<VkBlendFactor>(BlendFactor::kSrcAlphaSaturate) == VK_BLEND_FACTOR_SRC_ALPHA_SATURATE &&
                   static_cast<VkBlendFactor>(BlendFactor::kDstColor) == VK_BLEND_FACTOR_DST_COLOR &&

@@ -47,6 +47,8 @@ constexpr Address kBuilderSettings = 0x8;
 constexpr std::uint32_t kTarget2D = 1;
 constexpr std::uint32_t kTarget3D = 2;
 constexpr std::uint32_t kTarget2DArray = 4;
+constexpr std::uint32_t kTarget2DMultisample = 5;
+constexpr std::uint32_t kTarget2DMultisampleArray = 6;
 constexpr std::uint32_t kTargetCubemap = 8;
 constexpr std::uint32_t kTargetCubemapArray = 9;
 constexpr std::uint32_t kLinearFlag = 0x10;              // NVN_TEXTURE_FLAGS_LINEAR: rows a stride apart
@@ -765,6 +767,19 @@ std::uint32_t LayersOf(const TextureSettings& settings) {
     return settings.target == kTarget3D ? 1U : std::max(settings.depth, 1U);
 }
 
+// A multisampled texture's samples a texel (NVN's 2, 4 or 8); 1 for the other targets, which have no
+// others whatever nvnTextureBuilderSetSamples says.
+std::uint32_t SamplesOf(const TextureSettings& settings, std::string_view function) {
+    if (settings.target != kTarget2DMultisample && settings.target != kTarget2DMultisampleArray) {
+        return 1;
+    }
+    const std::uint32_t samples = std::max(settings.samples, 1U);
+    if (!std::has_single_bit(samples) || samples > 8) {
+        Stop(std::format("{}: a texture of {} samples a texel", function, samples));
+    }
+    return samples;
+}
+
 std::uint64_t AlignUp(std::uint64_t value, std::uint64_t alignment) {
     return (value + alignment - 1) / alignment * alignment;
 }
@@ -795,10 +810,16 @@ gpu::BlockLinear BlockLinearOf(const TextureSettings& settings, std::string_view
                 .bytes = format.bytes,
                 .block_down = format.block_down};
     }
+    // A multisampled texture's samples are laid out as texels: 2 across for 2 a texel, 2 x 2 for 4, 4 x 2
+    // for 8.
+    const std::uint32_t samples = SamplesOf(settings, function);
+    const std::uint32_t across = samples == 8 ? 4 : std::min(samples, 2U);
+    const std::uint32_t width = settings.width * across;
+    const std::uint32_t height = settings.height * (samples / across);
     const std::uint32_t down = format.block_down != 0 ? format.block_down : format.block;
-    const std::uint64_t rows = (settings.height + down - 1) / down;
-    return {.width = settings.width,
-            .height = settings.height,
+    const std::uint64_t rows = (height + down - 1) / down;
+    return {.width = width,
+            .height = height,
             .levels = std::max(settings.levels, 1U),
             .layers = LayersOf(settings),
             .block = format.block,
@@ -832,22 +853,25 @@ std::int32_t TextureInitialize(Nvn& nvn, Address texture, Address builder) {
     const std::uint64_t size = TextureStorageSize(settings, "nvnTextureInitialize");
     const MemoryPool& pool = PoolRange(StateOf(nvn), settings.pool, settings.offset, size, "nvnTextureInitialize");
     const gpu::BlockLinear layout = BlockLinearOf(settings, "nvnTextureInitialize");
-    StateOf(nvn).Add(
-        Kind::kTexture, texture,
-        Texture{.settings = settings,
-                .address = pool.storage + settings.offset,
-                .gpu = std::make_shared<gpu::Texture>(
-                    gpu::TextureDesc{.width = settings.width,
-                                     .height = settings.height,
-                                     .format = TextureFormat(settings.format, "nvnTextureInitialize"),
-                                     .levels = layout.levels,
-                                     .layers = layout.layers,
-                                     .depth = settings.target == kTarget3D ? layout.depth : 0U,
-                                     .storage = (settings.flags & kImageFlag) != 0},
-                    gpu::TextureStorage{.pool = pool.gpu,
-                                        .offset = settings.offset,
-                                        .layout = layout,
-                                        .pitch = (settings.flags & kLinearFlag) != 0 ? settings.stride : 0U})});
+    const gpu::TextureDesc desc{.width = settings.width,
+                                .height = settings.height,
+                                .format = TextureFormat(settings.format, "nvnTextureInitialize"),
+                                .levels = layout.levels,
+                                .layers = layout.layers,
+                                .depth = settings.target == kTarget3D ? layout.depth : 0U,
+                                .storage = (settings.flags & kImageFlag) != 0,
+                                .samples = SamplesOf(settings, "nvnTextureInitialize")};
+    // A multisampled texture's texels are only the GPU's: its storage is never read.
+    std::shared_ptr<gpu::Texture> made =
+        desc.samples != 1
+            ? std::make_shared<gpu::Texture>(desc)
+            : std::make_shared<gpu::Texture>(
+                  desc, gpu::TextureStorage{.pool = pool.gpu,
+                                            .offset = settings.offset,
+                                            .layout = layout,
+                                            .pitch = (settings.flags & kLinearFlag) != 0 ? settings.stride : 0U});
+    StateOf(nvn).Add(Kind::kTexture, texture,
+                     Texture{.settings = settings, .address = pool.storage + settings.offset, .gpu = std::move(made)});
     return 1;
 }
 void TextureFinalize(Nvn& nvn, Address texture) {
@@ -2730,9 +2754,11 @@ void CommandBufferSetRasterizerDiscard(Nvn& nvn, Address buffer, std::int32_t en
 void CommandBufferSetConservativeRasterEnable(Nvn& nvn, Address buffer, std::int32_t enable) {
     Unsupported(nvn, buffer, enable != 0, "nvnCommandBufferSetConservativeRasterEnable", "conservative rasterization");
 }
-// The samples drawn into, a bit each: a texture has 8 at most.
+// The samples of multisampled targets drawn into, a bit each.
 void CommandBufferSetSampleMask(Nvn& nvn, Address buffer, std::uint32_t mask) {
-    Unsupported(nvn, buffer, (mask & 0xFF) != 0xFF, "nvnCommandBufferSetSampleMask", "a sample mask");
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, "nvnCommandBufferSetSampleMask")
+        .commands.emplace_back(gpu::SetSampleMask{.mask = mask});
 }
 // What the alpha test compares with.
 void CommandBufferSetAlphaRef(Nvn& nvn, Address buffer, float ref) {
@@ -3020,9 +3046,8 @@ void CommandBufferCopyTextureToTexture(Nvn& nvn, Address buffer, Address source,
                                                 .to_layer = to.layer,
                                                 .mirror_y = (flags & kMirrorY) != 0});
 }
-// Resolves a multisampled texture into one of the same size with a sample a texel. Biwa's textures
-// hold one sample a texel whatever the game asks for (multisampled targets are not drawn yet), so the
-// resolve is a copy; drawing them would make this blit's source the multisampled one.
+// Resolves a multisampled texture into one of the same size with a sample a texel: what a blit of all
+// of it does (a copy, where the source has one sample too).
 void CommandBufferDownsample(Nvn& nvn, Address buffer, Address source, Address destination) {
     constexpr std::string_view kFunction = "nvnCommandBufferDownsample";
     const Lock lock(StateOf(nvn).mutex);
@@ -3610,15 +3635,21 @@ void CommandBufferBindPolygonState(Nvn& nvn, Address buffer, Address state) {
                                                  .offset = (bytes[3] & kOffsetFill) != 0,
                                                  .offset_lines = (bytes[3] & kOffsetLine) != 0});
 }
+// Draws have the samples of their targets, whatever the state's say (NVN has them the same). Alpha to
+// coverage dithers as the device does. With multisampling off, polygons still cover samples each on
+// its own (Vulkan has no such switch): their edges are smooth where the console's would not be.
 void CommandBufferBindMultisampleState(Nvn& nvn, Address buffer, Address state) {
-    // Multisampling (on by default) does nothing with single-sample targets.
     constexpr std::string_view kFunction = "nvnCommandBufferBindMultisampleState";
     const auto flags = Load<std::array<std::uint8_t, 6>>(state);
-    Unsupported(nvn, buffer, flags[1] != 0, kFunction, "alpha to coverage");
     Unsupported(nvn, buffer, flags[3] != 0, kFunction, "coverage to colour");
     Unsupported(nvn, buffer, flags[4] != 0, kFunction, "programmable sample locations");
-    Unsupported(nvn, buffer, Load<std::int32_t>(state + 0x8) > 1 || Load<std::int32_t>(state + 0xC) > 1, kFunction,
-                "multisampled targets");
+    const auto samples = Load<std::int32_t>(state + 0x8);
+    const auto raster = Load<std::int32_t>(state + 0xC);
+    Unsupported(nvn, buffer, raster > 1 && raster != samples, kFunction,
+                "rasterization at samples other than the targets'");
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, kFunction)
+        .commands.emplace_back(gpu::SetAlphaToCoverage{.enable = flags[0] != 0 && flags[1] != 0});
 }
 
 #define BIWA_NVN(name, function) \

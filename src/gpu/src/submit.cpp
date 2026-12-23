@@ -138,6 +138,13 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     }
     const bool depth_stencil = desc.format == Format::kDepth24Stencil8;
     const bool compressed = TexelBytes(desc.format) == 0;
+    const bool multisampled = desc.samples != 1;
+    if (!std::has_single_bit(desc.samples) || desc.samples > 8 ||
+        (multisampled && (desc.levels != 1 || desc.depth != 0 || desc.storage || compressed || texture.storage()))) {
+        return Fail(Errc::kInvalidArgument,
+                    std::format("a texture of {} samples a texel, of {} levels and {} slices, in format {}",
+                                desc.samples, desc.levels, desc.depth, static_cast<int>(desc.format)));
+    }
     switch (desc.format) {
         case Format::kBc1RgbaSrgb:
         case Format::kBc4Unorm:
@@ -190,7 +197,7 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     vkGetPhysicalDeviceFormatProperties(core->physical, format, &properties);
     backing->storage =
         desc.storage && !depth_stencil && (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
-    const bool cubes = desc.layers % 6 == 0 && desc.width == desc.height;
+    const bool cubes = desc.layers % 6 == 0 && desc.width == desc.height && !multisampled;
     const bool volume = desc.depth != 0;  // a 3D texture
     if (depth_stencil) {
         if (volume) {
@@ -205,13 +212,23 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
                                        .extent = {desc.width, desc.height, volume ? desc.depth : 1},
                                        .mipLevels = desc.levels,
                                        .arrayLayers = desc.layers,
-                                       .samples = VK_SAMPLE_COUNT_1_BIT,
+                                       .samples = static_cast<VkSampleCountFlagBits>(desc.samples),
                                        .tiling = VK_IMAGE_TILING_OPTIMAL,
                                        .usage = attachment | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                                 VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                                 (backing->storage ? VK_IMAGE_USAGE_STORAGE_BIT : 0U),
                                        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
                                        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    if (multisampled) {
+        VkImageFormatProperties limits{};
+        if (vkGetPhysicalDeviceImageFormatProperties(core->physical, format, image_info.imageType, image_info.tiling,
+                                                     image_info.usage, image_info.flags, &limits) != VK_SUCCESS ||
+            (limits.sampleCounts & desc.samples) == 0) {
+            return Fail(Errc::kUnsupported,
+                        std::format("a texture of {} samples a texel in format {}, which the device does not have",
+                                    desc.samples, static_cast<int>(desc.format)));
+        }
+    }
     if (const VkResult result = vk.vkCreateImage(core->device, &image_info, nullptr, &backing->image);
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkCreateImage", result));
@@ -251,8 +268,12 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     return made;
 }
 
-// The texture's image, for a transfer that handles colour images only so far.
+// The texture's image, for a transfer that handles colour images of one sample a texel only so far.
 Result<TextureBacking*> ColorImageOf(const std::shared_ptr<Core>& core, Texture& texture) {
+    if (texture.desc().samples != 1) {
+        return Fail(Errc::kUnsupported,
+                    "clears, copies and presentations of multisampled textures are not handled yet");
+    }
     if (texture.desc().format == Format::kDepth24Stencil8) {
         return Fail(Errc::kUnsupported, "clears and copies to buffers of depth-stencil textures are not handled yet");
     }
@@ -656,6 +677,16 @@ class Translator {
         return {};
     }
 
+    Status Do(const SetSampleMask& set, int /*depth*/) {
+        impl_.state.sample_mask = set.mask;
+        return {};
+    }
+
+    Status Do(const SetAlphaToCoverage& set, int /*depth*/) {
+        impl_.state.alpha_to_coverage = set.enable;
+        return {};
+    }
+
     Status Do(const SetAlphaReference& set, int /*depth*/) {
         impl_.state.alpha_reference = set.reference;
         return {};
@@ -777,6 +808,9 @@ class Translator {
         if (blit.source == blit.destination) {
             return Fail(Errc::kUnsupported, "a blit within one texture");
         }
+        if (blit.source->desc().samples != 1 || blit.destination->desc().samples != 1) {
+            return Resolve(blit);
+        }
         if (blit.source->desc().format == Format::kDepth24Stencil8 ||
             blit.destination->desc().format == Format::kDepth24Stencil8) {
             if (blit.from_level != 0 || blit.from_layer != 0 || blit.to_level != 0 || blit.to_layer != 0 ||
@@ -820,6 +854,71 @@ class Translator {
         vk_.vkCmdBlitImage(commands_, (*source)->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (*destination)->image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
                            blit.linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        return {};
+    }
+
+    // A blit of a multisampled texture: its samples resolved into a texture of one a texel, as NVN's
+    // downsample does with all of a texture.
+    Status Resolve(const BlitTexture& blit) {
+        const TextureDesc& from = blit.source->desc();
+        const TextureDesc& to = blit.destination->desc();
+        const auto whole = [](const Rect& rect, const TextureDesc& desc) {
+            return rect.x == 0 && rect.y == 0 && rect.width == desc.width && rect.height == desc.height;
+        };
+        if (to.samples != 1 || from.format != to.format || from.width != to.width || from.height != to.height ||
+            !whole(blit.from, from) || !whole(blit.to, to) || blit.from_layer != 0 || blit.to_level != 0 ||
+            blit.to_layer != 0 || blit.mirror_y) {
+            return Fail(
+                Errc::kUnsupported,
+                std::format("a blit of {} x {} texels of {} samples in format {} to {} x {} of {} in format {} "
+                            "(multisampled textures are only resolved, whole, into one of their size and format)",
+                            blit.from.width, blit.from.height, from.samples, static_cast<int>(from.format),
+                            blit.to.width, blit.to.height, to.samples, static_cast<int>(to.format)));
+        }
+        Result<TextureBacking*> source = ImageOf(impl_.core, *blit.source);
+        if (!source) {
+            return std::unexpected(std::move(source).error());
+        }
+        Result<TextureBacking*> destination = ImageOf(impl_.core, *blit.destination);
+        if (!destination) {
+            return std::unexpected(std::move(destination).error());
+        }
+        EndRendering();
+        if (from.format != Format::kDepth24Stencil8) {
+            Transition(**source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            Transition(**destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            Written(**destination);
+            constexpr VkImageSubresourceLayers kFirst{.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1};
+            const VkImageResolve region{
+                .srcSubresource = kFirst, .dstSubresource = kFirst, .extent = {from.width, from.height, 1}};
+            vk_.vkCmdResolveImage(commands_, (*source)->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                  (*destination)->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+            return {};
+        }
+        // Vulkan resolves depth and stencil only as rendering ends, at the colour output stage whatever
+        // the attachments: a barrier of every stage on each side orders that with the rest.
+        Transition(**source, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        Transition(**destination, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        Written(**destination);
+        barrier_owed_ = true;
+        Settle();
+        const VkRenderingAttachmentInfo attachment{
+            .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+            .imageView = (*source)->view,
+            .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            .resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
+            .resolveImageView = (*destination)->view,
+            .resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+            .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+        const VkRenderingInfo info{.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+                                   .renderArea = {.extent = {from.width, from.height}},
+                                   .layerCount = 1,
+                                   .pDepthAttachment = &attachment,
+                                   .pStencilAttachment = &attachment};
+        vk_.vkCmdBeginRendering(commands_, &info);
+        vk_.vkCmdEndRendering(commands_);
+        barrier_owed_ = true;
         return {};
     }
 
@@ -1439,6 +1538,9 @@ class Translator {
                                     static_cast<int>(sampled.texture.type), static_cast<int>(bound->view.type)));
                 }
             }
+            if (bound->texture->desc().samples != 1) {
+                return Fail(Errc::kUnsupported, "multisampled textures are not sampled yet, only resolved");
+            }
             // One of the draw's render targets: a copy of it as it is before the draw, made once for
             // the draw however many times it samples it; or the target itself, where it is the depth
             // target and the draw does not write what it samples.
@@ -1910,6 +2012,11 @@ class Translator {
             key.masks.push_back(state.channels.masks.at(i));
         }
         key.logic_op = state.color.logic_op;
+        key.samples = samples_;
+        if (samples_ != 1) {  // neither does anything to targets of one sample a texel
+            key.sample_mask = state.sample_mask & ((1U << samples_) - 1);
+            key.alpha_to_coverage = state.alpha_to_coverage;
+        }
         if (state.depth_target) {
             key.depth_stencil = impl_.core->depth_stencil_format;
         }
@@ -2370,6 +2477,15 @@ class Translator {
         if (impl_.state.targets.empty() && !impl_.state.depth_target) {
             return NoTargets();
         }
+        const TextureDesc& first =
+            (impl_.state.targets.empty() ? impl_.state.depth_target : impl_.state.targets.front())->desc();
+        const auto other = [&](const std::shared_ptr<Texture>& target) {
+            return target && target->desc().samples != first.samples;
+        };
+        if (std::ranges::any_of(impl_.state.targets, other) || other(impl_.state.depth_target)) {
+            return Fail(Errc::kUnsupported, "render targets of different samples a texel");
+        }
+        samples_ = first.samples;
         Settle();
         std::vector<VkRenderingAttachmentInfo> attachments;
         extent_ = {std::numeric_limits<std::uint32_t>::max(), std::numeric_limits<std::uint32_t>::max()};
@@ -2532,6 +2648,7 @@ class Translator {
     };
     std::vector<Updated> updated_;
     VkExtent2D extent_{};
+    std::uint32_t samples_ = 1;  // the targets', a texel, in the rendering under way
     // The depth target's layout in the rendering under way.
     VkImageLayout depth_layout_ = VK_IMAGE_LAYOUT_UNDEFINED;
     struct Before {  // an image as it was before this command buffer

@@ -309,6 +309,150 @@ TEST_F(DrawTest, TestsTheStencil) {
     EXPECT_TRUE(drawn({SetStencilState{}, value(Which::kReference, 2), value(Which::kCompareMask, 0xFF)}, true));
 }
 
+// Multisampled targets, resolved into the texture read back: 4 samples a texel, which every
+// Vulkan device has. The triangle's diagonal covers two samples of each texel on it (x + y == 15), half
+// red, half the clear's blue; the sample mask draws into the samples it names alone; and alpha to
+// coverage into as many as the alpha says.
+class MultisampleTest : public DrawTest {
+   protected:
+    static constexpr std::uint32_t kSamples = 4;
+    static std::shared_ptr<Texture> Target(biwa::gpu::Format format) {
+        return std::make_shared<Texture>(
+            biwa::gpu::TextureDesc{.width = kSize, .height = kSize, .format = format, .samples = kSamples});
+    }
+    static biwa::gpu::BlitTexture Resolve(const std::shared_ptr<Texture>& from, const std::shared_ptr<Texture>& to) {
+        const biwa::gpu::Rect whole{.width = kSize, .height = kSize};
+        return {.source = from, .from = whole, .destination = to, .to = whole};
+    }
+    // The triangle's list into the multisampled target, `state` set before its draw, then the resolve.
+    std::vector<biwa::gpu::Command> Multisampled(const std::vector<biwa::gpu::Command>& state) const {
+        std::vector<biwa::gpu::Command> commands = Triangle(SetScissor{.width = kSize, .height = kSize});
+        commands[0] = SetRenderTargets{.colors = {target_}};
+        commands.insert(commands.end() - 1, Resolve(target_, texture_));
+        commands.insert(commands.begin() + 7, state.begin(), state.end());
+        return commands;
+    }
+    void Run(std::vector<biwa::gpu::Command> commands) {
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        ASSERT_TRUE(number) << number.error();
+        ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    }
+    std::string Refused(std::vector<biwa::gpu::Command> commands) {
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        return number ? std::string("submitted") : number.error().message();
+    }
+    // How many of a texel's samples are red (the others blue), as its resolved red says.
+    std::uint32_t RedSamples(std::uint32_t x, std::uint32_t y) const {
+        const std::uint32_t red = Texel(x, y) & 0xFF;
+        const std::uint32_t blue = (Texel(x, y) >> 16) & 0xFF;
+        const std::uint32_t samples = ((red * kSamples) + 127) / 255;
+        EXPECT_NEAR(red, samples * 255.0 / kSamples, 1.0);
+        EXPECT_NEAR(blue, 255.0 - (samples * 255.0 / kSamples), 1.0);
+        return samples;
+    }
+
+    std::shared_ptr<Texture> target_ = Target(biwa::gpu::Format::kRgba8Unorm);
+};
+
+TEST_F(MultisampleTest, ResolvesTheSamplesDrawnTo) {
+    for (int time = 0; time < 2; ++time) {  // drawn into again after it was resolved
+        Run(Multisampled({}));
+        for (std::uint32_t y = 0; y < kSize; ++y) {
+            for (std::uint32_t x = 0; x < kSize; ++x) {
+                EXPECT_EQ(RedSamples(x, y), x + y < kSize - 1 ? 4U : (x + y == kSize - 1 ? 2U : 0U)) << x << ", " << y;
+            }
+        }
+    }
+}
+
+TEST_F(MultisampleTest, DrawsIntoTheSamplesOfItsMaskAndCoverage) {
+    using biwa::gpu::SetAlphaToCoverage;
+    using biwa::gpu::SetSampleMask;
+    for (const auto& [mask, samples] : std::to_array<std::pair<std::uint32_t, std::uint32_t>>(
+             {{0x1, 1}, {0x6, 2}, {0xFFFF'FFFD, 3}, {0x10, 0}, {0xFFFF'FFFF, 4}})) {
+        Run(Multisampled({SetSampleMask{.mask = mask}}));
+        EXPECT_EQ(RedSamples(0, 0), samples) << mask;
+    }
+    const auto covered = [&](float alpha, bool enable) {
+        std::vector<biwa::gpu::Command> commands = Multisampled({SetAlphaToCoverage{.enable = enable}});
+        std::get<UpdateBuffer>(commands[2]).data = Floats({1.0F, 0.0F, 0.0F, alpha});
+        Run(std::move(commands));
+        return RedSamples(0, 0);
+    };
+    EXPECT_EQ(covered(0.0F, true), 0U);
+    EXPECT_EQ(covered(1.0F, true), 4U);
+    const std::uint32_t half = covered(0.5F, true);  // which samples, and just how many, is the device's
+    EXPECT_GT(half, 0U);
+    EXPECT_LT(half, 4U);
+    EXPECT_EQ(covered(0.0F, false), 4U);
+    // Neither does anything to a target of one sample a texel.
+    std::vector<biwa::gpu::Command> single = Triangle(SetScissor{.width = kSize, .height = kSize});
+    single.insert(single.begin() + 7, {SetSampleMask{.mask = 0}, SetAlphaToCoverage{.enable = true}});
+    std::get<UpdateBuffer>(single[2]).data = Floats({1.0F, 0.0F, 0.0F, 0.0F});
+    Run(std::move(single));
+    EXPECT_EQ(Texel(0, 0), 0x0000'00FFU);
+}
+
+// A multisampled depth-stencil target, cleared to 0.75 and 1 and drawn to at 0.25 and 3, resolved:
+// what a draw into a target of one sample then finds in the triangle is 0.25 and 3.
+TEST_F(MultisampleTest, ResolvesDepthAndStencil) {
+    using biwa::gpu::CompareOp;
+    using biwa::gpu::SetDepthRange;
+    using biwa::gpu::SetDepthState;
+    using biwa::gpu::SetStencilState;
+    using biwa::gpu::SetStencilValue;
+    using biwa::gpu::StencilOp;
+    const std::shared_ptr<Texture> samples = Target(biwa::gpu::Format::kDepth24Stencil8);
+    const auto depth = std::make_shared<Texture>(
+        biwa::gpu::TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
+    const auto stencil = [](CompareOp compare, StencilOp pass) {
+        const biwa::gpu::StencilFace face{.compare = compare, .pass = pass};
+        return SetStencilState{.test = true, .front = face, .back = face};
+    };
+    const auto reference = [](std::uint32_t value) {
+        return SetStencilValue{.which = SetStencilValue::Which::kReference, .value = value};
+    };
+    std::vector<biwa::gpu::Command> commands =
+        Multisampled({biwa::gpu::ClearDepthStencil{.depth = 0.75F, .stencil = 1},
+                      SetDepthRange{.min_depth = 0.25F, .max_depth = 0.25F},
+                      SetDepthState{.test = true, .write = true, .compare = CompareOp::kLess},
+                      stencil(CompareOp::kAlways, StencilOp::kReplace), reference(3)});
+    commands[0] = SetRenderTargets{.colors = {target_}, .depth_stencil = samples};
+    commands.insert(commands.end() - 1, Resolve(samples, depth));
+    Run(std::move(commands));
+    EXPECT_EQ(RedSamples(0, 0), 4U);
+    const auto drawn = [&](float at, std::uint32_t value) {
+        std::vector<biwa::gpu::Command> list = Triangle(SetScissor{.width = kSize, .height = kSize});
+        list[0] = SetRenderTargets{.colors = {texture_}, .depth_stencil = depth};
+        list.insert(list.begin() + 7, {SetDepthRange{.min_depth = at, .max_depth = at},
+                                       SetDepthState{.test = true, .write = false, .compare = CompareOp::kEqual},
+                                       stencil(CompareOp::kEqual, StencilOp::kKeep), reference(value)});
+        Run(std::move(list));
+        return Texel(0, 0) == kRedTexel;
+    };
+    EXPECT_TRUE(drawn(0.25F, 3));
+    EXPECT_FALSE(drawn(0.75F, 3));
+    EXPECT_FALSE(drawn(0.25F, 1));
+}
+
+TEST_F(MultisampleTest, RefusesWhatItCannotDo) {
+    const auto make = [](biwa::gpu::TextureDesc desc) { return std::make_shared<Texture>(desc); };
+    const auto depth = make({.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
+    const ClearColor clear{.color = {}, .mask = 0xF};
+    EXPECT_EQ(Refused({SetRenderTargets{.colors = {target_}, .depth_stencil = depth}, clear}),
+              "render targets of different samples a texel");
+    EXPECT_EQ(Refused({SetRenderTargets{.colors = {make({.width = 4, .height = 4, .samples = 3})}}, clear}),
+              "a texture of 3 samples a texel, of 1 levels and 0 slices, in format 0");
+    EXPECT_EQ(Refused({CopyTextureToBuffer{.texture = target_, .width = 1, .height = 1, .pool = pool_}}),
+              "clears, copies and presentations of multisampled textures are not handled yet");
+    biwa::gpu::BlitTexture part = Resolve(target_, texture_);
+    part.from.width = part.to.width = 8;
+    const std::string only = "(multisampled textures are only resolved, whole, into one of their size and format)";
+    EXPECT_EQ(Refused({part}), "a blit of 8 x 16 texels of 4 samples in format 0 to 8 x 16 of 1 in format 0 " + only);
+    EXPECT_EQ(Refused({Resolve(texture_, target_)}),
+              "a blit of 16 x 16 texels of 1 samples in format 0 to 16 x 16 of 4 in format 0 " + only);
+}
+
 // One program into a UNORM and an sRGB target: the same linear 0.5 grey, cleared and drawn, is 0x80
 // in the first and 0xBC (0.5 encoded) in the second; alpha is never encoded.
 TEST_F(DrawTest, DrawsIntoSrgbTargetsEncoded) {

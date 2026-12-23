@@ -201,8 +201,10 @@ instance index less the base instance). `nvnCommandBufferDrawElementsIndirect` (
 indices, indirect`) reads its count, instance count, first index, base vertex and base instance
 (`NVNdrawElementsIndirectData`, 32 bits each, 20 bytes: a retail game keeps an array of them 0x14
 apart) from the buffer at `indirect` as the GPU draws. `nvnCommandBufferDownsample` (`source,
-destination`) resolves a multisampled texture into one of the same size; Biwa's hold one sample a
-texel, so it is a copy.
+destination`) resolves a multisampled texture into one of the same size, and copies one of one sample a texel.
+A texture of target `2D_MULTISAMPLE` (5) or `2D_MULTISAMPLE_ARRAY` (6) has the samples
+`nvnTextureBuilderSetSamples` sets (2, 4 or 8; ignored for other targets), laid out in its storage as
+texels, 2 x 1, 2 x 2 or 4 x 2 of them a texel as the GPU's surfaces are; Biwa only sizes the storage so.
 `nvnCommandBufferSetViewports` and `SetScissors` keep the first viewport and scissor (the others
 are for shaders that pick one, not translated yet), a viewport in whole texels;
 `nvnCommandBufferSetDepthRange` sets the depth range, as does the first of
@@ -231,12 +233,14 @@ none), which compares the first colour output's alpha with `nvnCommandBufferSetA
 `nvnCommandBufferBindBlendState` one target's blending: `NVNblendFunc` `ZERO` 1 …
 `SRC_ALPHA_SATURATE` 11 and the constant colour's `CONSTANT_COLOR` 0x61 … `ONE_MINUS_CONSTANT_ALPHA`
 0x64, with `NVNblendEquation` `ADD` 1, `SUB` 2, `REVERSE_SUB` 3, `MIN` 4, `MAX` 5;
-`nvnCommandBufferSetBlendColor` the constant colour. Debug groups and markers (`Push`/`PopDebugGroup`
+`nvnCommandBufferSetBlendColor` the constant colour. Draws into multisampled targets write the
+samples of `nvnCommandBufferSetSampleMask` (bit i, sample i), and with
+`nvnCommandBufferBindMultisampleState`'s alpha to coverage as many as the alpha says; their count is
+the targets', not the state's. Debug groups and markers (`Push`/`PopDebugGroup`
 and `InsertDebugMarker`, static, dynamic or plain) record nothing. Fixed-function state Biwa does not draw with yet
 records nothing while it is off and stops when it is on: the second source's blend functions
-(0x10–0x13) and advanced blend modes, sample masks that leave out a sample,
-polygon modes other than fill, alpha to coverage, coverage to colour, programmable sample
-locations, multisampled targets, the depth bounds test, rasterizer discard and conservative
+(0x10–0x13) and advanced blend modes, polygon modes other than fill, coverage to colour, programmable sample
+locations, raster samples other than the targets', the depth bounds test, rasterizer discard and conservative
 rasterization. `nvnCommandBufferSetDepthClamp` clamps depths to the depth range instead of clipping
 at the near and far planes (the device's depthClamp; refused without it).
 
