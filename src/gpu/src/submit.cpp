@@ -223,6 +223,9 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
         return std::unexpected(std::move(memory).error());
     }
     backing->memory = *memory;
+    backing->memory_size = requirements.size;
+    ++core->live.textures;
+    core->live.texture_bytes += backing->memory_size;
     if (const VkResult result = vk.vkBindImageMemory(core->device, backing->image, backing->memory, 0);
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkBindImageMemory", result));
@@ -325,6 +328,9 @@ std::unique_ptr<PoolBacking> ImportPool(const std::shared_ptr<Core>& core, const
     }
     backing->mapped = storage.data();
     backing->imported = true;
+    backing->memory_size = storage.size();
+    ++core->live.buffers;
+    core->live.imported_bytes += backing->memory_size;
     return backing;
 }
 
@@ -361,6 +367,9 @@ Result<PoolBacking*> BufferOf(const std::shared_ptr<Core>& core, Pool& pool) {
         return std::unexpected(std::move(memory).error());
     }
     backing->memory = *memory;
+    backing->memory_size = requirements.size;
+    ++core->live.buffers;
+    core->live.buffer_bytes += backing->memory_size;
     if (const VkResult result = vk.vkBindBufferMemory(core->device, backing->buffer, backing->memory, 0);
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkBindBufferMemory", result));
@@ -2209,6 +2218,7 @@ class Translator {
             return std::unexpected(VulkanError("vkCreateImageView", result));
         }
         image.views.emplace(view, made);
+        ++impl_.core->live.views;
         return made;
     }
 
@@ -2467,6 +2477,11 @@ class Translator {
 }  // namespace
 
 TextureBacking::~TextureBacking() {
+    if (memory_size != 0) {
+        --core->live.textures;
+        core->live.texture_bytes -= memory_size;
+    }
+    core->live.views -= views.size();
     for (const auto& [desc, shader_view] : views) {
         core->vk.vkDestroyImageView(core->device, shader_view, nullptr);
     }
@@ -2476,6 +2491,10 @@ TextureBacking::~TextureBacking() {
 }
 
 PoolBacking::~PoolBacking() {
+    if (memory_size != 0) {
+        --core->live.buffers;
+        (imported ? core->live.imported_bytes : core->live.buffer_bytes) -= memory_size;
+    }
     core->vk.vkDestroyBuffer(core->device, buffer, nullptr);
     core->vk.vkFreeMemory(core->device, memory, nullptr);  // unmaps it
 }
@@ -2825,6 +2844,32 @@ Device::Stats Device::stats() const {
     stats.pipelines_at_draws = pipelines.at_draws;
     stats.pipeline_compile_ns = pipelines.compile_ns;
     stats.pipeline_wait_ns = pipelines.wait_ns;
+    const Core& core = *impl_->core;
+    stats.textures = core.live.textures;
+    stats.texture_bytes = core.live.texture_bytes;
+    stats.texture_views = core.live.views;
+    stats.buffers = core.live.buffers;
+    stats.buffer_bytes = core.live.buffer_bytes;
+    stats.imported_bytes = core.live.imported_bytes;
+    stats.held_target_copies = impl_->target_copies.size();
+    for (const auto& [target, entry] : impl_->target_copies) {
+        if (entry.copy && entry.copy->backing) {
+            stats.held_target_copy_bytes += static_cast<const TextureBacking&>(*entry.copy->backing).memory_size;
+        }
+    }
+    if (core.memory_budget) {
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 properties{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+                                                     .pNext = &budget};
+        vkGetPhysicalDeviceMemoryProperties2(core.physical, &properties);
+        for (std::uint32_t heap = 0; heap < properties.memoryProperties.memoryHeapCount; ++heap) {
+            if ((properties.memoryProperties.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0) {
+                stats.device_memory_used += budget.heapUsage[heap];
+                stats.device_memory_budget += budget.heapBudget[heap];
+            }
+        }
+    }
     return stats;
 }
 

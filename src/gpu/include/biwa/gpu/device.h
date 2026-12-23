@@ -171,6 +171,21 @@ class Device {
         std::uint64_t upload_bytes = 0;
         std::uint64_t hashed_bytes = 0;
         std::uint64_t hash_ns = 0;
+        // What there is now, to see what a long run keeps: textures' images and the memory they take
+        // (copies of render targets among them), shaders' views of them, buffers and the memory the
+        // device allocated for them, the game's memory used as the device's, the copies of render
+        // targets held, and the device-local memory the process uses and what the driver says it may
+        // (0 of both where it does not say).
+        std::uint64_t textures = 0;
+        std::uint64_t texture_bytes = 0;
+        std::uint64_t texture_views = 0;
+        std::uint64_t buffers = 0;
+        std::uint64_t buffer_bytes = 0;
+        std::uint64_t imported_bytes = 0;
+        std::uint64_t held_target_copies = 0;
+        std::uint64_t held_target_copy_bytes = 0;
+        std::uint64_t device_memory_used = 0;
+        std::uint64_t device_memory_budget = 0;
     };
     [[nodiscard]] Stats stats() const;
 

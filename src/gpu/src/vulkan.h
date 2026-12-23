@@ -6,6 +6,7 @@
 #include <volk.h>
 
 #include <array>
+#include <atomic>
 #include <compare>
 #include <cstdint>
 #include <deque>
@@ -69,6 +70,17 @@ struct Core {
     VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
     // Programs' modules, layouts and pipelines, by what they are made from (pipelines.h).
     std::unique_ptr<PipelineStore> pipelines;
+    bool memory_budget = false;  // tells the memory the process uses and may use (VK_EXT_memory_budget)
+    // What there is now, counted as it is made and destroyed (on any thread), for Device::Stats.
+    struct Live {
+        std::atomic<std::uint64_t> textures = 0;
+        std::atomic<std::uint64_t> texture_bytes = 0;
+        std::atomic<std::uint64_t> views = 0;
+        std::atomic<std::uint64_t> buffers = 0;
+        std::atomic<std::uint64_t> buffer_bytes = 0;
+        std::atomic<std::uint64_t> imported_bytes = 0;
+    };
+    Live live;
 
     Core() = default;
     ~Core();
@@ -87,6 +99,7 @@ struct TextureBacking final : Backing {
     std::shared_ptr<Core> core;
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    std::uint64_t memory_size = 0;  // counted in Core::live
     VkImageView view = VK_NULL_HANDLE;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageAspectFlags aspects = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -108,6 +121,7 @@ struct PoolBacking final : Backing {
     std::shared_ptr<Core> core;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    std::uint64_t memory_size = 0;  // counted in Core::live
     std::byte* mapped = nullptr;
     bool imported = false;       // the pool's own memory: `mapped` is its storage, and nothing is copied
     std::uint64_t last_use = 0;  // the last submission that named it

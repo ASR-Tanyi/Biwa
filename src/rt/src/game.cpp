@@ -239,6 +239,18 @@ class StatsReporter {
                 per_frame(gpu_now.targets_in_place, gpu_before.targets_in_place),
                 per_frame(gpu_now.uploads, gpu_before.uploads),
                 per_frame(gpu_now.upload_bytes, gpu_before.upload_bytes) / 1e6);
+            // What the device holds now: growing from line to line in one place is a leak.
+            const auto megabytes = [](std::uint64_t bytes) { return static_cast<double>(bytes) / 1e6; };
+            line += std::format(
+                "; GPU memory: {} textures ({:.0f} MB) with {} views, {} copies of render targets held ({:.0f} MB), "
+                "{} buffers ({:.0f} MB, and {:.0f} MB of the game's)",
+                gpu_now.textures, megabytes(gpu_now.texture_bytes), gpu_now.texture_views, gpu_now.held_target_copies,
+                megabytes(gpu_now.held_target_copy_bytes), gpu_now.buffers, megabytes(gpu_now.buffer_bytes),
+                megabytes(gpu_now.imported_bytes));
+            if (gpu_now.device_memory_budget != 0) {
+                line += std::format(", {:.0f} of {:.0f} MB used", megabytes(gpu_now.device_memory_used),
+                                    megabytes(gpu_now.device_memory_budget));
+            }
             if (const std::shared_ptr<shader::TranslationCache> cache = graphics_.state().shader_cache) {
                 const shader::TranslationCache::Stats shaders = cache->stats();
                 line += std::format("; shaders (so far): {} translated in {:.0f} ms, {} from the cache", shaders.misses,

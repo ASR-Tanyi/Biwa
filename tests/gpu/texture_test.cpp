@@ -965,6 +965,39 @@ TEST_F(ShadowTest, SamplesATargetsDepthWhileWritingItsStencil) {
     EXPECT_EQ(after.target_copies - before.target_copies, 0U);
 }
 
+// --stats' counts of what the device holds: textures, their views, the copies of targets sampled
+// while drawn into and buffers, each gone from them once let go.
+TEST_F(TextureTest, CountsWhatItHolds) {
+    ASSERT_TRUE(Draw(Nearest(target_)));  // a copy of the target
+    const Device::Stats before = device_->stats();
+    EXPECT_EQ(before.held_target_copies, 1U);
+    EXPECT_GE(before.held_target_copy_bytes, std::uint64_t{kSize} * kSize * 4);
+    EXPECT_EQ(before.textures, 2U);
+    EXPECT_GE(before.texture_bytes, 2 * before.held_target_copy_bytes);
+    EXPECT_EQ(before.buffers, 1U);
+    EXPECT_GE(before.buffer_bytes + before.imported_bytes, storage_.size());
+    {
+        const std::shared_ptr<Texture> texture = PatternTexture(kSize, kSize, 2);
+        ASSERT_TRUE(Draw(Nearest(texture)));
+        ASSERT_TRUE(Draw(Nearest(texture, {.base_layer = 1})));
+        const Device::Stats with = device_->stats();
+        EXPECT_EQ(with.textures, 3U);
+        EXPECT_EQ(with.texture_views, before.texture_views + 2);
+        EXPECT_GT(with.texture_bytes, before.texture_bytes);
+    }
+    // The submissions that used it hold it until they are done and retired, as a wait does.
+    target_ = std::make_shared<Texture>(TextureDesc{.width = kSize, .height = kSize});
+    ASSERT_TRUE(Draw(Nearest(nullptr)));  // zeros, in a texture of the device's own
+    ASSERT_TRUE(Draw(Nearest(nullptr)));
+    const Device::Stats after = device_->stats();
+    EXPECT_EQ(after.held_target_copies, 0U);
+    EXPECT_EQ(after.held_target_copy_bytes, 0U);
+    EXPECT_EQ(after.textures, 2U);  // the new target and the zeros
+    EXPECT_EQ(after.texture_views, 1U);
+    EXPECT_EQ(after.imported_bytes, before.imported_bytes);
+    EXPECT_TRUE(after.device_memory_budget != 0 || after.device_memory_used == 0);
+}
+
 // Whether a sample compares is the shader's: a plain sample through a sampler that compares reads
 // the depth as a plain one does; a comparison through a sampler that does not compares with
 // LESS_OR_EQUAL, and through a view of the stencil compares with the depth. A comparison of a

@@ -73,6 +73,7 @@ struct Candidate {
     FloatControls float_controls;
     // VK_EXT_external_memory_host's alignment of the host memory it imports (0: no such extension)
     VkDeviceSize host_import_alignment = 0;
+    bool memory_budget = false;  // VK_EXT_memory_budget
 };
 
 int Rank(VkPhysicalDeviceType type) {
@@ -141,9 +142,13 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device, VkSurface
     if (features.features.shaderInt64 == VK_FALSE) {
         return std::unexpected("no shaderInt64");
     }
-    const bool host_import = std::ranges::any_of(extensions, [](const VkExtensionProperties& extension) {
-        return std::strcmp(extension.extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) == 0;
-    });
+    const auto has = [&](const char* name) {
+        return std::ranges::any_of(extensions, [&](const VkExtensionProperties& extension) {
+            return std::strcmp(extension.extensionName, name) == 0;
+        });
+    };
+    const bool host_import = has(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+    candidate.memory_budget = has(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     VkPhysicalDeviceExternalMemoryHostPropertiesEXT host_memory{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
     VkPhysicalDeviceSubgroupProperties subgroups{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
@@ -515,6 +520,9 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     if (best->host_import_alignment != 0 && options.import_pools) {
         device_extensions.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     }
+    if (best->memory_budget) {
+        device_extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    }
     const VkDeviceCreateInfo device_info{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                                          .pNext = &features,
                                          .queueCreateInfoCount = 1,
@@ -539,6 +547,7 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     core->depth_bias_clamp = best->depth_bias_clamp;
     core->depth_clamp = best->depth_clamp;
     core->float_controls = best->float_controls;
+    core->memory_budget = best->memory_budget;
     core->host_import_alignment = options.import_pools ? best->host_import_alignment : 0;
     VkFormatProperties d24s8{};
     vkGetPhysicalDeviceFormatProperties(core->physical, VK_FORMAT_D24_UNORM_S8_UINT, &d24s8);
