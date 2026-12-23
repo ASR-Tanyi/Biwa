@@ -10,11 +10,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <map>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -206,6 +208,85 @@ TEST_F(MovieTest, WaitsForTheGameToTakeItsFrames) {
     Send(AcquireInput(), 0, 50);
     ASSERT_EQ(AcquireOutput(), 0U);
     EXPECT_EQ(Load<std::int64_t>(8), 50);
+}
+
+// A game's player: when the input event is signalled it takes every input buffer there is (the one it
+// asks for and as many more as the decoder says remain), sends them, and asks again only when the
+// event is signalled again; its renderer shows one frame at a time. The movie must play to its end.
+TEST_F(MovieTest, PlaysOnForAPlayerThatTakesEveryInputBuffer) {
+    Create(3, 3, 2);
+    constexpr int kFrames = 30;
+    int sent = 0;
+    int shown = 0;
+    g_signalled.clear();
+    EXPECT_EQ(Call(biwa_movie_decoder_start), 0U);
+    while (shown < kFrames) {
+        const std::vector<std::uint64_t> signals = std::exchange(g_signalled, {});
+        if (std::ranges::contains(signals, 0xE0U)) {
+            std::vector<std::int32_t> given;
+            if (Call(biwa_movie_decoder_acquire_input, {At(0x20), At(0x24)}) == 0) {
+                given.push_back(Load<std::int32_t>(0x20));
+                for (std::int32_t more = Load<std::int32_t>(0x24); more > 0; --more) {
+                    if (const std::int32_t input = AcquireInput(); input >= 0) {
+                        given.push_back(input);
+                    }
+                }
+            }
+            for (const std::int32_t input : given) {
+                Send(input, static_cast<std::size_t>(sent % 3), sent);  // every third a key frame
+                ++sent;
+            }
+        }
+        ASSERT_EQ(AcquireOutput(), 0U) << "stalled after " << shown << " frames of " << sent << " sent";
+        EXPECT_EQ(Load<std::int64_t>(8), shown);
+        EXPECT_EQ(Call(biwa_movie_decoder_release_output, {static_cast<std::uint64_t>(Load<std::int32_t>(0))}), 0U);
+        ++shown;
+    }
+}
+
+// The game's threads at once: one feeds the decoder, the other takes and shows its frames and
+// flushes it now and then, as a seek does. Each frame comes out whole and in order after a flush.
+TEST_F(MovieTest, ServesTheGamesThreadsAtOnce) {
+    Call(biwa_movie_decoder_create, {3, 3, 2, 0});  // without events: the threads poll
+    EXPECT_EQ(Call(biwa_movie_decoder_start), 0U);
+    std::atomic<bool> done{false};
+    std::thread feeder([&] {
+        // Its own part of the guest's memory: 0x400.
+        for (std::int64_t sent = 0; !done; ++sent) {
+            if (Call(biwa_movie_decoder_acquire_input, {At(0x400), At(0x404)}) != 0) {
+                std::this_thread::yield();
+                continue;
+            }
+            const auto input = static_cast<std::uint64_t>(Load<std::int32_t>(0x400));
+            if (Call(biwa_movie_decoder_get_input_buffer, {input, At(0x440)}) != 0) {
+                continue;  // flushed meanwhile
+            }
+            const std::vector<std::byte> frame = biwa::test::Vp9Frame(0);  // a key frame each time
+            std::memcpy(sem_host(Load<std::uint64_t>(0x468)), frame.data(), frame.size());
+            Call(biwa_movie_decoder_send_input, {input, 0, frame.size(), static_cast<std::uint64_t>(sent), 0});
+        }
+    });
+    int shown = 0;
+    std::int64_t last = -1;
+    while (shown < 60) {
+        if (AcquireOutput() != 0) {
+            std::this_thread::yield();
+            continue;
+        }
+        const auto output = static_cast<std::uint64_t>(Load<std::int32_t>(0));
+        EXPECT_GT(Load<std::int64_t>(8), last);
+        last = Load<std::int64_t>(8);
+        if (Call(biwa_movie_decoder_get_output_buffer, {output, At(0x80)}) == 0) {
+            EXPECT_EQ(static_cast<unsigned>(shown_.back().second.nv12[0]), 60U);
+        }
+        Call(biwa_movie_decoder_release_output, {output});
+        if (++shown % 20 == 0) {
+            EXPECT_EQ(Call(biwa_movie_decoder_flush), 0U);
+        }
+    }
+    done = true;
+    feeder.join();
+    Call(biwa_movie_decoder_destroy);
 }
 
 // A frame libvpx cannot decode ends the stream, rather than leaving the game waiting.

@@ -43,7 +43,11 @@ More of what the takeover stands on:
 A retail game's player waits on the four events of each
 decoder with a multi-wait, clears an event, then asks the decoder: input buffers it fills from the
 extractor on another thread; output buffers it queues to its renderers with their flags, and a
-renderer that meets the end-of-stream flag ends that stream and releases the buffer.
+renderer that meets the end-of-stream flag ends that stream and releases the buffer. On an input
+event it takes the buffer it asks for and as many more as the decoder says remain, then asks again
+only on the next event. Its video renderer copies a frame only into a texture of its own (four) that
+is neither shown nor waiting to be, and releases without copying a frame more than 40 ms late by the
+system's clock.
 
 ## Biwa's takeover
 
@@ -57,11 +61,14 @@ decodes with libvpx (`rt::video::Vp9Decoder`):
 
 - Four input buffers of 4 MiB each, guest memory of the runtime's (`Kernel::MapRuntimeData`), kept
   for the next decoder when one goes. Started (or flushed), the decoder signals the input event; it
-  gives out a free buffer while fewer than four decoded frames wait to be taken, else none (and
-  signals the input event again once the game releases one).
+  gives out a free buffer while the frames the game has not released and the buffers it holds are
+  fewer than four together, else none. Whenever a buffer sent or a frame released leaves room, it
+  signals the input event, whether or not the game asked in vain before: a player that got every
+  buffer it asked for waits for the event all the same, and the movie would stop there.
 - Each buffer the game sends is decoded at once, on the game's thread (libvpx's own threads for the
-  tiles and rows of a frame); the frame it shows becomes an output at the buffer's time, and the
-  output event is signalled. The end-of-stream flag queues the end after it. A frame libvpx cannot
+  tiles and rows of a frame), without the lock the other functions take, so the game shows frames
+  meanwhile; the frame it shows becomes an output at the buffer's time, and the output event is
+  signalled. The end-of-stream flag queues the end after it. A frame libvpx cannot
   decode ends the stream (the player then ends the movie rather than waits).
 - `GetOutputBuffer` puts the frame in the game's texture. The SDK reports NV12 keys for it (the
   chroma below the luma, the texture's stride apart), so in a linear R8 texture the NV12 planes go

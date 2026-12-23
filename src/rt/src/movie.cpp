@@ -10,6 +10,7 @@
 #include <cstring>
 #include <deque>
 #include <format>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -57,7 +58,7 @@ constexpr std::uint32_t kTextureMode = 2;  // ... DecoderMode
 
 constexpr std::int32_t kInputBuffers = 4;
 constexpr std::uint64_t kInputSize = 4ULL << 20;  // a compressed frame's bytes at most
-constexpr std::size_t kOutputsAhead = 4;          // frames decoded and not yet taken, at most
+constexpr std::size_t kFramesAhead = 4;           // frames in the game's hands or on their way to them, at most
 
 // movie::Buffer (16-byte aligned, 0x30 bytes): the range's offset and size, whether it owns its
 // data, the capacity and the data's address.
@@ -71,8 +72,8 @@ struct Output {
     std::int32_t index = 0;
     std::int64_t time = 0;
     std::uint32_t flags = 0;
-    std::optional<video::Frame> frame{};
-    bool taken = false;  // given out by AcquireOutputBufferIndex, until released
+    std::shared_ptr<const video::Frame> frame{};  // null for the end
+    bool taken = false;                           // given out by AcquireOutputBufferIndex, until released
 };
 
 struct Decoder {
@@ -83,16 +84,20 @@ struct Decoder {
     bool started = false;
     bool end_pending = false;  // a decoder that ends at once: started, the end is the next output
 
-    // A decoder that decodes.
+    // A decoder that decodes. `vp9` is used with `decoding` held, not Decoders::mutex (which may be
+    // held when it is taken, not the other way round): a frame takes a while.
     std::unique_ptr<video::Vp9Decoder> vp9{};
+    std::unique_ptr<std::mutex> decoding = std::make_unique<std::mutex>();
+    std::uint64_t dropped = 0;                // how often what was in flight was dropped (Drop)
     std::vector<std::uint64_t> inputs{};      // the input buffers' guest addresses
     std::deque<std::int32_t> free_inputs{};   // not given out
     std::vector<std::uint8_t> input_given{};  // per input buffer, given out and not yet sent
     std::deque<Output> outputs{};             // in order, until released
     std::int32_t next_output = 0;
-    bool ended = false;          // the end of the stream is among the outputs, or was taken
-    bool input_starved = false;  // the game asked for an input buffer and got none
-    std::uint32_t width = 0;     // the last frame's
+    bool ended = false;  // the end of the stream is among the outputs, or was taken
+    std::uint64_t frames_decoded = 0;
+    std::uint64_t frames_shown = 0;
+    std::uint32_t width = 0;  // the last frame's
     std::uint32_t height = 0;
     std::uint32_t stride = 0;  // the NV12 planes' stride in the game's texture, once one was shown
 
@@ -101,9 +106,9 @@ struct Decoder {
 
 struct Decoders {
     std::mutex mutex;
-    std::map<std::uint64_t, Decoder> by_address;  // movie::DecoderImpl* -> its decoder
-    std::vector<std::uint64_t> spare_inputs;      // input buffers of decoders gone, to use again
-    std::uint64_t strings = 0;                    // the MediaData keys, in guest memory
+    std::map<std::uint64_t, std::shared_ptr<Decoder>> by_address;  // movie::DecoderImpl* -> its decoder
+    std::vector<std::uint64_t> spare_inputs;                       // input buffers of decoders gone, to use again
+    std::uint64_t strings = 0;                                     // the MediaData keys, in guest memory
     std::map<std::string, std::uint64_t, std::less<>> keys;
     bool told_skipped = false;
     bool told_decoding = false;
@@ -175,26 +180,9 @@ void WithDecoder(BiwaCpu* c, Serve&& serve) {
     {
         const std::scoped_lock lock(all.mutex);
         const auto found = all.by_address.find(c->x[0]);
-        Return(c, found == all.by_address.end() ? kBadParameter : serve(all, found->second, signals));
+        Return(c, found == all.by_address.end() ? kBadParameter : serve(all, *found->second, signals));
     }
     Send(c, signals);
-}
-
-// The decoder's decoded frames queued as outputs at `time`; a frame it cannot decode ends the
-// stream (the game's player then ends the movie rather than waits).
-void QueueFrames(Decoders& all, Decoder& decoder, std::int64_t time, Signals& signals) {
-    bool any = false;
-    while (std::optional<video::Frame> frame = decoder.vp9->Next()) {
-        decoder.width = frame->width;
-        decoder.height = frame->height;
-        decoder.outputs.push_back(
-            {.index = decoder.next_output++, .time = time, .flags = 0, .frame = std::move(frame)});
-        any = true;
-    }
-    if (any) {
-        Signal(signals, decoder, kOutputEvent);
-    }
-    (void)all;
 }
 
 void QueueEnd(Decoder& decoder, std::int64_t time, Signals& signals) {
@@ -204,13 +192,21 @@ void QueueEnd(Decoder& decoder, std::int64_t time, Signals& signals) {
     }
 }
 
-// Whether the game may have another input buffer now: started, not ended, room ahead.
-bool InputWanted(const Decoder& decoder) {
-    return decoder.started && !decoder.ended && decoder.outputs.size() < kOutputsAhead;
+// How many input buffers the game may have now: the free ones, as long as the decoder is started and
+// not ended, and while the frames that wait and the buffers the game holds (each a frame to come)
+// stay within kFramesAhead.
+std::size_t InputsWanted(const Decoder& decoder) {
+    if (!decoder.started || decoder.ended) {
+        return 0;
+    }
+    const std::size_t held = decoder.inputs.size() - decoder.free_inputs.size();
+    const std::size_t ahead = decoder.outputs.size() + held;
+    return ahead < kFramesAhead ? std::min(kFramesAhead - ahead, decoder.free_inputs.size()) : 0;
 }
 
 // Forgets what is in flight (Flush, Stop, Reset): every input buffer is free again.
 void Drop(Decoder& decoder) {
+    ++decoder.dropped;
     decoder.outputs.clear();
     decoder.free_inputs.clear();
     for (std::int32_t i = 0; i < static_cast<std::int32_t>(decoder.inputs.size()); ++i) {
@@ -218,8 +214,8 @@ void Drop(Decoder& decoder) {
     }
     std::ranges::fill(decoder.input_given, std::uint8_t{0});
     decoder.ended = false;
-    decoder.input_starved = false;
     if (decoder.vp9) {
+        const std::scoped_lock lock(*decoder.decoding);
         if (const Status reset = decoder.vp9->Reset(); !reset) {
             Tell(reset.error().message());
         }
@@ -294,14 +290,17 @@ Result<std::uint32_t> ShowInNvn(std::uint64_t texture, const video::Frame& frame
         return std::unexpected(std::move(facts).error());
     }
     const gpu::TextureDesc& desc = facts->desc;
-    // Called with the decoders' lock held: once for each kind of texture, what the frames go into.
-    static std::tuple<std::uint32_t, std::uint32_t, gpu::Format, std::uint32_t> told{};
-    if (const std::tuple kind{desc.width, desc.height, desc.format, facts->pitch}; kind != told) {
-        told = kind;
-        Tell(
-            std::format("{} x {} frames go into {} x {} textures of format {} ({})", frame.width, frame.height,
-                        desc.width, desc.height, static_cast<int>(desc.format),
-                        facts->pitch != 0 ? std::format("linear, rows {} bytes apart", facts->pitch) : "block-linear"));
+    {  // Once for each kind of texture, what the frames go into.
+        static std::mutex telling;
+        static std::tuple<std::uint32_t, std::uint32_t, gpu::Format, std::uint32_t> told{};
+        const std::scoped_lock lock(telling);
+        if (const std::tuple kind{desc.width, desc.height, desc.format, facts->pitch}; kind != told) {
+            told = kind;
+            Tell(std::format(
+                "{} x {} frames go into {} x {} textures of format {} ({})", frame.width, frame.height, desc.width,
+                desc.height, static_cast<int>(desc.format),
+                facts->pitch != 0 ? std::format("linear, rows {} bytes apart", facts->pitch) : "block-linear"));
+        }
     }
     if (desc.format == gpu::Format::kR8Unorm && facts->pitch != 0) {
         const std::uint32_t rows = frame.height + ((frame.height + 1) / 2);
@@ -376,7 +375,7 @@ void Create(Decoders& all, std::uint64_t address, std::uint32_t type, std::uint3
         Tell(std::format("decoder type {} (output format {}, mode {}) is not decoded: each stream of it ends at once",
                          type, format, mode));
     }
-    all.by_address[address] = std::move(decoder);
+    all.by_address[address] = std::make_shared<Decoder>(std::move(decoder));
 }
 
 // The output `index` of the decoder given out and not yet released, or null.
@@ -471,7 +470,12 @@ void biwa_movie_decoder_destroy(BiwaCpu* c, uint64_t /*ret*/) {
     const std::scoped_lock lock(all.mutex);
     const auto found = all.by_address.find(c->x[0]);
     if (found != all.by_address.end()) {
-        all.spare_inputs.insert(all.spare_inputs.end(), found->second.inputs.begin(), found->second.inputs.end());
+        const movie::Decoder& decoder = *found->second;
+        all.spare_inputs.insert(all.spare_inputs.end(), decoder.inputs.begin(), decoder.inputs.end());
+        if (decoder.frames_decoded != 0) {  // the game's player skips the frames that come too late
+            movie::Tell(std::format("a movie is over: {} frames decoded, {} shown", decoder.frames_decoded,
+                                    decoder.frames_shown));
+        }
         all.by_address.erase(found);
     }
 }
@@ -540,8 +544,8 @@ void biwa_movie_decoder_acquire_input(BiwaCpu* c, uint64_t /*ret*/) {
         if (index == 0 || remaining == 0) {
             return movie::kBadParameter;
         }
-        if (!decoder.Decodes() || !movie::InputWanted(decoder) || decoder.free_inputs.empty()) {
-            decoder.input_starved = decoder.Decodes();
+        const std::size_t wanted = decoder.Decodes() ? movie::InputsWanted(decoder) : 0;
+        if (wanted == 0) {
             movie::Store(index, std::int32_t{-1});
             movie::Store(remaining, std::int32_t{0});
             return movie::kTryAgain;
@@ -550,7 +554,7 @@ void biwa_movie_decoder_acquire_input(BiwaCpu* c, uint64_t /*ret*/) {
         decoder.free_inputs.pop_front();
         decoder.input_given[static_cast<std::size_t>(given)] = 1;
         movie::Store(index, given);
-        movie::Store(remaining, static_cast<std::int32_t>(decoder.free_inputs.size()));
+        movie::Store(remaining, static_cast<std::int32_t>(wanted - 1));
         return movie::kOk;
     });
 }
@@ -574,44 +578,82 @@ void biwa_movie_decoder_get_input_buffer(BiwaCpu* c, uint64_t /*ret*/) {
 }
 
 // SendInputBufferForDecode(int index, int offset, int size, int64 time, uint32 flags): the bytes are
-// decoded at once and the buffer is free again; the end-of-stream flag ends the stream after them.
+// decoded at once, on this thread, and the buffer is free again; the end-of-stream flag ends the
+// stream after them. A frame libvpx cannot decode ends the stream too (the game's player then ends
+// the movie rather than waits).
 void biwa_movie_decoder_send_input(BiwaCpu* c, uint64_t /*ret*/) {
     const auto index = static_cast<std::int32_t>(c->x[1]);
     const auto offset = static_cast<std::int32_t>(c->x[2]);
     const auto size = static_cast<std::int32_t>(c->x[3]);
     const auto time = static_cast<std::int64_t>(c->x[4]);
     const auto flags = static_cast<std::uint32_t>(c->x[5]);
-    movie::WithDecoder(c, [&](movie::Decoders& all, movie::Decoder& decoder, movie::Signals& signals) {
-        if (!decoder.Decodes()) {
-            return movie::kOk;
+    movie::Decoders& all = movie::All();
+    std::shared_ptr<movie::Decoder> decoder;
+    std::uint64_t dropped = 0;
+    std::uint64_t input = 0;
+    bool ended = false;
+    {
+        const std::scoped_lock lock(all.mutex);
+        const auto found = all.by_address.find(c->x[0]);
+        if (found == all.by_address.end()) {
+            return movie::Return(c, movie::kBadParameter);
         }
-        if (index < 0 || static_cast<std::size_t>(index) >= decoder.inputs.size() ||
-            decoder.input_given[static_cast<std::size_t>(index)] == 0 || offset < 0 || size < 0 ||
+        decoder = found->second;
+        if (!decoder->Decodes()) {
+            return movie::Return(c, movie::kOk);
+        }
+        if (index < 0 || static_cast<std::size_t>(index) >= decoder->inputs.size() ||
+            decoder->input_given[static_cast<std::size_t>(index)] == 0 || offset < 0 || size < 0 ||
             static_cast<std::uint64_t>(offset) + static_cast<std::uint64_t>(size) > movie::kInputSize) {
-            return movie::kBadParameter;
+            return movie::Return(c, movie::kBadParameter);
         }
-        decoder.input_given[static_cast<std::size_t>(index)] = 0;
-        decoder.free_inputs.push_back(index);
-        if (size > 0 && !decoder.ended) {
-            const std::span<const std::byte> data(
-                static_cast<const std::byte*>(
-                    sem_host(decoder.inputs[static_cast<std::size_t>(index)] + static_cast<std::uint64_t>(offset))),
-                static_cast<std::size_t>(size));
-            if (const biwa::Status decoded = decoder.vp9->Decode(data); decoded) {
-                movie::QueueFrames(all, decoder, time, signals);
-            } else {
+        decoder->input_given[static_cast<std::size_t>(index)] = 0;
+        input = decoder->inputs[static_cast<std::size_t>(index)] + static_cast<std::uint64_t>(offset);
+        dropped = decoder->dropped;
+        ended = decoder->ended;
+    }
+
+    // Decoded with only the decoder's own lock held: the game's other threads take and show the
+    // frames before this one meanwhile.
+    std::vector<std::shared_ptr<const biwa::rt::video::Frame>> frames;
+    biwa::Status decoded{};
+    if (size > 0 && !ended) {
+        const std::scoped_lock lock(*decoder->decoding);
+        decoded = decoder->vp9->Decode(
+            std::span(static_cast<const std::byte*>(sem_host(input)), static_cast<std::size_t>(size)));
+        while (std::optional<biwa::rt::video::Frame> frame = decoder->vp9->Next()) {
+            frames.push_back(std::make_shared<const biwa::rt::video::Frame>(std::move(*frame)));
+        }
+    }
+
+    movie::Signals signals;
+    {
+        const std::scoped_lock lock(all.mutex);
+        if (decoder->dropped == dropped) {  // no flush or stop meanwhile
+            decoder->free_inputs.push_back(index);
+            for (std::shared_ptr<const biwa::rt::video::Frame>& frame : frames) {
+                ++decoder->frames_decoded;
+                decoder->width = frame->width;
+                decoder->height = frame->height;
+                decoder->outputs.push_back(
+                    {.index = decoder->next_output++, .time = time, .flags = 0, .frame = std::move(frame)});
+            }
+            if (!frames.empty()) {
+                movie::Signal(signals, *decoder, movie::kOutputEvent);
+            }
+            if (!decoded) {
                 movie::TellProblem(all, std::format("a movie ends early: {}", decoded.error().message()));
-                movie::QueueEnd(decoder, time, signals);
+            }
+            if (!decoded || (flags & movie::kEndOfStream) != 0) {
+                movie::QueueEnd(*decoder, time, signals);
+            }
+            if (movie::InputsWanted(*decoder) > 0) {
+                movie::Signal(signals, *decoder, movie::kInputEvent);
             }
         }
-        if ((flags & movie::kEndOfStream) != 0) {
-            movie::QueueEnd(decoder, time, signals);
-        }
-        if (movie::InputWanted(decoder)) {
-            movie::Signal(signals, decoder, movie::kInputEvent);
-        }
-        return movie::kOk;
-    });
+        movie::Return(c, movie::kOk);
+    }
+    movie::Send(c, signals);
 }
 
 // AcquireOutputBufferIndex(int* index, int64_t* time, uint32_t* flags, int* remaining): the next
@@ -664,19 +706,33 @@ void biwa_movie_decoder_acquire_output(BiwaCpu* c, uint64_t /*ret*/) {
 void biwa_movie_decoder_get_output_buffer(BiwaCpu* c, uint64_t /*ret*/) {
     const auto index = static_cast<std::int32_t>(c->x[1]);
     const std::uint64_t buffer = c->x[2];
-    movie::WithDecoder(c, [&](movie::Decoders& all, movie::Decoder& decoder, movie::Signals&) {
-        movie::Output* output = decoder.Decodes() ? movie::TakenOutput(decoder, index) : nullptr;
-        if (buffer == 0 || output == nullptr || !output->frame) {
-            return movie::kBadParameter;
+    movie::Decoders& all = movie::All();
+    std::shared_ptr<movie::Decoder> decoder;
+    std::shared_ptr<const biwa::rt::video::Frame> frame;
+    std::function<biwa::Result<std::uint32_t>(std::uint64_t, const biwa::rt::video::Frame&)> show;
+    {
+        const std::scoped_lock lock(all.mutex);
+        const auto found = all.by_address.find(c->x[0]);
+        if (found != all.by_address.end()) {
+            decoder = found->second;
+            const movie::Output* output = decoder->Decodes() ? movie::TakenOutput(*decoder, index) : nullptr;
+            frame = output != nullptr ? output->frame : nullptr;
         }
-        const std::uint64_t texture = movie::BufferData(buffer);
-        if (const biwa::Result<std::uint32_t> shown = all.host.show(texture, *output->frame); shown) {
-            decoder.stride = *shown;
-        } else {
-            movie::TellProblem(all, std::format("a frame is not shown: {}", shown.error().message()));
+        if (buffer == 0 || frame == nullptr) {
+            return movie::Return(c, movie::kBadParameter);
         }
-        return movie::kOk;
-    });
+        show = all.host.show;
+    }
+    // Shown without the lock: the next frames are decoded meanwhile.
+    const biwa::Result<std::uint32_t> shown = show(movie::BufferData(buffer), *frame);
+    const std::scoped_lock lock(all.mutex);
+    if (shown) {
+        ++decoder->frames_shown;
+        decoder->stride = *shown;
+    } else {
+        movie::TellProblem(all, std::format("a frame is not shown: {}", shown.error().message()));
+    }
+    movie::Return(c, movie::kOk);
 }
 
 // GetOutputBufferFormat(int index, movie::MediaData*): the frame's size, and where its planes are in
@@ -759,8 +815,9 @@ void biwa_movie_decoder_release_output(BiwaCpu* c, uint64_t /*ret*/) {
             return movie::kBadParameter;
         }
         decoder.outputs.erase(found);
-        if (decoder.input_starved && movie::InputWanted(decoder) && !decoder.free_inputs.empty()) {
-            decoder.input_starved = false;
+        // Whether or not the game asked for input in vain before: it may hold none now, and asks
+        // again only when told.
+        if (movie::InputsWanted(decoder) > 0) {
             movie::Signal(signals, decoder, movie::kInputEvent);
         }
         return movie::kOk;
