@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
@@ -31,6 +32,12 @@ inline std::uint64_t LanguageCode(std::string_view code) {
     std::memcpy(&value, code.data(), std::min(code.size(), sizeof value));
     return value;
 }
+
+// The game's add-on contents (aoc.cpp): their data IDs count up from the program's + kFirstAddOnContent,
+// one for each index below kAddOnContents, and the RomFS of each there is is a file of the work folder.
+inline constexpr std::uint64_t kFirstAddOnContent = 0x1000;
+inline constexpr std::uint64_t kAddOnContents = 0x1000;
+std::filesystem::path AddOnContentFile(const std::filesystem::path& work, std::uint64_t index);
 
 std::shared_ptr<ServiceObject> MakeServiceManager();                 // "sm:"
 std::shared_ptr<ServiceObject> MakeLogService();                     // "lm"

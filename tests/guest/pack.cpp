@@ -220,14 +220,14 @@ void Pack(const std::vector<std::pair<std::string, fs::path>>& modules, const fs
     fs::create_directories(port / "hooks");
 }
 
-// A romfs.bin of `size` bytes for the file system test: byte i is RomfsByte(i) (tests/guest/fs_main.c
+// A RomFS image of `size` bytes for the file system test: byte i is RomfsByte(i) (tests/guest/fs_main.c
 // has the same), which differs at every 256-byte step, so a read from the wrong offset shows.
-void WriteRomfs(const fs::path& work, std::uint64_t size) {
+void WriteRomfs(const fs::path& path, std::uint64_t size) {
     std::vector<std::byte> bytes(size);
     for (std::uint64_t i = 0; i < size; ++i) {
         bytes[i] = static_cast<std::byte>((i ^ (i >> 8) ^ (i >> 16)) & 0xFF);
     }
-    WriteFile(work / "romfs.bin", bytes);
+    WriteFile(path, bytes);
 }
 
 }  // namespace
@@ -256,7 +256,13 @@ int main(int argc, char** argv) {
         }
         Pack(modules, args[1], args[2], args[3]);
         if (romfs_size != 0) {
-            WriteRomfs(args[1], romfs_size);
+            const fs::path work = args[1];
+            WriteRomfs(work / "romfs.bin", romfs_size);
+            // Two add-on contents, 2 and 10 (tests/guest/fs_main.c), and a file that is not one.
+            fs::create_directories(work / "aoc");
+            WriteRomfs(work / "aoc" / "2.bin", 0x2000);
+            WriteRomfs(work / "aoc" / "10.bin", 0x10);
+            WriteRomfs(work / "aoc" / "10.bin.part", 0x10);
         }
         return 0;
     } catch (const std::exception& error) {

@@ -37,6 +37,7 @@ namespace fs = std::filesystem;
 constexpr std::uint32_t kResultPathNotFound = MakeResult(2, 1);
 constexpr std::uint32_t kResultPathAlreadyExists = MakeResult(2, 2);
 constexpr std::uint32_t kResultTargetLocked = MakeResult(2, 7);
+constexpr std::uint32_t kResultTargetNotFound = MakeResult(2, 1002);
 constexpr std::uint32_t kResultOutOfRange = MakeResult(2, 3005);
 constexpr std::uint32_t kResultTooLongPath = MakeResult(2, 6003);
 constexpr std::uint32_t kResultInvalidCharacter = MakeResult(2, 6004);
@@ -123,7 +124,7 @@ std::uint32_t HostPath(const fs::path& root, std::span<const std::byte> bytes, f
     return 0;
 }
 
-// The romfs.bin of the work folder, read straight into the guest's buffer.
+// A RomFS image of the work folder (romfs.bin, or one of aoc/), read straight into the guest's buffer.
 class RomfsStorage final : public ServiceObject {
    public:
     explicit RomfsStorage(InputFile file) : file_(std::move(file)) {}
@@ -150,7 +151,8 @@ class RomfsStorage final : public ServiceObject {
                 for (std::uint64_t done = 0; done < length; done += kReadPiece) {
                     const std::uint64_t piece = std::min(kReadPiece, length - done);
                     if (const Status read = file_.ReadAt(from + done, guest.subspan(done, piece)); !read) {
-                        StopRequest(std::format("fsp-srv: reading romfs.bin: {}", read.error().message()));
+                        StopRequest(
+                            std::format("fsp-srv: reading {}: {}", file_.path().string(), read.error().message()));
                     }
                 }
                 return;
@@ -549,6 +551,8 @@ class FileSystemProxy final : public ServiceObject {
                 ctx.OutObject(std::make_shared<RomfsStorage>(std::move(*file)));
                 return;
             }
+            case 202:  // OpenDataStorageByDataId(u8 StorageId, u64 data ID) -> IStorage
+                return OpenData(ctx, ctx.In<std::uint64_t>(8));
             case 1005:  // GetGlobalAccessLogMode -> u32: no access log
                 ctx.Out(0, std::uint32_t{0});
                 return;
@@ -558,6 +562,23 @@ class FileSystemProxy final : public ServiceObject {
     }
 
    private:
+    // The RomFS of one of the game's add-on contents (aoc.cpp): the only data there is by ID.
+    static void OpenData(IpcContext& ctx, std::uint64_t id) {
+        const std::uint64_t first = ctx.kernel().process().program_id + kFirstAddOnContent;
+        if (id < first || id - first >= kAddOnContents) {
+            StopRequest(std::format("fsp-srv: data {:016x}, which is not add-on content of the game", id));
+        }
+        const fs::path path = AddOnContentFile(ctx.kernel().process().work, id - first);
+        if (!fs::exists(path)) {
+            return ctx.SetResult(kResultTargetNotFound);
+        }
+        Result<InputFile> file = InputFile::Open(path);
+        if (!file) {
+            StopRequest(std::format("fsp-srv: add-on content {:016x}: {}", id, file.error().message()));
+        }
+        ctx.OutObject(std::make_shared<RomfsStorage>(std::move(*file)));
+    }
+
     // The save data the attribute names, at save/<program>/account/<user> or save/<program>/device
     // in the work folder, made the first time it is opened (am's EnsureSaveData would make it).
     static void OpenSaveData(IpcContext& ctx) {

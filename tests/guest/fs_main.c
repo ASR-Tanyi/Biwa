@@ -3,7 +3,8 @@
 
 // fsp-srv as an application uses it: SetCurrentProcess and the access log mode; its RomFS through
 // OpenDataStorageByCurrentProcess (the size, a read across the service's 1 MiB pieces straight into
-// the guest's buffer, the refusals); its save data through OpenSaveDataFileSystem (acc:u0's user's,
+// the guest's buffer, the refusals); its add-on content, listed by aoc:u and opened by data ID; its save
+// data through OpenSaveDataFileSystem (acc:u0's user's,
 // one mount at a time), with paths checked, directories and files made, written, read, resized and
 // listed in their open modes, Commit refused while a file is open for writing, and what a file
 // system closed without Commit loses. Returns 0 when all is as Horizon does it, else the number of
@@ -29,6 +30,7 @@ enum {
     kWriteNotPermitted = 0x307602,
     kWriteModeFileNotClosed = 0x327202,
 };
+enum { kTargetNotFound = 0x7D402 };
 enum { kRead = 1, kWrite = 2, kAppend = 4, kDirectories = 1, kFiles = 2, kNoFileSize = 0x80000000u };
 
 #define CHECK(number, condition) \
@@ -170,6 +172,46 @@ int main(void) {
     range[1] = kMiB + 0x11;  // more than the buffer
     CHECK(17, CallCmif(storage, &read, 0, range, sizeof range, 0).result == kInvalidSize);
     CHECK(18, CloseHandle(storage) == kSuccess);
+
+    // Add-on content: how many there are, their indices in order, from an offset and as many as fit;
+    // the RomFS of one by its data ID, and of one that is not there.
+    const uint32_t aoc = GetService(sm.value, "aoc:u");
+    CHECK(80, aoc != 0);
+    reply = CallCmif(aoc, &with_pid, 2, &zero, 8, 4);
+    CHECK(81, reply.result == kSuccess && Get32(reply.out) == 2);
+    uint32_t indices[3] = {0, 0, 0};
+    uint32_t some_in[4] = {0, 3, 0, 0};  // from the first, up to 3
+    Req some = {.type = kCmifRequest, .send_pid = 1, .nb = 1};
+    some.b[0] = (Buf){(uint64_t)indices, sizeof indices};
+    reply = CallCmif(aoc, &some, 3, some_in, sizeof some_in, 4);
+    CHECK(82, reply.result == kSuccess && Get32(reply.out) == 2 && indices[0] == 2 && indices[1] == 10);
+    some_in[0] = 1;
+    some_in[1] = 1;
+    reply = CallCmif(aoc, &some, 3, some_in, sizeof some_in, 4);
+    CHECK(83, reply.result == kSuccess && Get32(reply.out) == 1 && indices[0] == 10);
+    some_in[0] = 5;
+    reply = CallCmif(aoc, &some, 3, some_in, sizeof some_in, 4);
+    CHECK(84, reply.result == kSuccess && Get32(reply.out) == 0);
+    reply = CallCmif(aoc, &with_pid, 5, &zero, 8, 8);
+    CHECK(85, reply.result == kSuccess);
+    uint64_t data_in[2] = {0, (uint64_t)S64(&reply) + 2};  // the storage (none: wherever it is), the ID
+    const uint64_t prepare[2] = {2, 0};
+    CHECK(86, CallCmif(aoc, &with_pid, 7, prepare, sizeof prepare, 0).result == kSuccess);
+    reply = CallCmif(proxy, &kPlain, 202, data_in, sizeof data_in, 0);
+    CHECK(87, reply.result == kSuccess && reply.nmoves == 1);
+    const uint32_t content = reply.moves[0];
+    reply = CallCmif(content, &kPlain, 4, 0, 0, 8);
+    CHECK(88, reply.result == kSuccess && S64(&reply) == 0x2000);
+    range[0] = 0x1234;
+    range[1] = 0x20;
+    CHECK(89, CallCmif(content, &read, 0, range, sizeof range, 0).result == kSuccess &&
+                  ((const uint8_t*)buffer)[0] == RomfsByte(0x1234) &&
+                  ((const uint8_t*)buffer)[0x1F] == RomfsByte(0x1253));
+    data_in[1] += 1;
+    CHECK(90, CallCmif(proxy, &kPlain, 202, data_in, sizeof data_in, 0).result == kTargetNotFound);
+    reply = CallCmif(aoc, &kPlain, 8, 0, 0, 0);
+    CHECK(91, reply.result == kSuccess && reply.ncopies == 1 && CloseHandle(reply.copies[0]) == kSuccess);
+    CHECK(92, CloseHandle(content) == kSuccess && CloseHandle(aoc) == kSuccess);
 
     // Save data: one mount at a time; what an earlier run left is cleaned away and committed.
     uint32_t result = 0;

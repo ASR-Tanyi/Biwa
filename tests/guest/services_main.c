@@ -698,8 +698,9 @@ int main(void) {
     const uint32_t aoc = GetService(sm.value, "aoc:u");
     const Req aoc_pid = {.type = kCmifRequest, .send_pid = 1};
     const uint64_t aoc_zero = 0;
-    CHECK(60,
-          aoc != 0 && CallCmif(aoc, &aoc_pid, 50, &aoc_zero, 8, 0).result == kSuccess && CloseHandle(aoc) == kSuccess);
+    CHECK(60, aoc != 0 && CallCmif(aoc, &aoc_pid, 50, &aoc_zero, 8, 0).result == kSuccess);
+    reply = CallCmif(aoc, &aoc_pid, 2, &aoc_zero, 8, 4);  // no add-on content in the work folder
+    CHECK(69, reply.result == kSuccess && U32(&reply) == 0 && CloseHandle(aoc) == kSuccess);
     const uint32_t ectx = GetService(sm.value, "ectx:aw");
     CHECK(61, ectx != 0);
     const Req control = {.type = kCmifControl};
