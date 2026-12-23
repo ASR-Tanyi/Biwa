@@ -277,9 +277,9 @@ struct Device::Impl {
     // layers of one texel (seen as 2D, a 2D array, a cube or a cube array) and a 3D texel.
     std::shared_ptr<Texture> zero_layers;
     std::shared_ptr<Texture> zero_volume;
-    // Zeros for what shaders read as a storage buffer where none is bound (what they write there is
-    // not copied back), made when first needed.
-    std::shared_ptr<Pool> zero_storage;
+    // Zeros for what shaders read as a uniform or storage buffer where none is bound (what they write
+    // there is not copied back), made when first needed.
+    std::shared_ptr<Pool> zero_buffer;
     // Copies of render targets that draws sample (TargetCopy), one for each target, kept while their
     // target lasts and draws go on sampling them.
     struct TargetCopy {

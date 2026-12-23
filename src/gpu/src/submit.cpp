@@ -1392,6 +1392,16 @@ class Translator {
 
     Status Do(const Call& call, int depth) { return Run(*call.list, depth + 1); }
 
+    // What shaders read where no uniform or storage buffer is bound; past its end they read zeros too
+    // (robust buffer access).
+    static constexpr std::uint64_t kZeroBufferSize = 256;
+    Pool& ZeroBuffer() {
+        if (!impl_.zero_buffer) {
+            impl_.zero_buffer = std::make_shared<Pool>(kZeroBufferSize);
+        }
+        return *impl_.zero_buffer;
+    }
+
     // The descriptors a program's shaders read: uniform buffers, its constants, storage buffers,
     // textures and images (uploaded and put in their layouts first, outside rendering).
     struct Descriptors {
@@ -1424,11 +1434,14 @@ class Translator {
         for (const ProgramBacking::Uniform& uniform : program.uniforms) {
             const std::optional<BindUniformBuffer>& bound =
                 state.uniforms.at(static_cast<std::uint32_t>(uniform.stage)).at(uniform.index);
+            // None bound: zeros, as the console's GPU reads a constant buffer that is not enabled.
+            // A game may declare one that it only reads on a path it does not take.
             if (!bound) {
-                return Fail(Errc::kInvalidArgument, std::format("a draw with no uniform buffer at index {} of stage {}",
-                                                                uniform.index, static_cast<int>(uniform.stage)));
+                ++impl_.stats.uniforms_unbound;
             }
-            if (Status written = write(*bound->pool, bound->offset, bound->size, uniform.binding); !written) {
+            if (Status written = bound ? write(*bound->pool, bound->offset, bound->size, uniform.binding)
+                                       : write(ZeroBuffer(), 0, kZeroBufferSize, uniform.binding);
+                !written) {
                 return written;
             }
         }
@@ -1460,28 +1473,17 @@ class Translator {
                 }
             } else {
                 bound = state.storage.at(static_cast<std::uint32_t>(stored.stage)).at(stored.storage.index);
-                // None bound: zeros, as the console's driver leaves a storage buffer's entry with no
-                // address and no size, which a game's shader may read on a path it does not take.
-                if (!bound) {
-                    constexpr std::uint64_t kZeros = 256;
-                    if (!impl_.zero_storage) {
-                        impl_.zero_storage = std::make_shared<Pool>(kZeros);
-                    }
-                    bound = BindStorageBuffer{.pool = impl_.zero_storage, .offset = 0, .size = kZeros};
-                }
             }
-            if (!bound) {
-                return Fail(Errc::kInvalidArgument,
-                            std::format("no {} at index {} of stage {}",
-                                        stored.storage.uniform ? "uniform buffer" : "storage buffer",
-                                        stored.storage.index, static_cast<int>(stored.stage)));
-            }
-            if (Status written = write(*bound->pool, bound->offset, bound->size, stored.storage.binding,
-                                       VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+            // None bound: zeros, as the console's driver leaves its entry with no address and no size,
+            // which a game's shader may read on a path it does not take.
+            if (Status written = bound ? write(*bound->pool, bound->offset, bound->size, stored.storage.binding,
+                                               VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+                                       : write(ZeroBuffer(), 0, kZeroBufferSize, stored.storage.binding,
+                                               VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
                 !written) {
                 return written;
             }
-            if (stored.storage.written && bound->pool != impl_.zero_storage) {
+            if (stored.storage.written && bound) {
                 pending_.write_backs.push_back({.pool = bound->pool, .offset = bound->offset, .size = bound->size});
                 out.writes_storage = true;
             }

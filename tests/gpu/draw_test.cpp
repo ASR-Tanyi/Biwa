@@ -128,6 +128,27 @@ TEST_F(DrawTest, DrawsTheTriangleInItsUniformColour) {
     }
 }
 
+// A uniform buffer the shader reads where the game has bound none reads zeros, as the console's GPU
+// reads a constant buffer that is not enabled; the statistics count it.
+TEST_F(DrawTest, ReadsZerosWhereNoUniformBufferIsBound) {
+    std::vector<biwa::gpu::Command> commands = Triangle(SetScissor{.width = kSize, .height = kSize});
+    ASSERT_EQ(std::erase_if(commands, [](const auto& each) { return std::holds_alternative<BindUniformBuffer>(each); }),
+              1U);
+    const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Texel(0, 0), 0U);
+    EXPECT_EQ(Texel(kSize - 1, kSize - 1), kBlueTexel);
+    EXPECT_EQ(device_->stats().uniforms_unbound, 1U);
+
+    // Bound, it is read.
+    const biwa::Result<std::uint64_t> bound = Submit(Triangle(SetScissor{.width = kSize, .height = kSize}));
+    ASSERT_TRUE(bound) << bound.error();
+    ASSERT_EQ(device_->WaitFor(*bound, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Texel(0, 0), kRedTexel);
+    EXPECT_EQ(device_->stats().uniforms_unbound, 1U);
+}
+
 // Culling, as NVN gives it: the corner triangle, counter-clockwise in GL's window coordinates (its
 // corners (-1, -1), (1, -1), (-1, 1) in order), is drawn with no culling or its back culled while
 // counter-clockwise is the front, and culled as a front face, as a back face once clockwise is the
@@ -556,9 +577,6 @@ TEST_F(DrawTest, RefusesDrawsItCannotMake) {
     EXPECT_EQ(refused({targets, Draw{.count = 3}}), "a draw with no program bound");
     EXPECT_EQ(refused({targets, BindProgram{.program = program_}, Draw{.count = 3}}),
               "a draw before the viewport and the scissor were set");
-    EXPECT_EQ(refused({targets, BindProgram{.program = program_}, SetViewport{.width = 1, .height = 1},
-                       SetScissor{.width = 1, .height = 1}, Draw{.count = 3}}),
-              "a draw with no uniform buffer at index 0 of stage 1");
     EXPECT_EQ(refused({BindProgram{.program = std::make_shared<Program>(Shader::kUniformColor, Shader::kUniformColor)},
                        SetViewport{.width = 1, .height = 1}, SetScissor{.width = 1, .height = 1},
                        BindUniformBuffer{.stage = Stage::kFragment, .pool = pool_, .size = 16}, Draw{.count = 3}}),
@@ -575,8 +593,8 @@ TEST_F(DrawTest, RefusesDrawsItCannotMake) {
 
     // A refused submission keeps nothing it set: here, the viewport and the scissor.
     EXPECT_EQ(refused({targets, BindProgram{.program = program_}, SetViewport{.width = 1, .height = 1},
-                       SetScissor{.width = 1, .height = 1}, Draw{.count = 3}}),
-              "a draw with no uniform buffer at index 0 of stage 1");
+                       SetScissor{.width = 1, .height = 1}, biwa::gpu::SetDepthRange{.min_depth = 2.0F}}),
+              "a depth range from 2 to 1");
     EXPECT_EQ(refused({targets, BindProgram{.program = program_}, Draw{.count = 3}}),
               "a draw before the viewport and the scissor were set");
 }

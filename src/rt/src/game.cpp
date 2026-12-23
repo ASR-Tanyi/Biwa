@@ -226,7 +226,8 @@ class StatsReporter {
             line += std::format(
                 "; GPU busy {:.0f} ms/s, recording {:.0f} ms/s, hashing textures {:.0f} ms/s ({:.0f} MB/s); a frame: "
                 "{:.0f} draws, {:.0f} dispatches, {:.0f} renderings, {:.0f} barriers, {:.1f} copies of render targets "
-                "({:.1f} of depth, {:.1f} MB), {:.1f} depth targets sampled in place, {:.1f} uploads ({:.1f} MB)",
+                "({:.1f} of depth, {:.1f} MB), {:.1f} depth targets sampled in place, {:.1f} uploads ({:.1f} MB), "
+                "{:.1f} uniform buffers read with none bound",
                 per_second(gpu_now.gpu_ns, gpu_before.gpu_ns) / 1e6,
                 per_second(gpu_now.record_ns, gpu_before.record_ns) / 1e6,
                 per_second(gpu_now.hash_ns, gpu_before.hash_ns) / 1e6,
@@ -238,7 +239,8 @@ class StatsReporter {
                 per_frame(gpu_now.target_copy_bytes, gpu_before.target_copy_bytes) / 1e6,
                 per_frame(gpu_now.targets_in_place, gpu_before.targets_in_place),
                 per_frame(gpu_now.uploads, gpu_before.uploads),
-                per_frame(gpu_now.upload_bytes, gpu_before.upload_bytes) / 1e6);
+                per_frame(gpu_now.upload_bytes, gpu_before.upload_bytes) / 1e6,
+                per_frame(gpu_now.uniforms_unbound, gpu_before.uniforms_unbound));
             // What the device holds now: growing from line to line in one place is a leak.
             const auto megabytes = [](std::uint64_t bytes) { return static_cast<double>(bytes) / 1e6; };
             line += std::format(

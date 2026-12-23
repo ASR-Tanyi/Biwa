@@ -167,6 +167,7 @@ class Device {
         std::uint64_t depth_target_copies = 0;  // those of `target_copies` of depth targets
         std::uint64_t target_copy_bytes = 0;
         std::uint64_t targets_in_place = 0;  // samples of a depth target the draw does not write
+        std::uint64_t uniforms_unbound = 0;  // read as zeros by a draw or dispatch: none was bound
         std::uint64_t uploads = 0;
         std::uint64_t upload_bytes = 0;
         std::uint64_t hashed_bytes = 0;

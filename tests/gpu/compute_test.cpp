@@ -268,6 +268,18 @@ TEST_F(ComputeTest, ReadsAUniformBufferAsGlobalMemory) {
         .uniforms = {{.index = 0, .binding = translated->constant_buffers[0].binding}},
         .storage = {{.index = 11, .binding = translated->storage_buffers[0].binding, .uniform = true},
                     {.index = 0, .binding = translated->storage_buffers[1].binding, .written = true}}});
+    // None bound (no entry of the driver's either): zeros.
+    const std::uint32_t before = 0xFFFF'FFFF;
+    std::memcpy(storage_.data() + kStorage, &before, 4);
+    const biwa::Result<std::uint64_t> unbound = Submit(
+        {BindProgram{.program = program},
+         BindUniformBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kDriver, .size = 0x400},
+         BindStorageBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kStorage, .size = 0x10},
+         Dispatch{}});
+    ASSERT_TRUE(unbound) << unbound.error();
+    ASSERT_EQ(device_->WaitFor(*unbound, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Word(kStorage), 0U);
+
     std::memcpy(storage_.data() + kDriver + 0x2C0, &kUniformAddress, 8);  // as the driver's entry
     const std::uint32_t size = 0x100;
     std::memcpy(storage_.data() + kDriver + 0x2C8, &size, 4);
