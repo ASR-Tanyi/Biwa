@@ -550,9 +550,36 @@ struct BlendFunction {
     auto operator<=>(const BlendFunction&) const = default;
 };
 inline constexpr std::uint32_t kColorTargets = 8;
-// Which colour targets later draws blend into (bit i, target i), as NVN's colour state sets it.
-struct SetBlendEnables {
-    std::uint32_t targets = 0;
+// The bitwise operations of a drawn colour with the target's (Vulkan's, in its order).
+enum class LogicOp : std::uint8_t {
+    kClear,
+    kAnd,
+    kAndReverse,
+    kCopy,
+    kAndInverted,
+    kNoOp,
+    kXor,
+    kOr,
+    kNor,
+    kEquivalent,
+    kInvert,
+    kOrReverse,
+    kCopyInverted,
+    kOrInverted,
+    kNand,
+    kSet,
+};
+// What NVN's colour state sets for later draws: the colour targets they blend into (bit i, target
+// i), and the bitwise operation that takes blending's place, if any (on the targets of normalized
+// formats that are not sRGB; the others take the colour as drawn).
+struct SetColorState {
+    std::uint32_t blended = 0;
+    std::optional<LogicOp> logic_op{};
+};
+// The channels later draws write of each colour target: 4 bits each, red in the lowest.
+struct SetChannelMasks {
+    static constexpr std::uint8_t kAll = 0xF;
+    std::array<std::uint8_t, kColorTargets> masks = {kAll, kAll, kAll, kAll, kAll, kAll, kAll, kAll};
 };
 // How later draws blend into colour target `target`, as NVN's blend state sets it.
 struct SetBlendFunction {
@@ -756,9 +783,9 @@ using Command =
     std::variant<SetRenderTargets, ClearColor, ClearDepthStencil, UpdateBuffer, CopyTextureToBuffer,
                  CopyBufferToTexture, ClearTexture, BlitTexture, Barrier, BindProgram, BindUniformBuffer,
                  BindStorageBuffer, BindTexture, BindImage, SetViewport, SetDepthRange, SetDepthState, SetStencilState,
-                 SetStencilValue, SetCullState, SetDepthBias, SetDepthClamp, SetBlendEnables, SetBlendFunction,
-                 SetBlendColor, SetScissor, SetVertexAttributes, SetVertexStreams, BindVertexBuffer, Draw, DrawIndexed,
-                 DrawIndexedIndirect, Dispatch, Call>;
+                 SetStencilValue, SetCullState, SetDepthBias, SetDepthClamp, SetColorState, SetChannelMasks,
+                 SetBlendFunction, SetBlendColor, SetScissor, SetVertexAttributes, SetVertexStreams, BindVertexBuffer,
+                 Draw, DrawIndexed, DrawIndexedIndirect, Dispatch, Call>;
 
 struct CommandList {
     std::vector<Command> commands{};

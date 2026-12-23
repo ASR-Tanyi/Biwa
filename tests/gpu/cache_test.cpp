@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,7 @@
 #include "biwa/gpu/commands.h"
 #include "biwa/gpu/device.h"
 #include "page_memory.h"
+#include "pipelines.h"
 #include "support/temp_dir.h"
 
 namespace {
@@ -130,6 +132,33 @@ TEST(PipelineCacheTest, KeepsVulkansPipelineCacheForTheNextDevice) {
     std::unique_ptr<Device> device = MakeDevice(dir.path());
     ASSERT_NE(device, nullptr);
     EXPECT_GT(device->stats().pipeline_cache_loaded, 0U);
+}
+
+// A pipeline's key as the record holds it: read back as it was written, whatever of it is set, and
+// each part of it told apart; bytes that are not a whole key are none.
+TEST(PipelineCacheTest, RecordsEveryPartOfAPipelinesKey) {
+    using biwa::gpu::PipelineKey;
+    const PipelineKey plain{.formats = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB},
+                            .depth_stencil = VK_FORMAT_D24_UNORM_S8_UINT,
+                            .vertex = {.attributes = {{.location = 1, .stream = 2, .offset = 3}},
+                                       .streams = {{2, {.stride = 16, .divisor = 1}}}},
+                            .blends = {std::nullopt, biwa::gpu::BlendFunction{}},
+                            .masks = {0xF, 0xF}};
+    std::vector<PipelineKey> keys(4, plain);
+    keys[1].masks[1] = 0x7;
+    keys[2].logic_op = biwa::gpu::LogicOp::kXor;
+    keys[3].logic_op = biwa::gpu::LogicOp::kCopy;  // not the same as none: it turns blending off
+    for (const PipelineKey& key : keys) {
+        const std::vector<std::byte> bytes = biwa::gpu::SerializeKey(key);
+        EXPECT_EQ(biwa::gpu::DeserializeKey(bytes), key);
+        EXPECT_EQ(std::ranges::count(keys, bytes, biwa::gpu::SerializeKey), 1);
+        EXPECT_FALSE(biwa::gpu::DeserializeKey(std::span(bytes).first(bytes.size() - 1)));
+    }
+    PipelineKey wrong = plain;
+    wrong.masks = {0xF};  // one mask for two targets
+    EXPECT_FALSE(biwa::gpu::DeserializeKey(biwa::gpu::SerializeKey(wrong)));
+    wrong.masks = {0xF, 0x10};
+    EXPECT_FALSE(biwa::gpu::DeserializeKey(biwa::gpu::SerializeKey(wrong)));
 }
 
 // The record of pipelines: what one device made, the next makes on its workers from its start, and

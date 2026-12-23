@@ -3517,22 +3517,29 @@ void CommandBufferBindBlendState(Nvn& nvn, Address buffer, Address state) {
     Recording(StateOf(nvn), buffer, kFunction)
         .commands.emplace_back(gpu::SetBlendFunction{.target = bytes[0], .function = function});
 }
-// The colour targets blended into. Logic ops and the alpha test are not drawn yet.
+// The colour targets blended into and the logic op (NVNlogicOp, GL's order and Vulkan's; COPY, the
+// default, changes nothing). The alpha test is not drawn yet.
 void CommandBufferBindColorState(Nvn& nvn, Address buffer, Address state) {
     constexpr std::string_view kFunction = "nvnCommandBufferBindColorState";
     const auto bytes = Load<std::array<std::uint8_t, 4>>(state);
-    if (bytes[1] != 0) {
-        Stop(std::format("{}: logic op {} is not drawn yet", kFunction, bytes[1] ^ kLogicOpCopy));
-    }
     if (bytes[2] != 0) {
         Stop(std::format("{}: the alpha test (function {}) is not drawn yet", kFunction, bytes[2] ^ kAlphaFuncAlways));
     }
     const Lock lock(StateOf(nvn).mutex);
-    Recording(StateOf(nvn), buffer, kFunction).commands.emplace_back(gpu::SetBlendEnables{.targets = bytes[0]});
+    gpu::SetColorState color{.blended = bytes[0]};
+    if (bytes[1] != 0) {
+        color.logic_op = static_cast<gpu::LogicOp>(bytes[1] ^ kLogicOpCopy);
+    }
+    Recording(StateOf(nvn), buffer, kFunction).commands.emplace_back(color);
 }
 void CommandBufferBindChannelMaskState(Nvn& nvn, Address buffer, Address state) {
-    Unsupported(nvn, buffer, Load<std::uint32_t>(state) != ~std::uint32_t{0}, "nvnCommandBufferBindChannelMaskState",
-                "channel masks");
+    const auto bits = Load<std::uint32_t>(state);
+    gpu::SetChannelMasks channels;
+    for (std::uint32_t i = 0; i < gpu::kColorTargets; ++i) {
+        channels.masks.at(i) = static_cast<std::uint8_t>((bits >> (4 * i)) & gpu::SetChannelMasks::kAll);
+    }
+    const Lock lock(StateOf(nvn).mutex);
+    Recording(StateOf(nvn), buffer, "nvnCommandBufferBindChannelMaskState").commands.emplace_back(channels);
 }
 // The depth test, write and function, and the stencil test with each face's function and ops
 // (NVNdepthFunc and NVNstencilFunc: NEVER = 1 … ALWAYS = 8; NVNstencilOp: KEEP = 1 … DECR_WRAP = 8;

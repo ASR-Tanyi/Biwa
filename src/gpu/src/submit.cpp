@@ -648,11 +648,19 @@ class Translator {
         return {};
     }
 
-    Status Do(const SetBlendEnables& set, int /*depth*/) {
-        if ((set.targets >> kColorTargets) != 0) {
-            return Fail(Errc::kInvalidArgument, std::format("blending of colour targets {:#x}", set.targets));
+    Status Do(const SetColorState& set, int /*depth*/) {
+        if ((set.blended >> kColorTargets) != 0) {
+            return Fail(Errc::kInvalidArgument, std::format("blending of colour targets {:#x}", set.blended));
         }
-        impl_.state.blend_enables = set.targets;
+        impl_.state.color = set;
+        return {};
+    }
+
+    Status Do(const SetChannelMasks& set, int /*depth*/) {
+        if (std::ranges::any_of(set.masks, [](std::uint8_t mask) { return mask > SetChannelMasks::kAll; })) {
+            return Fail(Errc::kInvalidArgument, "a channel mask of more than four channels");
+        }
+        impl_.state.channels = set;
         return {};
     }
 
@@ -1871,7 +1879,9 @@ class Translator {
         key.formats.reserve(state.targets.size());
         for (std::size_t i = 0; i < state.targets.size(); ++i) {
             key.formats.push_back(VulkanFormat(state.targets[i]->desc().format));
-            if (((state.blend_enables >> i) & 1) != 0) {
+            // A logic op takes blending's place.
+            const bool blended = !state.color.logic_op && ((state.color.blended >> i) & 1) != 0;
+            if (blended) {
                 VkFormatProperties properties{};
                 vkGetPhysicalDeviceFormatProperties(impl_.core->physical, key.formats.back(), &properties);
                 if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) == 0) {
@@ -1880,9 +1890,10 @@ class Translator {
                                             static_cast<int>(state.targets[i]->desc().format)));
                 }
             }
-            key.blends.push_back(((state.blend_enables >> i) & 1) != 0 ? std::optional(state.blends.at(i))
-                                                                       : std::nullopt);
+            key.blends.push_back(blended ? std::optional(state.blends.at(i)) : std::nullopt);
+            key.masks.push_back(state.channels.masks.at(i));
         }
+        key.logic_op = state.color.logic_op;
         if (state.depth_target) {
             key.depth_stencil = impl_.core->depth_stencil_format;
         }

@@ -34,7 +34,7 @@ namespace {
 
 // The record (a RecordFile): each record a kind, 'S' for a shape (its hash, then the shape) or 'P'
 // for a pipeline (its shape's hash, then its key).
-constexpr std::string_view kMagic = "BIWA pipelines 1; ";
+constexpr std::string_view kMagic = "BIWA pipelines 2; ";
 constexpr char kShapeRecord = 'S';
 constexpr char kPipelineRecord = 'P';
 constexpr std::size_t kHashSize = std::tuple_size_v<Sha256Digest>;
@@ -179,6 +179,12 @@ std::vector<std::byte> SerializeKey(const PipelineKey& key) {
         out.Put(function.dst_alpha);
         out.Put(function.alpha);
     }
+    out.Count(key.masks.size());
+    for (const std::uint8_t mask : key.masks) {
+        out.Put(mask);
+    }
+    out.Put(static_cast<std::uint8_t>(key.logic_op ? 1 : 0));
+    out.Put(key.logic_op.value_or(LogicOp::kCopy));
     out.Put(static_cast<std::uint8_t>(key.depth_clamp ? 1 : 0));
     out.Put(key.primitive);
     return out.Take();
@@ -222,6 +228,18 @@ std::optional<PipelineKey> DeserializeKey(std::span<const std::byte> bytes) {
              Within(function.dst_alpha, BlendFactor::kSrcAlphaSaturate) && Within(function.alpha, BlendOp::kMax);
         key.blends.push_back(present == 1 ? std::optional(function) : std::nullopt);
     }
+    ok = ok && in.Count(n, 1);
+    for (std::size_t i = 0; ok && i < n; ++i) {
+        std::uint8_t mask = 0;
+        ok = in.Get(mask) && mask <= SetChannelMasks::kAll;
+        key.masks.push_back(mask);
+    }
+    // One of each for every colour target, as the pipeline reads them.
+    ok = ok && key.blends.size() == key.formats.size() && key.masks.size() == key.formats.size();
+    std::uint8_t has_logic_op = 0;
+    LogicOp logic_op = LogicOp::kCopy;
+    ok = ok && in.Get(has_logic_op) && has_logic_op <= 1 && in.Get(logic_op) && Within(logic_op, LogicOp::kSet);
+    key.logic_op = has_logic_op == 1 ? std::optional(logic_op) : std::nullopt;
     std::uint8_t clamp = 0;
     ok = ok && in.Get(clamp) && clamp <= 1 && in.Get(key.primitive) && Within(key.primitive, Primitive::kLineStrip);
     key.depth_clamp = clamp == 1;

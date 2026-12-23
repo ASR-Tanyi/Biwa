@@ -12,6 +12,7 @@
 #include <format>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -466,12 +467,31 @@ Result<VkPipeline> MakeGraphicsPipeline(const Core& core, const ShapeBacking& pr
                                      .srcAlphaBlendFactor = static_cast<VkBlendFactor>(function.src_alpha),
                                      .dstAlphaBlendFactor = static_cast<VkBlendFactor>(function.dst_alpha),
                                      .alphaBlendOp = static_cast<VkBlendOp>(function.alpha),
-                                     .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                                                       VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT});
+                                     .colorWriteMask = key.masks.at(i)});
     }
-    const VkPipelineColorBlendStateCreateInfo blend{.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-                                                    .attachmentCount = targets,
-                                                    .pAttachments = blend_attachments.data()};
+    // SetChannelMasks' bits and LogicOp are Vulkan's.
+    static_assert(VK_COLOR_COMPONENT_R_BIT == 1 && VK_COLOR_COMPONENT_G_BIT == 2 && VK_COLOR_COMPONENT_B_BIT == 4 &&
+                  VK_COLOR_COMPONENT_A_BIT == 8);
+    static_assert(static_cast<VkLogicOp>(LogicOp::kCopy) == VK_LOGIC_OP_COPY &&
+                  static_cast<VkLogicOp>(LogicOp::kEquivalent) == VK_LOGIC_OP_EQUIVALENT &&
+                  static_cast<VkLogicOp>(LogicOp::kSet) == VK_LOGIC_OP_SET);
+    const auto differs = [&](std::size_t i) {
+        return key.blends[i] != key.blends.front() || key.masks[i] != key.masks.front();
+    };
+    if (!core.independent_blend && std::ranges::any_of(std::views::iota(std::size_t{0}, formats.size()), differs)) {
+        return Fail(Errc::kUnsupported,
+                    "colour targets blended or masked each its own way, which the device does not do");
+    }
+    if (key.logic_op && !core.logic_ops) {
+        return Fail(Errc::kUnsupported,
+                    std::format("the logic op {}, which the device does not do", static_cast<int>(*key.logic_op)));
+    }
+    const VkPipelineColorBlendStateCreateInfo blend{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .logicOpEnable = key.logic_op ? VK_TRUE : VK_FALSE,
+        .logicOp = static_cast<VkLogicOp>(key.logic_op.value_or(LogicOp::kCopy)),
+        .attachmentCount = targets,
+        .pAttachments = blend_attachments.data()};
     // The depth and stencil state, culling and the front face are dynamic (Vulkan 1.3's core extended dynamic
     // state): set at each draw.
     const VkPipelineDepthStencilStateCreateInfo depth_stencil{

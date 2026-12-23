@@ -61,6 +61,8 @@ struct Core {
     bool mirror_clamp = false;       // samples with mirror-clamp-to-edge wrap (samplerMirrorClampToEdge)
     bool depth_bias_clamp = false;   // clamps polygon offsets (depthBiasClamp)
     bool depth_clamp = false;        // clamps depths instead of clipping (depthClamp)
+    bool logic_ops = false;          // colour targets' bitwise operations (logicOp)
+    bool independent_blend = false;  // blending and channel masks of each target's own (independentBlend)
     bool indirect_instance = false;  // indirect draws start at any instance (drawIndirectFirstInstance)
     FloatControls float_controls;
     // Pools whose memory is page-aligned are imported as the device's memory, with no copies,
@@ -142,6 +144,8 @@ struct PipelineKey {
     VkFormat depth_stencil = VK_FORMAT_UNDEFINED;  // the depth-stencil target's, if any
     VertexInput vertex;
     std::vector<std::optional<BlendFunction>> blends;  // each colour target's, if it blends
+    std::vector<std::uint8_t> masks;                   // the channels written of each (SetChannelMasks)
+    std::optional<LogicOp> logic_op{};
     bool depth_clamp = false;
     Primitive primitive = Primitive::kTriangles;
     auto operator<=>(const PipelineKey&) const = default;
@@ -245,7 +249,8 @@ struct Device::Impl {
         std::array<std::uint32_t, 2> stencil_compare_mask = {0xFF, 0xFF};  // front, back
         std::array<std::uint32_t, 2> stencil_write_mask = {0xFF, 0xFF};
         std::array<std::uint32_t, 2> stencil_reference = {0, 0};
-        std::uint32_t blend_enables = 0;
+        SetColorState color;
+        SetChannelMasks channels;
         std::array<BlendFunction, kColorTargets> blends{};
         std::array<float, 4> blend_color{};
         std::shared_ptr<Program> program;

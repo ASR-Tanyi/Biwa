@@ -177,8 +177,8 @@ TEST_F(DrawTest, CullsFacesAsNvnWindsThem) {
 TEST_F(DrawTest, BlendsAsTheBlendStateSays) {
     using biwa::gpu::BlendFactor;
     using biwa::gpu::SetBlendColor;
-    using biwa::gpu::SetBlendEnables;
     using biwa::gpu::SetBlendFunction;
+    using biwa::gpu::SetColorState;
     const auto drawn = [&](std::vector<biwa::gpu::Command> blend) {
         std::vector<biwa::gpu::Command> commands = Triangle(SetScissor{.width = kSize, .height = kSize});
         std::get<UpdateBuffer>(commands[2]).data = Floats({1.0F, 0.0F, 0.0F, 0.5F});
@@ -200,14 +200,74 @@ TEST_F(DrawTest, BlendsAsTheBlendStateSays) {
     };
     const SetBlendFunction over{
         .function = {.src_color = BlendFactor::kSrcAlpha, .dst_color = BlendFactor::kOneMinusSrcAlpha}};
-    const std::uint32_t over_blue = drawn({over, SetBlendEnables{.targets = 1}});
+    const std::uint32_t over_blue = drawn({over, SetColorState{.blended = 1}});
     EXPECT_TRUE(near(over_blue, {0x80, 0, 0x80, 0x80})) << std::hex << over_blue;
     const SetBlendFunction constant{
         .function = {.src_color = BlendFactor::kConstantAlpha, .dst_color = BlendFactor::kOneMinusConstantAlpha}};
     const std::uint32_t quarter =
-        drawn({constant, SetBlendEnables{.targets = 1}, SetBlendColor{.color = {0.0F, 0.0F, 0.0F, 0.25F}}});
+        drawn({constant, SetColorState{.blended = 1}, SetBlendColor{.color = {0.0F, 0.0F, 0.0F, 0.25F}}});
     EXPECT_TRUE(near(quarter, {0x40, 0, 0xBF, 0x80})) << std::hex << quarter;
-    EXPECT_EQ(drawn({over, SetBlendEnables{.targets = 0}}), 0x8000'00FFU);
+    EXPECT_EQ(drawn({over, SetColorState{.blended = 0}}), 0x8000'00FFU);
+}
+
+// The channels a mask leaves out keep what the target held, blending or not; each target has its own.
+TEST_F(DrawTest, WritesTheChannelsItsMasksSay) {
+    using biwa::gpu::SetChannelMasks;
+    using biwa::gpu::SetColorState;
+    const auto drawn = [&](SetChannelMasks masks, std::uint32_t blended = 0) {
+        std::vector<biwa::gpu::Command> commands = Triangle(SetScissor{.width = kSize, .height = kSize});
+        std::get<UpdateBuffer>(commands[2]).data = Floats({1.0F, 1.0F, 0.0F, 0.0F});  // over blue, opaque
+        commands.insert(commands.begin() + 1, {masks, SetColorState{.blended = blended}});
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        EXPECT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->WaitFor(number.value_or(0), kForever).value_or(Device::Wait::kTimedOut),
+                  Device::Wait::kDone);
+        return Texel(0, 0);
+    };
+    EXPECT_EQ(drawn({}), 0x0000'FFFFU);
+    EXPECT_EQ(drawn({.masks = {0x1}}), 0xFFFF'00FFU);  // red alone
+    EXPECT_EQ(drawn({.masks = {0xA}}), 0x00FF'FF00U);  // green and alpha
+    EXPECT_EQ(drawn({.masks = {0x0}}), kBlueTexel);
+    EXPECT_EQ(drawn({.masks = {0x1}}, 1), 0xFFFF'00FFU);  // blended as ONE and ZERO
+    // Two targets, the second's green alone (its shader draws the first only, but the masks differ).
+    const auto second = std::make_shared<Texture>(biwa::gpu::TextureDesc{.width = kSize, .height = kSize});
+    std::vector<biwa::gpu::Command> commands = Triangle(SetScissor{.width = kSize, .height = kSize});
+    commands[0] = SetRenderTargets{.colors = {texture_, second}};
+    commands.insert(commands.begin() + 1, {SetChannelMasks{.masks = {0x9, 0x0}}, SetColorState{}});
+    const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Texel(0, 0), 0xFFFF'00FFU);  // red and alpha over blue
+    EXPECT_FALSE(Submit({SetChannelMasks{.masks = {0x10}}}));
+}
+
+// Logic ops work on the bits of a normalized target, in blending's place: red (0xFF0000FF) with the
+// blue clear (0xFFFF0000).
+TEST_F(DrawTest, CombinesColoursAsTheLogicOpSays) {
+    using biwa::gpu::LogicOp;
+    using biwa::gpu::SetColorState;
+    const auto drawn = [&](std::optional<LogicOp> op) -> std::optional<std::uint32_t> {
+        std::vector<biwa::gpu::Command> commands = Triangle(SetScissor{.width = kSize, .height = kSize});
+        commands.insert(commands.begin() + 1, SetColorState{.blended = 1, .logic_op = op});
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        if (!number) {
+            EXPECT_EQ(number.error().code(), Errc::kUnsupported) << number.error();
+            return std::nullopt;
+        }
+        EXPECT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+        return Texel(0, 0);
+    };
+    EXPECT_EQ(drawn(std::nullopt), kRedTexel);
+    if (!drawn(LogicOp::kCopy)) {
+        GTEST_SKIP() << "the device has no logic ops";
+    }
+    EXPECT_EQ(drawn(LogicOp::kCopy), kRedTexel);
+    EXPECT_EQ(drawn(LogicOp::kXor), 0x00FF'00FFU);
+    EXPECT_EQ(drawn(LogicOp::kAnd), 0xFF00'0000U);
+    EXPECT_EQ(drawn(LogicOp::kOrInverted), 0xFFFF'FF00U);
+    EXPECT_EQ(drawn(LogicOp::kNoOp), kBlueTexel);
+    EXPECT_EQ(drawn(LogicOp::kClear), 0U);
+    EXPECT_EQ(drawn(LogicOp::kSet), 0xFFFF'FFFFU);
 }
 
 // The stencil test against a depth-stencil target's stencil, cleared to 1: EQUAL to 1 draws, to 2
