@@ -23,6 +23,9 @@
 #include <variant>
 #include <vector>
 
+#define XXH_INLINE_ALL
+#include <xxhash.h>
+
 #include "biwa/gpu/device.h"
 #include "pipelines.h"
 #include "video_core/textures/astc.h"
@@ -2147,11 +2150,7 @@ class Translator {
                                                             layout.size, storage.offset, pool.size()));
         }
         const std::span<const std::byte> bytes = pool.subspan(storage.offset, layout.size);
-        const auto hashing = std::chrono::steady_clock::now();
         const std::uint64_t hash = Hash(bytes);
-        impl_.stats.hash_ns += static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - hashing).count());
-        impl_.stats.hashed_bytes += bytes.size();
         if (image.uploaded == hash) {
             return {};
         }
@@ -2332,18 +2331,13 @@ class Translator {
         return {};
     }
 
-    // FNV-1a over 8-byte words (and the bytes left over).
-    static std::uint64_t Hash(std::span<const std::byte> bytes) {
-        std::uint64_t hash = 0xCBF2'9CE4'8422'2325;
-        std::size_t i = 0;
-        for (; i + 8 <= bytes.size(); i += 8) {
-            std::uint64_t word = 0;
-            std::memcpy(&word, bytes.data() + i, sizeof word);
-            hash = (hash ^ word) * 0x100'0000'01B3;
-        }
-        for (; i < bytes.size(); ++i) {
-            hash = (hash ^ static_cast<std::uint8_t>(bytes[i])) * 0x100'0000'01B3;
-        }
+    // The hash of a texture's storage, by which a change of it is seen.
+    std::uint64_t Hash(std::span<const std::byte> bytes) {
+        const auto start = std::chrono::steady_clock::now();
+        const std::uint64_t hash = XXH3_64bits(bytes.data(), bytes.size());
+        impl_.stats.hash_ns += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
+        impl_.stats.hashed_bytes += bytes.size();
         return hash;
     }
 

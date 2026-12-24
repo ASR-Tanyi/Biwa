@@ -193,6 +193,21 @@ add_library(biwa_volk STATIC ${volk_SOURCE_DIR}/volk.c)
 target_include_directories(biwa_volk SYSTEM PUBLIC ${volk_SOURCE_DIR})
 target_link_libraries(biwa_volk PUBLIC biwa_vulkan_headers ${CMAKE_DL_LIBS})
 
+# xxHash 0.8.3: XXH3, which src/gpu hashes textures' storage with to see whether it changed.
+# Header-only as used (XXH_INLINE_ALL), its vectors those the build's flags allow. It publishes no
+# release files.
+FetchContent_Declare(xxhash
+    GIT_REPOSITORY https://github.com/Cyan4973/xxHash.git
+    GIT_TAG v0.8.3
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR none
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+FetchContent_MakeAvailable(xxhash)
+biwa_check_commit(xxhash e626a72bc2321cd320e953a0ccf1584cad60f363)
+add_library(biwa_xxhash INTERFACE)
+target_include_directories(biwa_xxhash SYSTEM INTERFACE ${xxhash_SOURCE_DIR})
+
 # libvpx 1.17.0: the VP9 decoder, for movies (src/rt). It publishes no release files either. Its own
 # build (configure, make) is not used: third_party/libvpx builds the decoder from this source.
 FetchContent_Declare(libvpx
