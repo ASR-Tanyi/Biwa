@@ -116,6 +116,7 @@ struct TextureBacking final : Backing {
     bool storage = false;                   // has STORAGE usage: shaders use it in the GENERAL layout
     bool gpu_written = false;               // its texels are the GPU's, no longer its storage's
     std::optional<std::uint64_t> uploaded;  // the hash of its storage's bytes last uploaded
+    std::uint32_t flushes_checked = 0;      // its pool's flushes when its storage was last hashed
     ~TextureBacking() override;
 };
 

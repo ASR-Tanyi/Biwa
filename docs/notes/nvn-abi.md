@@ -75,7 +75,12 @@ overwrites its stack.
   so GPU addresses are unique (an interval map turns one into pool and offset). A buffer's address
   is its pool's address plus its offset; `nvnBufferMap` and `nvnMemoryPoolMap` give the storage's
   guest address. `nvnBufferFlushMappedRange` and `InvalidateMappedRange` (`buffer, offset, size`),
-  for CPU-cached pools, have nothing to do.
+  for CPU-cached pools, have nothing to do; flushes are only counted, for `--stats`.
+- A pool's flags say how the CPU reaches it, `CPU_NO_ACCESS` (1), `CPU_UNCACHED` (2) or `CPU_CACHED`
+  (4), and how the GPU does, `GPU_NO_ACCESS` (8), `GPU_UNCACHED` (0x10) or `GPU_CACHED` (0x20);
+  `SHADER_CODE` (0x40), `COMPRESSIBLE` (0x80) and others follow. A retail game fills a model's or a
+  texture file's memory first, then makes it a `CPU_NO_ACCESS` pool (0x21, or 0x61 with shaders):
+  every texture its opening samples is in one, and none changes after its first upload.
 - Render targets and textures the GPU writes or reads often are `VkImage`s in `DEVICE_LOCAL` memory;
   their guest storage is read back only where the game reads what the GPU wrote.
 - A texture's storage size is its block-linear size, as the GPU lays it out: rows of GOBs (64 bytes
@@ -401,5 +406,5 @@ Pending confirmation, each checked against the first game that relies on it:
   the texture's storage, which Biwa tiles as it lays the texture out; the view (or none) picks the
   level and first layer, and the region's z is a 3D texture's slice or a layer. A retail game fills
   a 3D texture this way, then calls `nvnTextureFlushTexels(texture, view, region)`, which has nothing
-  to do in Biwa (a draw uploads a texture whose storage changed). A texture the GPU has already written keeps the GPU's texels: storage
+  to do in Biwa but be counted (a draw uploads a texture whose storage changed). A texture the GPU has already written keeps the GPU's texels: storage
   written after that is not seen yet.

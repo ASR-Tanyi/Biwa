@@ -449,6 +449,16 @@ void SyncFinalize(Nvn& nvn, Address sync) {
 
 // ---- Memory pools: builder settings at 0x8 storage, 0x10 size, 0x18 flags
 
+// NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS (1), CPU_UNCACHED (2) and CPU_CACHED (4), one of which is set.
+gpu::CpuAccess CpuAccessOf(std::uint32_t flags) {
+    constexpr std::uint32_t kNoAccess = 1;
+    constexpr std::uint32_t kUncached = 2;
+    if ((flags & kNoAccess) != 0) {
+        return gpu::CpuAccess::kNone;
+    }
+    return (flags & kUncached) != 0 ? gpu::CpuAccess::kUncached : gpu::CpuAccess::kCached;
+}
+
 void MemoryPoolBuilderSetStorage(Nvn& /*nvn*/, Address builder, Address memory, std::uint64_t size) {
     Store(builder + 0x8, memory);
     Store(builder + 0x10, size);
@@ -480,8 +490,8 @@ std::int32_t MemoryPoolInitialize(Nvn& nvn, Address pool, Address builder) {
         Stop(std::format("nvnMemoryPoolInitialize: storage at {:#x} overlaps the memory pool at {:#x}",
                          settings.storage, std::prev(next)->first));
     }
-    settings.gpu =
-        std::make_shared<gpu::Pool>(std::span(static_cast<std::byte*>(sem_host(settings.storage)), settings.size));
+    settings.gpu = std::make_shared<gpu::Pool>(
+        std::span(static_cast<std::byte*>(sem_host(settings.storage)), settings.size), CpuAccessOf(settings.flags));
     by_address.emplace(settings.storage, settings.gpu);
     StateOf(nvn).Add(Kind::kMemoryPool, pool, std::move(settings));
     return 1;
@@ -553,14 +563,20 @@ std::uint64_t BufferGetSize(Nvn& nvn, Address buffer) {
     return StateOf(nvn).Get<Buffer>(Kind::kBuffer, buffer, "nvnBufferGetSize").size;
 }
 // nvnBufferFlushMappedRange and InvalidateMappedRange carry a range of a CPU-cached pool from the
-// CPU's cache to memory, and the other way: Biwa's storage is coherent.
-template <const std::string_view& kName>
-void BufferCacheRange(Nvn& nvn, Address buffer, std::int64_t /*offset*/, std::uint64_t /*size*/) {
+// CPU's cache to memory, and the other way: Biwa's storage is coherent, and flushes are only counted
+// (gpu::Pool::Flush).
+void BufferFlushMappedRange(Nvn& nvn, Address buffer, std::int64_t offset, std::uint64_t size) {
     const Lock lock(StateOf(nvn).mutex);
-    StateOf(nvn).Get<Buffer>(Kind::kBuffer, buffer, kName);
+    State& state = StateOf(nvn);
+    const Buffer& flushed = state.Get<Buffer>(Kind::kBuffer, buffer, "nvnBufferFlushMappedRange");
+    if (const auto at = state.FindPool(flushed.address + static_cast<std::uint64_t>(offset), size)) {
+        at->pool->Flush(at->offset, size);
+    }
 }
-constexpr std::string_view kBufferFlushMappedRange = "nvnBufferFlushMappedRange";
-constexpr std::string_view kBufferInvalidateMappedRange = "nvnBufferInvalidateMappedRange";
+void BufferInvalidateMappedRange(Nvn& nvn, Address buffer, std::int64_t /*offset*/, std::uint64_t /*size*/) {
+    const Lock lock(StateOf(nvn).mutex);
+    StateOf(nvn).Get<Buffer>(Kind::kBuffer, buffer, "nvnBufferInvalidateMappedRange");
+}
 
 // ---- Textures: builder settings are a TextureSettings at 0x8
 
@@ -2953,10 +2969,16 @@ void WriteTexels(Nvn& nvn, Address texture, Address view, Address region, Addres
     }
 }
 // nvnTextureFlushTexels: makes the CPU's writes of a region visible to the GPU; Biwa's storage is
-// seen as soon as it is written (a draw uploads a texture whose storage changed), so nothing to do.
+// seen as soon as it is written (a draw uploads a texture whose storage changed), so the flush, taken
+// as one of all of the texture, is only counted.
 void TextureFlushTexels(Nvn& nvn, Address texture, Address /*view*/, Address /*region*/) {
     const Lock lock(StateOf(nvn).mutex);
-    StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnTextureFlushTexels");
+    const Texture& flushed = StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnTextureFlushTexels");
+    if (const auto& storage = flushed.gpu->storage(); storage && storage->pool) {
+        storage->pool->Flush(storage->offset, storage->pitch != 0
+                                                  ? std::uint64_t{storage->pitch} * storage->layout.height
+                                                  : gpu::LayoutOf(storage->layout).size);
+    }
 }
 void TextureWriteTexels(Nvn& nvn, Address texture, Address view, Address region, Address data) {
     WriteTexels(nvn, texture, view, region, data, 0, 0, "nvnTextureWriteTexels");
@@ -3741,8 +3763,8 @@ constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnBufferMap", BufferMap),
     BIWA_NVN("nvnBufferGetAddress", BufferGetAddress),
     BIWA_NVN("nvnBufferGetSize", BufferGetSize),
-    BIWA_NVN("nvnBufferFlushMappedRange", BufferCacheRange<kBufferFlushMappedRange>),
-    BIWA_NVN("nvnBufferInvalidateMappedRange", BufferCacheRange<kBufferInvalidateMappedRange>),
+    BIWA_NVN("nvnBufferFlushMappedRange", BufferFlushMappedRange),
+    BIWA_NVN("nvnBufferInvalidateMappedRange", BufferInvalidateMappedRange),
     BIWA_NVN("nvnTextureViewSetDefaults", TextureViewSetDefaults),
     BIWA_NVN("nvnTextureViewSetLevels", TextureViewSetLevels),
     BIWA_NVN("nvnTextureViewSetLayers", TextureViewSetLayers),

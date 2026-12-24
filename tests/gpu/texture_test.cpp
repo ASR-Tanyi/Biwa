@@ -239,6 +239,41 @@ TEST_F(TextureTest, ChecksATexturesStorageOnceASubmission) {
     }
 }
 
+// What the stats tell of a texture's changes: the bytes hashed by the CPU's access to its pool, those
+// not flushed since the last look, and the changes, flushed or not. A flush elsewhere in the pool,
+// or past its end, is none of the texture's.
+TEST_F(TextureTest, CountsChangesTheGameFlushed) {
+    using biwa::gpu::CpuAccess;
+    const std::uint64_t bytes = biwa::gpu::LayoutOf(BlockLinear{.width = kSize, .height = kSize, .layers = 1}).size;
+    for (const CpuAccess access : {CpuAccess::kNone, CpuAccess::kUncached, CpuAccess::kCached}) {
+        pool_ = std::make_shared<Pool>(std::span(storage_), access);
+        const std::shared_ptr<Texture> texture = PatternTexture(kSize, kSize, 1);
+        const auto i = static_cast<std::size_t>(access);
+        const auto draw = [&] {
+            const Device::Stats before = device_->stats();
+            const biwa::Result<std::uint64_t> number = Draw(Nearest(texture));
+            EXPECT_TRUE(number) << number.error();
+            const Device::Stats after = device_->stats();
+            EXPECT_EQ(after.hashed_by_access.at(i) - before.hashed_by_access.at(i), bytes);
+            return std::array{after.hashed_unflushed - before.hashed_unflushed,
+                              after.changed.at(i) - before.changed.at(i),
+                              after.changed_flushed.at(i) - before.changed_flushed.at(i)};
+        };
+        using Seen = std::array<std::uint64_t, 3>;
+        const std::uint64_t unflushed = access == CpuAccess::kUncached ? 0 : bytes;
+        EXPECT_EQ(draw(), (Seen{0, 0, 0}));  // the first look
+        EXPECT_EQ(draw(), (Seen{unflushed, 0, 0}));
+        storage_[kTextures] ^= std::byte{1};
+        pool_->Flush(kTextures + bytes + 0x1000, 0x100);
+        pool_->Flush(storage_.size() - 0x100, 0x100000);
+        EXPECT_EQ(draw(), (Seen{unflushed, 1, 0}));
+        storage_[kTextures] ^= std::byte{1};
+        pool_->Flush(kTextures, bytes);
+        EXPECT_EQ(draw(), (Seen{0, 1, 1}));
+        EXPECT_EQ(draw(), (Seen{unflushed, 0, 0}));  // that flush was seen
+    }
+}
+
 // A linear (pitch) texture: its rows 96 bytes apart, sampled as they are, and uploaded again when
 // its storage changes; a pitch shorter than a row is refused.
 TEST_F(TextureTest, SamplesALinearTexture) {

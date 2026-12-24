@@ -547,14 +547,23 @@ TEST_F(NvnTest, StopsAtWhatItDoesNotKnowYet) {
                           kHeapRegion.base + 0x10));
 
     // Ranges of a pool: inside it, then past its end.
+    // The CPU's access to it is its flags' (CPU_UNCACHED, GPU_CACHED).
     Call("nvnMemoryPoolBuilderSetStorage", {builder, kHeapRegion.base, kPageSize});
+    Call("nvnMemoryPoolBuilderSetFlags", {builder, 0x22});
     ASSERT_EQ(Call("nvnMemoryPoolInitialize", {At(0x200), builder}), 1U);
+    EXPECT_EQ(nvn_->state().pools_by_address.at(kHeapRegion.base)->cpu_access(), biwa::gpu::CpuAccess::kUncached);
     const std::uint64_t buffer_builder = At(0x900);
     Call("nvnBufferBuilderSetDevice", {buffer_builder, device});
     Call("nvnBufferBuilderSetDefaults", {buffer_builder});
     Call("nvnBufferBuilderSetStorage", {buffer_builder, At(0x200), 0xF00, 0x100});
     EXPECT_EQ(Call("nvnBufferInitialize", {At(0x400), buffer_builder}), 1U);
+    // A flush is counted in the pool, of the range in it; one past its end is not.
     Call("nvnBufferFlushMappedRange", {At(0x400), 0, 0x100});
+    Call("nvnBufferFlushMappedRange", {At(0x400), 0x1000, 0x100});
+    const std::shared_ptr<biwa::gpu::Pool> pool = nvn_->state().pools_by_address.at(kHeapRegion.base);
+    EXPECT_EQ(pool->flushes(), 1U);
+    EXPECT_TRUE(pool->FlushedSince(0, 0xF00, 0x100));
+    EXPECT_FALSE(pool->FlushedSince(1, 0xF00, 0x100));
     Call("nvnBufferInvalidateMappedRange", {At(0x400), 0, 0x100});
     Call("nvnBufferBuilderSetStorage", {buffer_builder, At(0x200), 0xF00, 0x101});
     EXPECT_EQ(Stops("nvnBufferInitialize", {At(0x440), buffer_builder}),
@@ -1399,7 +1408,7 @@ TEST_F(NvnTest, WritesTexelsIntoTexturesStorage) {
     // 8 x 3 texels at (4, 2), packed: rows of 32 bytes.
     set_region(4, 2, 0, 8, 3, 1);
     Call("nvnTextureWriteTexels", {texture, 0, region, data});
-    Call("nvnTextureFlushTexels", {texture, 0, region});  // nothing to do: the storage is seen as written
+    Call("nvnTextureFlushTexels", {texture, 0, region});  // only counted: the storage is seen as written
     std::vector<std::uint32_t> written = texels(texture, 1);
     for (std::uint32_t y = 0; y < 8; ++y) {
         for (std::uint32_t x = 0; x < 16; ++x) {

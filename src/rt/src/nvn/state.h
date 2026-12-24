@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -250,6 +251,8 @@ class State {
         std::uint64_t offset = 0;
     };
     PoolOffset PoolAt(std::uint64_t address, std::uint64_t size, std::string_view function);
+    // The same, or none.
+    std::optional<PoolOffset> FindPool(std::uint64_t address, std::uint64_t size) const;
 
     // Each stage's driver constant buffer, the one its shaders read as constant buffer 0: Biwa's
     // own, holding what NVN's driver keeps there, the stage's storage buffers' addresses and sizes

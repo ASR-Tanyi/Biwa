@@ -249,11 +249,21 @@ struct SamplerDesc {
     auto operator<=>(const SamplerDesc&) const = default;
 };
 
+// How the game said its CPU reaches a memory pool: not at all, past its cache, or through it, when
+// what it writes reaches the GPU once it flushes it.
+enum class CpuAccess : std::uint8_t {
+    kNone,
+    kUncached,
+    kCached,
+};
+inline constexpr std::size_t kCpuAccesses = 3;
+
 // A memory pool: the game's memory, which the GPU reads and writes through a buffer of its own.
 // GPU addresses inside it resolve to (pool, offset).
 class Pool {
    public:
-    explicit Pool(std::span<std::byte> storage) : storage_(storage) {}
+    explicit Pool(std::span<std::byte> storage, CpuAccess cpu_access = CpuAccess::kCached)
+        : storage_(storage), cpu_access_(cpu_access) {}
     // A pool of `size` zero bytes of its own (the device's, as the frames it presents). One the
     // device's alone (`device_only`) starts as those zeros and is then written only by commands
     // (UpdateBuffer, shaders, copies), in the GPU's order: what the host holds is never copied to
@@ -262,6 +272,15 @@ class Pool {
         : owned_(size), storage_(owned_), device_only_(device_only) {}
     [[nodiscard]] std::span<std::byte> storage() const { return storage_; }
     [[nodiscard]] bool device_only() const { return device_only_; }
+    [[nodiscard]] CpuAccess cpu_access() const { return cpu_access_; }
+
+    // What the game flushed from its CPU's cache, for Device::Stats alone (the device sees what the
+    // game writes, flushed or not): Flush counts a flush of `size` bytes at `offset`; FlushedSince
+    // says whether any after the first `flushes` touched the 4 KiB pages that `size` bytes at
+    // `offset` lie in. Not to be called while a submission that names the pool is made.
+    void Flush(std::uint64_t offset, std::uint64_t size);
+    [[nodiscard]] std::uint32_t flushes() const { return flushes_; }
+    [[nodiscard]] bool FlushedSince(std::uint32_t flushes, std::uint64_t offset, std::uint64_t size) const;
 
     std::unique_ptr<Backing> backing;  // the device's; only the device touches it
 
@@ -269,6 +288,9 @@ class Pool {
     std::vector<std::byte> owned_;
     std::span<std::byte> storage_;
     bool device_only_ = false;
+    CpuAccess cpu_access_ = CpuAccess::kCached;
+    std::uint32_t flushes_ = 0;
+    std::vector<std::uint32_t> flushed_;  // each page's last flush (its number, from 1); empty before any
 };
 
 enum class Stage : std::uint8_t {

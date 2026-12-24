@@ -2150,12 +2150,12 @@ class Translator {
                                                             layout.size, storage.offset, pool.size()));
         }
         const std::span<const std::byte> bytes = pool.subspan(storage.offset, layout.size);
-        const std::uint64_t hash = Hash(bytes);
-        if (image.uploaded == hash) {
+        const std::optional<std::uint64_t> hash = Changed(storage, bytes, image);
+        if (!hash) {
             return {};
         }
         if (image.decoded) {
-            return UploadDecoded(desc, tiled, layout, bytes, image, hash);
+            return UploadDecoded(desc, tiled, layout, bytes, image, *hash);
         }
         std::uint64_t total = 0;
         for (const LevelLayout& level : layout.levels) {
@@ -2301,8 +2301,8 @@ class Translator {
                                                             size, storage.offset, pool.size()));
         }
         const std::span<const std::byte> bytes = pool.subspan(storage.offset, size);
-        const std::uint64_t hash = Hash(bytes);
-        if (image.uploaded == hash) {
+        const std::optional<std::uint64_t> hash = Changed(storage, bytes, image);
+        if (!hash) {
             return {};
         }
         auto staging = std::make_shared<Pool>(size);
@@ -2331,13 +2331,31 @@ class Translator {
         return {};
     }
 
-    // The hash of a texture's storage, by which a change of it is seen.
-    std::uint64_t Hash(std::span<const std::byte> bytes) {
+    // The hash of a texture's storage (`bytes`), where it is not that of what was uploaded last.
+    std::optional<std::uint64_t> Changed(const TextureStorage& storage, std::span<const std::byte> bytes,
+                                         TextureBacking& image) {
         const auto start = std::chrono::steady_clock::now();
         const std::uint64_t hash = XXH3_64bits(bytes.data(), bytes.size());
-        impl_.stats.hash_ns += static_cast<std::uint64_t>(
+        Device::Stats& stats = impl_.stats;
+        stats.hash_ns += static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
-        impl_.stats.hashed_bytes += bytes.size();
+        stats.hashed_bytes += bytes.size();
+
+        const Pool& pool = *storage.pool;
+        const auto access = static_cast<std::size_t>(pool.cpu_access());
+        const bool flushed = pool.FlushedSince(image.flushes_checked, storage.offset, bytes.size());
+        image.flushes_checked = pool.flushes();
+        stats.hashed_by_access.at(access) += bytes.size();
+        if (image.uploaded && !flushed && pool.cpu_access() != CpuAccess::kUncached) {
+            stats.hashed_unflushed += bytes.size();
+        }
+        if (image.uploaded == hash) {
+            return std::nullopt;
+        }
+        if (image.uploaded) {
+            ++stats.changed.at(access);
+            stats.changed_flushed.at(access) += flushed ? 1 : 0;
+        }
         return hash;
     }
 
