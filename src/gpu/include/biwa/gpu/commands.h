@@ -725,7 +725,7 @@ struct SetScissor {
 // The formats vertex attributes are read in. Most reach the shader as floats: 32-bit floats, 16-bit
 // floats, or normalized integers (UNORM to [0, 1], SNORM to [-1, 1]); kRgb10A2Snorm packs R, G, B
 // and A in a 32-bit word from its low bits: 10, 10, 10 and 2 bits (Vulkan's A2B10G10R10). The
-// unsigned integer ones (kR8Uint, kRg8Uint, kRgba8Uint) reach it as unsigned integers.
+// unsigned integer ones (Uint) reach it as unsigned integers.
 enum class VertexFormat : std::uint8_t {
     kFloat1,
     kFloat2,
@@ -743,12 +743,21 @@ enum class VertexFormat : std::uint8_t {
     kR8Uint,
     kRg8Uint,
     kRgba8Uint,
+    kRg8Snorm,
+    kR32Uint,
+    kRg32Uint,
+    kRgb32Uint,
+    kRgba32Uint,
 };
 constexpr InputKind InputKindOf(VertexFormat format) {
     switch (format) {
         case VertexFormat::kR8Uint:
         case VertexFormat::kRg8Uint:
         case VertexFormat::kRgba8Uint:
+        case VertexFormat::kR32Uint:
+        case VertexFormat::kRg32Uint:
+        case VertexFormat::kRgb32Uint:
+        case VertexFormat::kRgba32Uint:
             return InputKind::kUnsignedInt;
         default:
             return InputKind::kFloat;

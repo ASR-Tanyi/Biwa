@@ -144,7 +144,7 @@ TEST(PipelineCacheTest, RecordsEveryPartOfAPipelinesKey) {
                                        .streams = {{2, {.stride = 16, .divisor = 1}}}},
                             .blends = {std::nullopt, biwa::gpu::BlendFunction{}},
                             .masks = {0xF, 0xF}};
-    std::vector<PipelineKey> keys(7, plain);
+    std::vector<PipelineKey> keys(8, plain);
     keys[1].masks[1] = 0x7;
     keys[2].logic_op = biwa::gpu::LogicOp::kXor;
     keys[3].logic_op = biwa::gpu::LogicOp::kCopy;  // not the same as none: it turns blending off
@@ -154,6 +154,7 @@ TEST(PipelineCacheTest, RecordsEveryPartOfAPipelinesKey) {
     keys[5].sample_mask = 0x5;
     keys[6] = keys[4];
     keys[6].alpha_to_coverage = true;
+    keys[7].vertex.attributes[0].format = biwa::gpu::VertexFormat::kRgba32Uint;  // the last format
     for (const PipelineKey& key : keys) {
         const std::vector<std::byte> bytes = biwa::gpu::SerializeKey(key);
         EXPECT_EQ(biwa::gpu::DeserializeKey(bytes), key);

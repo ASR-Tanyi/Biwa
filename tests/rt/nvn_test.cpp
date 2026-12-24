@@ -2747,6 +2747,19 @@ TEST_F(NvnTest, RecordsIndexedDrawsAndTheirState) {
     EXPECT_EQ(Only<biwa::gpu::SetChannelMasks>(list).masks, biwa::gpu::SetChannelMasks{}.masks);  // every channel
 
     Call("nvnCommandBufferBeginRecording", {commands});
+    using biwa::gpu::VertexFormat;
+    for (const auto& [format, read] :
+         std::to_array<std::pair<std::uint64_t, VertexFormat>>({{0x0E, VertexFormat::kRg8Snorm},        // RG8SN
+                                                                {0x0B, VertexFormat::kR32Uint},         // R32UI
+                                                                {0x17, VertexFormat::kRg32Uint},        // RG32UI
+                                                                {0x23, VertexFormat::kRgb32Uint},       // RGB32UI
+                                                                {0x2F, VertexFormat::kRgba32Uint}})) {  // RGBA32UI
+        Call("nvnVertexAttribStateSetFormat", {attributes, format, 0});
+        Call("nvnCommandBufferBindVertexAttribState", {commands, 1, attributes});
+        const biwa::gpu::Command& bound =
+            nvn_->state().Get<nvn::CommandBuffer>(nvn::Kind::kCommandBuffer, commands, "test").commands.commands.back();
+        EXPECT_EQ(std::get<biwa::gpu::SetVertexAttributes>(bound).attributes.at(0).format, read) << format;
+    }
     Call("nvnVertexAttribStateSetFormat", {attributes, 0x19, 0});  // RGB8
     EXPECT_EQ(Stops("nvnCommandBufferBindVertexAttribState", {commands, 1, attributes}),
               "[nvn] nvnCommandBufferBindVertexAttribState: vertex attribute 0 in format 0x19, which Biwa does not "

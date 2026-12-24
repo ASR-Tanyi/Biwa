@@ -209,7 +209,7 @@ std::optional<PipelineKey> DeserializeKey(std::span<const std::byte> bytes) {
     for (std::size_t i = 0; ok && i < n; ++i) {
         VertexAttribute attribute;
         ok = in.Get(attribute.location) && in.Get(attribute.stream) && in.Get(attribute.offset) &&
-             in.Get(attribute.format) && Within(attribute.format, VertexFormat::kRgba8Uint);
+             in.Get(attribute.format) && Within(attribute.format, VertexFormat::kRgba32Uint);  // the last format
         key.vertex.attributes.push_back(attribute);
     }
     ok = ok && in.Count(n, 12);

@@ -161,7 +161,7 @@ colour in the uniform buffer at fragment index 0). `nvnProgramSetShaders` and
 shaders together (`biwa::shader::TranslateProgram`, docs/design/07-shaders.md) into the program;
 what the recompiler cannot translate stops there, and so do other stages. Every generic attribute
 the vertex stage reads is taken as a float one, which the draw's vertex attributes must give it; a
-draw whose attributes are integers (R8UI, RG8UI, RGBA8UI: a retail game's), or that has no attribute
+draw whose attributes are integers (R8UI, RG8UI, RGBA8UI, R32UI to RGBA32UI: a retail game's), or that has no attribute
 at a location the stage reads (which then reads (0, 0, 0, 1), as a retail game's shaders read
 locations its draws leave without one), runs the program with its vertex stage translated again for
 them, from copies of both stages' code kept for it. The
@@ -185,7 +185,7 @@ the compiler's constants, which the stage reads as constant buffer 1), is in
 Biwa's layout: the format in bits 0-11, the stream in bits 12-16, the offset in bits 17-31; format
 0 leaves the attribute off), in R32F, RG32F, RGB32F, RGBA32F, RG16F, RGBA16F, RG8, RGBA8, RG16,
 RGBA16, RG16SN, RGBA8SN or RGB10A2SN (R in the low 10 bits: Vulkan's A2B10G10R10), read as
-floats, or R8UI, RG8UI or RGBA8UI, read as unsigned integers, so far: the formats a retail game uses
+floats, or R8UI, RG8UI, RGBA8UI or R32UI to RGBA32UI, read as unsigned integers, so far: the formats a retail game uses
 (a device that does not read one from vertex buffers refuses the draw);
 `nvnCommandBufferBindVertexStreamState` binds streams 0 to n-1 (`NVNvertexStreamState`: the stride
 at 0x0, the divisor at 0x4: 0 for a vertex each stride, 1 for an instance each; more is not drawn

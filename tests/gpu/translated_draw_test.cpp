@@ -204,6 +204,11 @@ TEST_F(TranslatedDrawTest, ReadsVertexAttributesInTheirFormats) {
              Put(at, std::array<std::int8_t, 2>{static_cast<std::int8_t>(x * 127.0F),
                                                 static_cast<std::int8_t>(y * 127.0F)});
          }},
+        {VertexFormat::kRg8Snorm, 2, true,
+         [&](std::uint64_t at, float x, float y) {
+             Put(at, std::array<std::int8_t, 2>{static_cast<std::int8_t>(x * 127.0F),
+                                                static_cast<std::int8_t>(y * 127.0F)});
+         }},
         {VertexFormat::kRgb10A2Snorm, 4, true,
          [&](std::uint64_t at, float x, float y) {
              const auto ten = [](float v) {
@@ -269,10 +274,10 @@ TEST_F(TranslatedDrawTest, ReadsVertexAttributesInTheirFormats) {
     }
 }
 
-// An integer vertex attribute (RGBA8UI) reaches the vertex shader as integers: the program, translated
-// reading every attribute as floats, is translated again for it. Its vertex stage converts the
-// attribute's x (255) to a float and scales it by 1/255 into the colour's red, which the fragment
-// stage writes; without a way to translate again, such a draw is refused.
+// An integer vertex attribute (RGBA8UI, or 32-bit integers) reaches the vertex shader as integers: the program,
+// translated reading every attribute as floats, is translated again for it. Its vertex stage converts the attribute's x
+// (255) to a float and scales it by 1/255 into the colour's red, which the fragment stage writes; without a way to
+// translate again, such a draw is refused.
 TEST_F(TranslatedDrawTest, ReadsIntegerVertexAttributesAsIntegers) {
     const std::vector<std::byte> vertex =
         StageBytes(kVertexHeader, 0,
@@ -314,30 +319,34 @@ TEST_F(TranslatedDrawTest, ReadsIntegerVertexAttributesAsIntegers) {
         Put(kVertices + (std::uint64_t{12} * i), corner);
         Put(kVertices + (std::uint64_t{12} * i) + 8, std::array<std::uint8_t, 4>{255, 0, 0, 0});
     }
-    const auto drawn = [&](const std::shared_ptr<Program>& bound) {
+    const auto drawn = [&](const std::shared_ptr<Program>& bound, VertexFormat format) {
         std::vector<biwa::gpu::Command> commands = Prepared();
         commands.at(2) = BindProgram{.program = bound};
-        commands.at(6) =
-            SetVertexAttributes{.attributes = {{.location = 0, .format = VertexFormat::kFloat2},
-                                               {.location = 1, .offset = 8, .format = VertexFormat::kRgba8Uint}}};
+        commands.at(6) = SetVertexAttributes{.attributes = {{.location = 0, .format = VertexFormat::kFloat2},
+                                                            {.location = 1, .offset = 8, .format = format}}};
         commands.at(7) = SetVertexStreams{.streams = {{.stride = 12}}};
-        commands.at(8) = BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = 48};
+        commands.at(8) = BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = 60};
         commands.emplace_back(DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices});
         commands.emplace_back(DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices});
         commands.emplace_back(CopyTextureToBuffer{
             .texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback});
         return Submit(std::move(commands));
     };
-    const biwa::Result<std::uint64_t> number = drawn(program(retranslate));
-    ASSERT_TRUE(number) << number.error();
-    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
-    EXPECT_EQ(retranslated, 1);  // once, for both draws
-    for (std::uint32_t y = 0; y < kSize; ++y) {
-        for (std::uint32_t x = 0; x < kSize; ++x) {
-            EXPECT_EQ(Texel(x, y), x < kSize / 2 ? kRedTexel : kBlueTexel) << x << ", " << y;
+    // 255 as a byte, then as a 32-bit integer, whose format may read on into the next vertex.
+    for (const VertexFormat format : {VertexFormat::kRgba8Uint, VertexFormat::kR32Uint, VertexFormat::kRg32Uint,
+                                      VertexFormat::kRgb32Uint, VertexFormat::kRgba32Uint}) {
+        retranslated = 0;
+        const biwa::Result<std::uint64_t> number = drawn(program(retranslate), format);
+        ASSERT_TRUE(number) << number.error();
+        ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+        EXPECT_EQ(retranslated, 1);  // once, for both draws
+        for (std::uint32_t y = 0; y < kSize; ++y) {
+            for (std::uint32_t x = 0; x < kSize; ++x) {
+                EXPECT_EQ(Texel(x, y), x < kSize / 2 ? kRedTexel : kBlueTexel) << x << ", " << y;
+            }
         }
     }
-    const biwa::Result<std::uint64_t> refused = drawn(program({}));
+    const biwa::Result<std::uint64_t> refused = drawn(program({}), VertexFormat::kRgba8Uint);
     ASSERT_FALSE(refused);
     EXPECT_EQ(refused.error().message(), "integer vertex attributes for a vertex stage that reads floats");
 }

@@ -2601,6 +2601,16 @@ std::optional<gpu::VertexFormat> VertexFormatOf(std::uint32_t format) {
             return gpu::VertexFormat::kRg8Uint;
         case 0x27:  // NVN_FORMAT_RGBA8UI
             return gpu::VertexFormat::kRgba8Uint;
+        case 0x0E:  // NVN_FORMAT_RG8SN
+            return gpu::VertexFormat::kRg8Snorm;
+        case 0x0B:  // NVN_FORMAT_R32UI
+            return gpu::VertexFormat::kR32Uint;
+        case 0x17:  // NVN_FORMAT_RG32UI
+            return gpu::VertexFormat::kRg32Uint;
+        case 0x23:  // NVN_FORMAT_RGB32UI
+            return gpu::VertexFormat::kRgb32Uint;
+        case 0x2F:  // NVN_FORMAT_RGBA32UI
+            return gpu::VertexFormat::kRgba32Uint;
         default:
             return std::nullopt;
     }
