@@ -388,8 +388,8 @@ TEST(FunctionsTest, BoundsATableByTheIndexsMask) {
     EXPECT_EQ(tables[0].targets, (std::vector<std::uint64_t>{0x1C, 0x24, 0x2C, 0x34}));
 }
 
-// Only a low-bit mask of at most 256 entries bounds a table, and only when nothing branches past
-// it to the load, all its targets in the function's code; otherwise the BR stays indirect.
+// Only a low-bit mask of at most 256 entries bounds a table, all its targets in the function's code;
+// otherwise the BR stays indirect.
 TEST(FunctionsTest, BoundsByAMaskOnlyWhenItSurelyHolds) {
     const auto with = [](std::uint64_t at, std::uint32_t word) {
         Module module = MaskedTableModule();
@@ -399,13 +399,80 @@ TEST(FunctionsTest, BoundsByAMaskOnlyWhenItSurelyHolds) {
     EXPECT_TRUE(MaskedTables(with(0x00, 0x121F0408)).empty());  // and w8, w0, #6: not the low bits
     EXPECT_TRUE(MaskedTables(with(0x00, 0x12002008)).empty());  // and w8, w0, #0x1ff: 512 entries
     EXPECT_TRUE(MaskedTables(with(0x00, 0x12000409)).empty());  // and w9, w0, #3: not the index
-    EXPECT_TRUE(MaskedTables(with(0x18, 0x17FFFFFD)).empty());  // b 0x0c: reaches the load unmasked
     Module outside = MaskedTableModule();
     outside.image[0x1001] = std::byte{0xFF};  // 0x1c + 0x3fc: past .text
     EXPECT_TRUE(MaskedTables(outside).empty());
     Module other = MaskedTableModule();
     other.fdes = {{0x00, 0x2C, 0}, {0x2C, 0x10, 0}};  // the last two targets in another function
     EXPECT_TRUE(MaskedTables(other).empty());
+}
+
+// The bits an index was taken from bound it as a mask does: a UBFX's, or a shift's of a loaded byte.
+TEST(FunctionsTest, BoundsATableByTheFieldItsIndexIs) {
+    const auto with = [](const std::vector<std::pair<std::uint64_t, std::uint32_t>>& code) {
+        Module module = MaskedTableModule();
+        for (const auto& [at, word] : code) {
+            std::memcpy(&module.image[at], &word, 4);
+        }
+        return MaskedTables(module);
+    };
+    const std::vector<std::uint64_t> targets = {0x1C, 0x24, 0x2C, 0x34};
+    EXPECT_EQ(with({{0x00, 0x53061C08}}),  // ubfx w8, w0, #6, #2
+              (std::vector<JumpTable>{{0x14, 0x1000, 0x1C, 1, false, 2, 4, targets}}));
+    EXPECT_TRUE(with({{0x00, 0x53057C08}}).empty());  // lsr w8, w0, #5: 27 bits
+    EXPECT_TRUE(with({{0x00, 0x531E7408}}).empty());  // lsl w8, w0, #2
+    std::vector<std::pair<std::uint64_t, std::uint32_t>> byte = {
+        {0x00, 0x39400008},  // ldrb w8, [x0]
+        {0x04, 0x53067D08},  // lsr w8, w8, #6: two bits left
+        {0x08, 0x10007FC9},  // adr x9, 0x1000
+        {0x0C, 0x1000008A},  // adr x10, 0x1c
+        {0x10, 0x3868692B},  // ldrb w11, [x9, x8]
+        {0x14, 0x8B0B094A},  // add x10, x10, x11, lsl #2
+        {0x18, 0xD61F0140},  // br x10
+    };
+    EXPECT_EQ(with(byte), (std::vector<JumpTable>{{0x18, 0x1000, 0x1C, 1, false, 2, 4, targets}}));
+    byte[0].second = 0x2A0003E8;  // mov w8, w0: 26 bits left
+    EXPECT_TRUE(with(byte).empty());
+}
+
+// A table's code the compiler moved away from its bounds check, past another check: the descent's
+// path to it has the check, wherever it lies.
+TEST(FunctionsTest, BoundsATableAlongThePathToIt) {
+    const std::vector<std::pair<std::uint64_t, std::uint32_t>> code = {
+        {0x00, 0x71000C1F},  // f: cmp w0, #3
+        {0x04, 0x54000148},  // b.hi 0x2c
+        {0x08, 0x2A0003E8},  // mov w8, w0
+        {0x0C, 0x34000041},  // cbz w1, 0x14: checks something else
+        {0x10, 0xD503201F},  // nop
+        {0x14, 0x14000009},  // b 0x38: to the table's code
+        {0x18, 0x52800020},  // mov w0, #1
+        {0x1C, 0xD65F03C0},  // ret
+        {0x20, 0x52800040},  // mov w0, #2
+        {0x24, 0xD65F03C0},  // ret
+        {0x28, 0xD503201F},  // nop
+        {0x2C, 0x7100043F},  // cmp w1, #1
+        {0x30, 0x54FFFF60},  // b.eq 0x1c
+        {0x34, 0xD65F03C0},  // ret
+        {0x38, 0x10007E49},  // adr x9, 0x1000
+        {0x3C, 0x10FFFEEA},  // adr x10, 0x18
+        {0x40, 0x3868692B},  // ldrb w11, [x9, x8]
+        {0x44, 0x8B0B094A},  // add x10, x10, x11, lsl #2
+        {0x48, 0xD61F0140},  // br x10
+    };
+    Module module;
+    module.image.resize(0x1100);
+    module.text = {0, 0x100};
+    module.rodata = {0x1000, 0x1100};
+    for (const auto& [at, word] : code) {
+        std::memcpy(&module.image[at], &word, 4);
+    }
+    module.image[0x1001] = std::byte{2};
+    module.image[0x1002] = std::byte{4};
+    module.fdes = {{0x00, 0x4C, 0}};
+    EXPECT_EQ(MaskedTables(module), (std::vector<JumpTable>{{0x48, 0x1000, 0x18, 1, false, 2, 4, {0x18, 0x20, 0x28}}}));
+    const std::uint32_t nop = 0xD503201F;
+    std::memcpy(&module.image[0x00], &nop, 4);  // without its check
+    EXPECT_TRUE(MaskedTables(module).empty());
 }
 
 // Ignored ranges are data: no entries there, and the code before them stops where they start.

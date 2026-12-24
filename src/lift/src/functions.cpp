@@ -27,7 +27,7 @@ constexpr std::size_t kMaxInstructions = std::size_t{1} << 20;
 
 // How many instructions a backward slice from a BR looks at, at most (tables' addresses are
 // often set up well before the dispatch, outside a loop).
-constexpr std::uint64_t kSliceLength = 256;
+constexpr std::uint64_t kSliceLength = 1024;
 
 // The most entries a table bounded by a low-bit mask alone (no CMP) may have: a byte's values.
 // Clang bounds a switch over all values of a masked field (`switch (x & 3)`) by the AND alone.
@@ -183,15 +183,6 @@ class Code {
         return value;
     }
 
-    // Where a backward slice from `address` stops: the start of its FDE, or kSliceLength
-    // instructions back (not before .text).
-    [[nodiscard]] std::uint64_t SliceStart(std::uint64_t address) const {
-        const std::size_t fde = FdeOf(address);
-        const std::uint64_t floor = fde != module_.fdes.size() ? module_.fdes[fde].begin : module_.text.begin;
-        const std::uint64_t back = address - std::min<std::uint64_t>(address, 4 * kSliceLength);
-        return std::max(floor, back);
-    }
-
     // Whether `address` lies inside an FDE, past its start: a label of that function.
     [[nodiscard]] bool IsInsideFde(std::uint64_t address) const {
         const std::size_t fde = FdeOf(address);
@@ -220,29 +211,6 @@ class Code {
         return module_.fdes[fde].landing_pads;
     }
 
-    // Whether a direct branch (B, B.cond, CBZ, CBNZ, TBZ, TBNZ) in the FDE `at` lies in lands in
-    // (from, to]: code that reaches the instructions after `from` without running it. Also when
-    // `at` is in no FDE, which leaves nothing to scan.
-    [[nodiscard]] bool BranchesInto(std::uint64_t at, std::uint64_t from, std::uint64_t to) const {
-        const std::size_t fde = FdeOf(at);
-        if (fde == module_.fdes.size()) {
-            return true;
-        }
-        const Fde& range = module_.fdes[fde];
-        for (std::uint64_t a = range.begin; a < range.begin + range.size; a += 4) {
-            if (!Contains(a)) {
-                continue;
-            }
-            const std::uint32_t word = Word(a);
-            const Instruction insn = Classify(a64::Decode(word), word, a);
-            if ((insn.flow == Flow::kBranch || insn.flow == Flow::kConditional) && insn.target > from &&
-                insn.target <= to) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     [[nodiscard]] const Module& module() const { return module_; }
 
    private:
@@ -257,6 +225,7 @@ struct Insn {
     std::uint64_t at = 0;
     std::uint32_t word = 0;
     std::optional<Op> op;
+    bool taken = false;  // a conditional branch the slice goes on from at its target
 
     [[nodiscard]] unsigned Rd() const { return word & 31; }
     [[nodiscard]] unsigned Rn() const { return (word >> 5) & 31; }
@@ -493,9 +462,6 @@ Root Trace(const std::vector<Insn>& slice, std::size_t before, unsigned reg) {
     return root;
 }
 
-// The number of table entries the bounds check before slice[load] allows: a CMP with an
-// immediate of the index register (or of one it was copied or masked from), then a B.cond that
-// leaves the table code for larger indices.
 // The index of the last slice instruction before slice[before] that `match` accepts.
 template <class Match>
 std::optional<std::size_t> Last(const std::vector<Insn>& slice, std::size_t before, Match match) {
@@ -507,22 +473,19 @@ std::optional<std::size_t> Last(const std::vector<Insn>& slice, std::size_t befo
     return std::nullopt;
 }
 
-std::optional<std::uint64_t> Bound(const std::vector<Insn>& slice, std::size_t load, unsigned index) {
-    const std::optional<std::size_t> b = Last(slice, load, [](const Insn& i) { return i.op == Op::B_cond; });
-    if (!b) {
-        return std::nullopt;
-    }
-    const Insn& branch = slice[*b];
+// The number of table entries the bounds check that ends in slice[b], a B.cond, allows: a CMP with
+// an immediate of the index register (or of one it was copied or masked from), then the branch
+// that leaves the table code for larger indices.
+std::optional<std::uint64_t> BoundBy(const std::vector<Insn>& slice, std::size_t b, std::size_t load, unsigned index) {
+    const Insn& branch = slice[b];
     const unsigned cond = branch.word & 15;
-    const std::uint64_t target = Target(branch.at, branch.word, 5, 19);
-    const bool into_table = target > branch.at && target <= slice[load].at;
     std::uint64_t extra = 0;
-    if ((cond == 8 && !into_table) || (cond == 9 && into_table)) {  // HI leaves it, or LS enters it
+    if ((cond == 8 && !branch.taken) || (cond == 9 && branch.taken)) {  // HI leaves it, or LS enters it
         extra = 1;
-    } else if (!((cond == 2 && !into_table) || (cond == 3 && into_table))) {  // HS leaves, LO enters
+    } else if (!((cond == 2 && !branch.taken) || (cond == 3 && branch.taken))) {  // HS leaves, LO enters
         return std::nullopt;
     }
-    const std::optional<std::size_t> c = Last(slice, *b, SetsFlags);
+    const std::optional<std::size_t> c = Last(slice, b, SetsFlags);
     if (!c || slice[*c].op != Op::SUBS_imm || slice[*c].Rd() != 31) {
         return std::nullopt;
     }
@@ -548,38 +511,59 @@ std::optional<std::uint64_t> Bound(const std::vector<Insn>& slice, std::size_t l
     return imm + extra;
 }
 
-// A table bounded by a mask alone: the index is a low-bit AND (or UBFM #0) of another value, with
-// no CMP, so 2^k entries. Only a contiguous low-bit mask of at most kMaxMaskedEntries entries
-// counts. The count, and the slice index of the mask's instruction (which must run before the
-// load on every path: MatchJumpTable checks that nothing branches past it).
-struct MaskedBound {
-    std::uint64_t count = 0;
-    std::size_t mask = 0;
-};
+// The bound of the last check of the index before slice[load], past branches that check something else.
+std::optional<std::uint64_t> Bound(const std::vector<Insn>& slice, std::size_t load, unsigned index) {
+    std::size_t before = load;
+    while (const std::optional<std::size_t> b = Last(slice, before, [](const Insn& i) { return i.op == Op::B_cond; })) {
+        if (const std::optional<std::uint64_t> bound = BoundBy(slice, *b, load, index)) {
+            return bound;
+        }
+        before = *b;
+    }
+    return std::nullopt;
+}
 
-std::optional<MaskedBound> MaskBound(const std::vector<Insn>& slice, std::size_t load, unsigned index) {
+// The entries of a table bounded by its index's bits alone, with no CMP: k bits of another value,
+// kept by an AND (or UBFM #0) or taken out by a shift or a UBFX (of a loaded byte, those of its 8
+// bits left), so 2^k entries, at most kMaxMaskedEntries.
+std::optional<std::uint64_t> MaskBound(const std::vector<Insn>& slice, std::size_t load, unsigned index) {
     if (index == 31) {
         return std::nullopt;  // XZR: no table index
     }
     const Root root = Trace(slice, load, index);
+    std::uint64_t mask = root.mask;
     if (!root.masked_at) {
-        return std::nullopt;
+        if (!root.writer || slice[*root.writer].op != Op::UBFM) {
+            return std::nullopt;
+        }
+        const Insn& field = slice[*root.writer];
+        const unsigned low = (field.word >> 16) & 0x3F;
+        const unsigned high = (field.word >> 10) & 0x3F;
+        if (high < low) {
+            return std::nullopt;  // moved up, not taken out
+        }
+        unsigned bits = high - low + 1;
+        const std::optional<std::size_t> source = Writer(slice, *root.writer, field.Rn());
+        if (source && slice[*source].op == Op::STRx_LDRx_imm_2 && (slice[*source].word >> 30) == 0 &&
+            ((slice[*source].word >> 22) & 3) == 1 && low < 8) {
+            bits = std::min(bits, 8 - low);
+        }
+        if (bits >= 64) {
+            return std::nullopt;
+        }
+        mask &= (std::uint64_t{1} << bits) - 1;
     }
-    const std::uint64_t mask = root.mask;
     if ((mask & (mask + 1)) != 0 || mask >= kMaxMaskedEntries) {
         return std::nullopt;
     }
-    return MaskedBound{.count = mask + 1, .mask = *root.masked_at};
+    return mask + 1;
 }
 
-// The jump table behind the BR at `at`, by a backward slice over Clang's patterns: a target
-// computed as base + (entry << shift) from an entry loaded from table + index * size.
-std::optional<JumpTable> MatchJumpTable(const Code& code, std::uint64_t at) {
-    std::vector<Insn> slice;
-    for (std::uint64_t a = code.SliceStart(at); a <= at; a += 4) {
-        const std::uint32_t word = code.Word(a);
-        slice.push_back({.at = a, .word = word, .op = a64::Decode(word)});
-    }
+// The jump table behind the BR that ends `slice` (the code the descent went through to it), by
+// Clang's patterns: a target computed as base + (entry << shift) from an entry loaded from
+// table + index * size.
+std::optional<JumpTable> MatchJumpTable(const Code& code, const std::vector<Insn>& slice) {
+    const std::uint64_t at = slice.back().at;
     const std::size_t br = slice.size() - 1;
     const std::optional<std::size_t> add = Writer(slice, br, slice[br].Rn());
     if (!add || (slice[*add].word >> 31) == 0) {
@@ -621,11 +605,7 @@ std::optional<JumpTable> MatchJumpTable(const Code& code, std::uint64_t at) {
         const std::optional<std::uint64_t> base = Constant(slice, *add, base_reg);
         std::optional<std::uint64_t> count = Bound(slice, *load, ldr.Rm());
         if (!count) {
-            // No CMP: a mask may bound it, when no branch lands between the mask and the BR.
-            const std::optional<MaskedBound> masked = MaskBound(slice, *load, ldr.Rm());
-            if (masked && !code.BranchesInto(at, slice[masked->mask].at, at)) {
-                count = masked->count;
-            }
+            count = MaskBound(slice, *load, ldr.Rm());  // no CMP: a mask may bound it
         }
         if (!table || !base || !count || *count == 0 || *count > 0x10000) {
             continue;
@@ -708,18 +688,51 @@ Function Build(const Code& code, std::uint64_t entry, const std::map<std::uint64
     std::map<std::uint64_t, Instruction> seen;
     std::vector<JumpTable> tables;
     std::set<std::uint64_t> leaders{entry};
-    std::vector<std::uint64_t> work{entry};
+    // Where runs of code to follow start, and the branch each was found by: the entry and landing
+    // pads by none (their own address).
+    struct Run {
+        std::uint64_t at = 0;
+        std::uint64_t from = 0;
+    };
+    std::vector<Run> work{{.at = entry, .from = entry}};
+    std::map<std::uint64_t, std::uint64_t> found_by;  // the runs followed: `from`, by `at`
+    // The code the descent went through to reach the BR at `at`, at most kSliceLength
+    // instructions of it: what bounds a jump table's index may lie anywhere in the function, as the
+    // compiler moves a table's code away from its check.
+    const auto path_to = [&](std::uint64_t at) {
+        std::vector<Insn> path;
+        bool taken = false;
+        while (path.size() < kSliceLength) {
+            const std::uint32_t word = code.Word(at);
+            path.push_back({.at = at, .word = word, .op = a64::Decode(word), .taken = taken});
+            const auto run = found_by.find(at);
+            if (run == found_by.end()) {
+                taken = false;
+                at -= 4;
+            } else if (run->second != at) {
+                taken = run->second + 4 != at;
+                at = run->second;
+            } else {
+                break;
+            }
+        }
+        std::ranges::reverse(path);
+        return path;
+    };
     // Landing pads: only the unwinder goes there, so nothing else would lead the descent to them.
     std::set<std::uint64_t> resume_sites;
     for (const std::uint64_t pad : code.LandingPads(entry)) {
         if (code.Contains(pad)) {
             resume_sites.insert(pad);
             leaders.insert(pad);
-            work.push_back(pad);
+            work.push_back({.at = pad, .from = pad});
         }
     }
     while (!work.empty() && seen.size() < kMaxInstructions) {
-        std::uint64_t at = work.back();
+        std::uint64_t at = work.back().at;
+        if (!seen.contains(at)) {
+            found_by.emplace(at, work.back().from);
+        }
         work.pop_back();
         // ADRP results along this run, for X0..X30, until something may write their register;
         // `tracked` has a bit for each page held.
@@ -756,7 +769,7 @@ Function Build(const Code& code, std::uint64_t entry, const std::map<std::uint64
                 std::optional<JumpTable> table = code.GivenTable(at);
                 const std::optional<std::uint64_t> slot = table ? std::nullopt : MatchPlt(code, at);
                 if (!table && !slot) {
-                    table = MatchJumpTable(code, at);
+                    table = MatchJumpTable(code, path_to(at));
                 }
                 if (slot) {
                     instruction = {.flow = Flow::kImport, .target = *slot};
@@ -764,7 +777,7 @@ Function Build(const Code& code, std::uint64_t entry, const std::map<std::uint64
                     instruction = {.flow = Flow::kJumpTable, .target = table->table};
                     for (const std::uint64_t target : table->targets) {
                         leaders.insert(target);
-                        work.push_back(target);
+                        work.push_back({.at = target, .from = at});
                     }
                     tables.push_back(std::move(*table));
                 }
@@ -784,7 +797,7 @@ Function Build(const Code& code, std::uint64_t entry, const std::map<std::uint64
             if ((instruction.flow == Flow::kBranch || instruction.flow == Flow::kConditional) &&
                 code.Contains(instruction.target)) {
                 leaders.insert(instruction.target);
-                work.push_back(instruction.target);
+                work.push_back({.at = instruction.target, .from = at});
             }
             if (EndsBlock(instruction.flow) && instruction.flow != Flow::kConditional) {
                 break;
@@ -795,7 +808,7 @@ Function Build(const Code& code, std::uint64_t entry, const std::map<std::uint64
             at += 4;
             if (instruction.flow == Flow::kConditional) {
                 leaders.insert(at);
-                work.push_back(at);
+                work.push_back({.at = at, .from = at - 4});
                 break;
             }
         }
