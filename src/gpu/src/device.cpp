@@ -73,6 +73,10 @@ struct Candidate {
     bool indirect_instance = false;  // drawIndirectFirstInstance
     bool logic_ops = false;          // logicOp
     bool independent_blend = false;  // independentBlend
+    // What translated shaders that read storage buffers ask for (docs/design/07-shaders.md):
+    bool variable_pointers = false;  // variablePointersStorageBuffer
+    bool vertex_storage = false;     // vertexPipelineStoresAndAtomics
+    bool fragment_storage = false;   // fragmentStoresAndAtomics
     FloatControls float_controls;
     // VK_EXT_external_memory_host's alignment of the host memory it imports (0: no such extension)
     VkDeviceSize host_import_alignment = 0;
@@ -135,6 +139,9 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device, VkSurface
     candidate.indirect_instance = features.features.drawIndirectFirstInstance == VK_TRUE;
     candidate.logic_ops = features.features.logicOp == VK_TRUE;
     candidate.independent_blend = features.features.independentBlend == VK_TRUE;
+    candidate.variable_pointers = features11.variablePointersStorageBuffer == VK_TRUE;
+    candidate.vertex_storage = features.features.vertexPipelineStoresAndAtomics == VK_TRUE;
+    candidate.fragment_storage = features.features.fragmentStoresAndAtomics == VK_TRUE;
     // Translated shaders declare ImageGatherExtended whatever they do (yuzu's recompiler).
     if (features.features.shaderImageGatherExtended == VK_FALSE) {
         return std::unexpected("no shaderImageGatherExtended");
@@ -495,7 +502,9 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
                                              .queueFamilyIndex = best->queue_family,
                                              .queueCount = 1,
                                              .pQueuePriorities = &priority};
+    // (Vulkan 1.3 devices all demote: how translated shaders discard fragments.)
     VkPhysicalDeviceVulkan13Features features13{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+                                                .shaderDemoteToHelperInvocation = VK_TRUE,
                                                 .synchronization2 = VK_TRUE,
                                                 .dynamicRendering = VK_TRUE};
     VkPhysicalDeviceVulkan12Features features12{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
@@ -505,9 +514,11 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
                                                 .timelineSemaphore = VK_TRUE};
     // Robust buffer access: a game's draw that reads past its vertex or uniform buffers reads
     // zeros or bytes inside them, not other memory (every Vulkan device supports it).
-    VkPhysicalDeviceVulkan11Features features11{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
-                                                .pNext = &features12,
-                                                .shaderDrawParameters = VK_TRUE};
+    VkPhysicalDeviceVulkan11Features features11{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
+        .pNext = &features12,
+        .variablePointersStorageBuffer = best->variable_pointers ? VK_TRUE : VK_FALSE,
+        .shaderDrawParameters = VK_TRUE};
     const VkPhysicalDeviceFeatures2 features{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
         .pNext = &features11,
@@ -519,6 +530,8 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
                      .depthBiasClamp = best->depth_bias_clamp ? VK_TRUE : VK_FALSE,
                      .samplerAnisotropy = best->anisotropy ? VK_TRUE : VK_FALSE,
                      .textureCompressionBC = best->bc ? VK_TRUE : VK_FALSE,
+                     .vertexPipelineStoresAndAtomics = best->vertex_storage ? VK_TRUE : VK_FALSE,
+                     .fragmentStoresAndAtomics = best->fragment_storage ? VK_TRUE : VK_FALSE,
                      .shaderImageGatherExtended = VK_TRUE,
                      .shaderStorageImageWriteWithoutFormat = best->storage_images ? VK_TRUE : VK_FALSE,
                      .shaderInt64 = VK_TRUE}};

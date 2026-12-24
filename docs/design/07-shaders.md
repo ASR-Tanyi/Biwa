@@ -97,7 +97,11 @@ device's own behaviour). The rest of the profile is fixed: among it, 64-bit inte
 they are (a retail game's shaders convert floats to them and pack register pairs into them), so the
 device needs `shaderInt64`; the console's instance IDs, which count from 0 whatever the draw's
 first instance, are Vulkan's instance index less the base instance, so the device needs
-`shaderDrawParameters`; and the warp is read through the subgroup (votes, ballots, lane masks
+`shaderDrawParameters`; storage buffers in vertex and fragment stages ask for
+`vertexPipelineStoresAndAtomics` and `fragmentStoresAndAtomics` even where they are only read, and the
+functions 64-bit loads, atomics and stores of bytes go through for `variablePointersStorageBuffer`,
+each enabled where the device has it; discarded fragments are demoted
+(`shaderDemoteToHelperInvocation`, which every Vulkan 1.3 device has); and the warp is read through the subgroup (votes, ballots, lane masks
 and shuffles, which the device must have in fragment and compute stages), which may be wider than the console's 32
 threads (the recompiler takes each 32-thread part of it as a warp) but where it is narrower (a
 software device of 4 or 8) a vote or shuffle sees fewer threads than on the console.

@@ -342,6 +342,65 @@ TEST_F(TranslatedDrawTest, ReadsIntegerVertexAttributesAsIntegers) {
     EXPECT_EQ(refused.error().message(), "integer vertex attributes for a vertex stage that reads floats");
 }
 
+// Storage buffers in both stages: the vertex stage passes on the red it reads from its storage buffer 0,
+// the fragment stage reads green from its own. A program whose fragment stage discards draws nothing.
+TEST_F(TranslatedDrawTest, ReadsStorageBuffersAndDiscardsFragments) {
+    constexpr std::uint64_t kDriver = 0x900;  // constant buffer 0: the storage buffers' addresses and sizes
+    constexpr std::uint64_t kStorage = 0x880;
+    constexpr std::uint64_t kAddress = 0x7'0000'0000;
+    ASSERT_EQ(kDriver % device_->uniform_alignment(), 0U);
+    Put(kStorage, std::array<float, 2>{1.0F, 1.0F});
+    for (const std::uint64_t entry : {0x110U, 0x510U}) {  // the vertex stage's buffer 0, the fragment stage's
+        Put(kDriver + entry, std::array<std::uint64_t, 2>{kAddress, 0x10});
+    }
+    const std::vector<std::byte> vertex =
+        StageBytes(kVertexHeader, 0,
+                   {Ald(0, 0x80, 2), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), MovCbuf(8, 0, 0x110), MovCbuf(9, 0, 0x114),
+                    Ldg(4, 8, 0), Mov32i(5, 0), Mov32i(6, 0), Mov32i(7, 0), AstPosition(0), Ast(4, 0x80), kExit});
+    const auto program = [&](bool discards) {
+        std::vector<std::uint64_t> code = {Ipa(0, 0x80), MovCbuf(8, 0, 0x510), MovCbuf(9, 0, 0x514),
+                                           Ldg(1, 8, 4), Mov32i(2, 0),         Mov32i(3, Bits(1.0F))};
+        if (discards) {
+            code.push_back(kKil);
+        }
+        code.push_back(kExit);
+        const std::vector<std::byte> fragment = StageBytes(kFragmentHeader, 0xF, code);
+        std::array<biwa::shader::StageCode, 2> codes = {
+            biwa::shader::StageCode{.stage = biwa::shader::Stage::kVertex, .bytes = vertex},
+            biwa::shader::StageCode{.stage = biwa::shader::Stage::kFragment, .bytes = fragment}};
+        codes[0].inputs[0] = biwa::shader::InputType::kFloat;
+        const biwa::Result<std::vector<biwa::shader::Translated>> translated = biwa::shader::TranslateProgram(codes);
+        EXPECT_TRUE(translated) << translated.error();
+        const auto stage = [&](const biwa::shader::Translated& from) {
+            return biwa::gpu::TranslatedStage{.spirv = from.spirv,
+                                              .storage = {{.index = 0, .binding = from.storage_buffers.at(0).binding}},
+                                              .constants = {{.binding = from.constant_buffers.at(0).binding,
+                                                             .pool = pool_,
+                                                             .offset = kDriver,
+                                                             .size = 0x600}},
+                                              .inputs = from.inputs};
+        };
+        return translated ? std::make_shared<Program>(stage(translated->at(0)), stage(translated->at(1))) : nullptr;
+    };
+    for (const bool discards : {false, true}) {
+        std::vector<biwa::gpu::Command> commands = Prepared();
+        commands.at(2) = BindProgram{.program = program(discards)};
+        for (const biwa::gpu::Stage stage : {biwa::gpu::Stage::kVertex, biwa::gpu::Stage::kFragment}) {
+            commands.emplace_back(biwa::gpu::BindStorageBuffer{
+                .stage = stage, .index = 0, .pool = pool_, .offset = kStorage, .size = 0x10});
+        }
+        commands.emplace_back(
+            DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices, .base_vertex = 1});
+        commands.emplace_back(CopyTextureToBuffer{
+            .texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback});
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        ASSERT_TRUE(number) << number.error();
+        ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+        EXPECT_EQ(Texel(0, 0), discards ? kBlueTexel : 0xFF00'FFFFU);
+        EXPECT_EQ(Texel(kSize - 1, 0), kBlueTexel);
+    }
+}
+
 // The alpha test: a fragment is kept where its alpha (here the constants', 0.5) compares with the
 // reference as the colour state says. The program is translated again once for each function and
 // reference, and drawn as it is where there is no test.
