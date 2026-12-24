@@ -297,6 +297,37 @@ TEST_F(ComputeTest, ReadsAUniformBufferAsGlobalMemory) {
     EXPECT_EQ(Word(kUniform + 8), 0x0BAD'CAFEU);  // read, not written back
 }
 
+// Bytes and halves of words stored leave the rest of their words, and a byte is loaded alone.
+TEST_F(ComputeTest, StoresPartsOfWords) {
+    const std::vector<std::byte> code =
+        StageBytes(0, 0,
+                   {MovCbuf(0, 0, 0x310), MovCbuf(1, 0, 0x314), Mov32i(2, 0xAB), OfSize(Stg(2, 0, 1), kUnsignedByte),
+                    Mov32i(2, 0xCDEF), OfSize(Stg(2, 0, 6), kUnsignedShort), OfSize(Ldg(2, 0, 3), kUnsignedByte),
+                    OfSize(Stg(2, 0, 8), kUnsignedByte), kExit});
+    const biwa::Result<biwa::shader::Translated> translated =
+        biwa::shader::Translate({.stage = biwa::shader::Stage::kCompute, .bytes = code, .code_offset = 0x80});
+    ASSERT_TRUE(translated) << translated.error();
+    const auto program = std::make_shared<Program>(biwa::gpu::TranslatedStage{
+        .spirv = translated->spirv,
+        .uniforms = {{.index = 0, .binding = translated->constant_buffers[0].binding}},
+        .storage = {{.index = 0, .binding = translated->storage_buffers[0].binding, .written = true}}});
+    std::memcpy(storage_.data() + kDriver + 0x310, &kAddress, 8);
+    const std::uint32_t size = 0x10;
+    std::memcpy(storage_.data() + kDriver + 0x318, &size, 4);
+    const std::array<std::uint32_t, 3> words = {0x1122'3344, 0x5566'7788, 0};
+    std::memcpy(storage_.data() + kStorage, words.data(), sizeof words);
+    const biwa::Result<std::uint64_t> number = Submit(
+        {BindProgram{.program = program},
+         BindUniformBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kDriver, .size = 0x400},
+         BindStorageBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kStorage, .size = size},
+         Dispatch{}});
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Word(kStorage), 0x1122'AB44U);
+    EXPECT_EQ(Word(kStorage + 4), 0xCDEF'7788U);
+    EXPECT_EQ(Word(kStorage + 8), 0x11U);
+}
+
 // A storage buffer the program reads where none is bound reads zeros (as the console's driver leaves
 // its entry with no address): storage buffer 0, unbound, copied into storage buffer 1.
 TEST_F(ComputeTest, ReadsZerosWhereNoStorageBufferIsBound) {

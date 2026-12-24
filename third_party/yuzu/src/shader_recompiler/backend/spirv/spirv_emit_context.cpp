@@ -1215,8 +1215,13 @@ void EmitContext::DefineStorageBuffers(const Info& info, u32& binding) {
     }
     AddExtension("SPV_KHR_storage_buffer_storage_class");
 
-    const IR::Type used_types{profile.support_descriptor_aliasing ? info.used_storage_buffer_types
-                                                                  : IR::Type::U32};
+    IR::Type used_types{profile.support_descriptor_aliasing ? info.used_storage_buffer_types
+                                                            : IR::Type::U32};
+    // Bytes and shorts the profile has no types for are loaded and stored as parts of words.
+    if ((!profile.support_int8 && True(used_types & IR::Type::U8)) ||
+        (!profile.support_int16 && True(used_types & IR::Type::U16))) {
+        used_types |= IR::Type::U32;
+    }
     if (profile.support_int8 && True(used_types & IR::Type::U8)) {
         DefineSsbos(*this, storage_types.U8, &StorageDefinitions::U8, info, binding, U8,
                     sizeof(u8));
@@ -1440,6 +1445,12 @@ void EmitContext::DefineInputs(const IR::Program& program) {
         subgroup_mask_le = DefineInput(*this, U32[4], false, spv::BuiltIn::SubgroupLeMaskKHR);
         subgroup_mask_gt = DefineInput(*this, U32[4], false, spv::BuiltIn::SubgroupGtMaskKHR);
         subgroup_mask_ge = DefineInput(*this, U32[4], false, spv::BuiltIn::SubgroupGeMaskKHR);
+        if (stage == Stage::Fragment) {
+            for (const Id mask : {subgroup_mask_eq, subgroup_mask_lt, subgroup_mask_le,
+                                  subgroup_mask_gt, subgroup_mask_ge}) {
+                Decorate(mask, spv::Decoration::Flat);
+            }
+        }
     }
     if (info.uses_fswzadd || info.uses_subgroup_invocation_id || info.uses_subgroup_shuffles ||
         (profile.warp_size_potentially_larger_than_guest &&

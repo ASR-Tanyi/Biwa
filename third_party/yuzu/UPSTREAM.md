@@ -237,6 +237,11 @@ change listed below.
   (`SubgroupEqMask` and the others) declares `GroupNonUniformBallot`, as their built-ins need it.
   Upstream only votes, invocation IDs and shuffles declare it, so a stage reading only the masks
   (S2R SR_EQMASK) was invalid SPIR-V.
+- `shader_recompiler/backend/spirv/spirv_emit_context.cpp`: a fragment stage's lane masks are `Flat`,
+  as Vulkan asks of its integer inputs (upstream decorates the invocation ID only).
+- The same file: a stage that loads or stores only bytes or shorts in storage buffers declares the
+  buffers as words where the profile has no such types, as the loads and stores then use them.
+  Upstream declares the sizes used only, so those shaders were invalid SPIR-V.
 - Sampled textures in an unsigned integer format: `shader_info.h`'s `TextureDescriptor` and
   `backend/spirv/spirv_emit_context.h`'s `TextureDefinition` gain `is_integer`, which
   `ir_opt/texture_pass.cpp` sets from `Environment::IsTexturePixelFormatInteger` (upstream asks it for

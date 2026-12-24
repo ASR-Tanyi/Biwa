@@ -183,6 +183,18 @@ TEST(TranslateTest, TranslatesComputeProgramsWithStorageBuffers) {
         << refused.error().message();
 }
 
+// A program storing only bytes, or only halves of words, to a storage buffer, which it does as words.
+TEST(TranslateTest, TranslatesStoresOfPartsOfWords) {
+    for (const std::uint64_t size : {kUnsignedByte, kUnsignedShort}) {
+        const std::vector<std::byte> code = StageBytes(
+            0, 0, {MovCbuf(0, 0, 0x310), MovCbuf(1, 0, 0x314), Mov32i(2, 0xAB), OfSize(Stg(2, 0, 2), size), kExit});
+        const biwa::Result<biwa::shader::Translated> compute =
+            biwa::shader::Translate({.stage = Stage::kCompute, .bytes = code, .code_offset = 0x80});
+        ASSERT_TRUE(compute) << compute.error();
+        ExpectValid(compute->spirv, "compute_store_" + std::to_string(size));
+    }
+}
+
 // A program working with 64-bit integers (here a float converted to one, both halves stored)
 // declares them.
 TEST(TranslateTest, TranslatesProgramsWith64BitIntegers) {
@@ -203,6 +215,11 @@ TEST(TranslateTest, TranslatesProgramsReadingTheWarp) {
         biwa::shader::Translate({.stage = Stage::kCompute, .bytes = mask, .code_offset = 0x80});
     ASSERT_TRUE(masked) << masked.error();
     ExpectValid(masked->spirv, "compute_lane_mask");
+    const std::vector<std::byte> drawn = StageBytes(kFragmentHeader, 0xF, {S2r(0, 56), kExit});
+    const biwa::Result<biwa::shader::Translated> fragment =
+        biwa::shader::Translate({.stage = Stage::kFragment, .bytes = drawn});
+    ASSERT_TRUE(fragment) << fragment.error();
+    ExpectValid(fragment->spirv, "fragment_lane_mask");
     const std::vector<std::byte> vote =
         StageBytes(0, 0, {kVoteAny | 2, MovCbuf(0, 0, 0x310), MovCbuf(1, 0, 0x314), Stg(2, 0, 0), kExit});
     const biwa::Result<biwa::shader::Translated> voted =

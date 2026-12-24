@@ -76,6 +76,12 @@ inline constexpr std::uint64_t Stg(std::uint32_t data, std::uint32_t address, st
     return (std::uint64_t{0x1DDB} << 51) | (std::uint64_t{4} << 48) | (std::uint64_t{1} << 45) |
            (std::uint64_t{offset} << 20) | kPt | (std::uint64_t{address} << 8) | data;
 }
+// The sizes LDG and STG give in place of 32 bits.
+inline constexpr std::uint64_t kUnsignedByte = 0;
+inline constexpr std::uint64_t kUnsignedShort = 2;
+inline constexpr std::uint64_t OfSize(std::uint64_t memory, std::uint64_t size) {
+    return (memory & ~(std::uint64_t{7} << 48)) | (size << 48);
+}
 // S2R Rd, SR: a special register (0x21 SR_TID.X, 0x25 SR_CTAID.X, 0x26 SR_CTAID.Y).
 inline constexpr std::uint64_t S2r(std::uint32_t dest, std::uint32_t special) {
     return (std::uint64_t{0xF0C8} << 48) | (std::uint64_t{special} << 20) | kPt | dest;
@@ -147,6 +153,7 @@ inline constexpr std::uint64_t Suld(std::uint32_t dest, std::uint32_t coords, st
     return Sust(dest, coords, offset) & ~(std::uint64_t{1} << 53);
 }
 inline constexpr std::uint64_t kExit = 0xE300'0000'0007'000F;  // flow test T
+inline constexpr std::uint64_t kKil = 0xE330'0000'0007'000F;   // discards the fragment: flow test T
 inline constexpr std::uint64_t kNop = 0x50B0'0000'0007'0F00;
 inline constexpr std::uint64_t kB2r = (std::uint64_t{0xF0B8} << 48) | kPt;
 inline constexpr std::uint64_t kSchedule = 0x001F'8000'FC00'07E0;  // ignored by the recompiler
