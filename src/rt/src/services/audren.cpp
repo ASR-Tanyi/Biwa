@@ -159,15 +159,17 @@ enum : std::uint8_t { kEffectDelay = 3, kEffectReverb = 4 };
 // The states of their parameters.
 enum : std::uint8_t { kParametersInitialize = 0, kParametersUpdate = 1, kParametersUpdated = 2 };
 
-// Things Biwa does not render yet, each said once on stderr when a game first asks for it.
-void Unrendered(std::string_view what) {
+// What a game does that is worth knowing of, each said once on stderr.
+void SayOnce(std::string_view what) {
     static std::mutex mutex;
     static std::set<std::string, std::less<>> said;
     const std::scoped_lock lock(mutex);
     if (said.insert(std::string(what)).second) {
-        std::fprintf(stderr, "biwa: audren:u: %.*s are not rendered yet\n", static_cast<int>(what.size()), what.data());
+        std::fprintf(stderr, "biwa: audren:u: %.*s\n", static_cast<int>(what.size()), what.data());
     }
 }
+// Things Biwa does not render yet, when a game first asks for them.
+void Unrendered(std::string_view what) { SayOnce(std::format("{} are not rendered yet", what)); }
 
 // A fixed-point gain of 14 fraction bits, as effects' parameters hold them.
 float Q14(std::int32_t value) { return static_cast<float>(value) / 16384.0F; }
@@ -175,6 +177,7 @@ float Q14(std::int32_t value) { return static_cast<float>(value) / 16384.0F; }
 struct Pool {
     std::uint64_t address = 0;
     std::uint64_t size = 0;
+    bool used = false;  // by a voice in the last frame: it is not detached
 };
 
 struct WaveBuffer {
@@ -194,6 +197,7 @@ struct WaveBuffer {
 
 // A voice as the game set it last.
 struct Voice {
+    bool in_use = false;  // by the last update: no frame renders one released
     bool is_new = false;  // until the next frame
     Play play = Play::kStopped;
     std::uint32_t sample_rate = 0;
@@ -212,6 +216,10 @@ struct Voice {
     std::uint64_t adpcm_parameter = 0;  // its ADPCM coefficients
     std::uint64_t adpcm_parameter_size = 0;
     std::array<WaveBuffer, kWaveBuffers> buffers{};
+    // Its ADPCM coefficients, or the wave buffer it was last given, are in no attached pool: no frame
+    // renders it until an update finds them in one.
+    bool parameter_unmapped = false;
+    bool buffer_unmapped = false;
 };
 
 // A voice channel's resource: the volumes it mixes into its mix's buffers with, this frame's and
@@ -466,6 +474,9 @@ class Renderer final : public ServiceObject, public AudioSource {
         at += header.channel_resources;
 
         answer.voices = static_cast<std::uint32_t>(parameter_.voices * kVoiceOut);
+        for (auto& entry : voices_) {
+            entry.second.in_use = false;
+        }
         for (std::size_t i = 0; i < parameter_.voices; ++i) {
             UpdateVoice(in.subspan(at + (i * VoiceIn()), VoiceIn()), out.subspan(to + (i * kVoiceOut), kVoiceOut));
         }
@@ -506,6 +517,32 @@ class Renderer final : public ServiceObject, public AudioSource {
     // A memory pool the game asks the renderer to attach or detach: Horizon's PoolMapper. A request
     // with no memory, or memory not in pages, is ignored; detaching memory not attached as given is
     // too. Others are not reported.
+    // The first attached pool that memory is wholly in, if any.
+    [[nodiscard]] const Pool* PoolOf(std::uint64_t address, std::uint64_t size) const {
+        const auto found = std::ranges::find_if(pools_, [&](const Pool& pool) {
+            return pool.size != 0 && address >= pool.address && size <= pool.size &&
+                   address - pool.address <= pool.size - size;
+        });
+        return address != 0 && found != pools_.end() ? &*found : nullptr;
+    }
+
+    // Marks the pools a voice reads in a frame, as Horizon's command generation does: all its wave
+    // buffers' while it plays, those not sent yet while it does not; and its ADPCM coefficients'.
+    void UsePools(const Voice& voice, bool playing) {
+        const auto use = [&](std::uint64_t address, std::uint64_t size) {
+            if (const Pool* pool = PoolOf(address, size); pool != nullptr) {
+                pools_[static_cast<std::size_t>(pool - pools_.data())].used = true;
+            }
+        };
+        for (const WaveBuffer& buffer : voice.buffers) {
+            if (playing || !buffer.sent) {
+                use(buffer.address, buffer.size);
+                use(buffer.context, buffer.context_size);
+            }
+        }
+        use(voice.adpcm_parameter, voice.adpcm_parameter_size);
+    }
+
     static void UpdatePool(Pool& pool, std::span<const std::byte> in, std::span<std::byte> out) {
         const auto address = Get<std::uint64_t>(in, 0x00);
         const auto size = Get<std::uint64_t>(in, 0x08);
@@ -520,7 +557,7 @@ class Renderer final : public ServiceObject, public AudioSource {
         if (state == kPoolRequestAttach) {
             pool = {.address = address, .size = size};
             Put(out, 0, kPoolAttached);
-        } else if (pool.address == address && pool.size == size) {
+        } else if (pool.address == address && pool.size == size && !pool.used) {
             pool = {};
             Put(out, 0, kPoolDetached);
         }
@@ -545,6 +582,7 @@ class Renderer final : public ServiceObject, public AudioSource {
             voice = {};
             state.valid = {};
         }
+        voice.in_use = true;
         switch (Get<std::uint8_t>(in, 0x0A)) {
             case kPlayStarted:
                 voice.play = Play::kStarted;
@@ -580,8 +618,14 @@ class Renderer final : public ServiceObject, public AudioSource {
                                 .b = {coefficient(0), coefficient(1), coefficient(2)},
                                 .a = {coefficient(3), coefficient(4)}};
         }
-        voice.adpcm_parameter = Get<std::uint64_t>(in, moved + 0x48);
-        voice.adpcm_parameter_size = Get<std::uint64_t>(in, moved + 0x50);
+        const auto parameter = Get<std::uint64_t>(in, moved + 0x48);
+        const auto parameter_size = Get<std::uint64_t>(in, moved + 0x50);
+        if (parameter != voice.adpcm_parameter || parameter_size != voice.adpcm_parameter_size ||
+            voice.parameter_unmapped) {
+            voice.parameter_unmapped = PoolOf(parameter, parameter_size) == nullptr;
+        }
+        voice.adpcm_parameter = parameter;
+        voice.adpcm_parameter_size = parameter_size;
         voice.mix = Get<std::int32_t>(in, moved + 0x58);
         if (Get<std::uint32_t>(in, moved + 0x5C) != kUnusedSplitter) {
             Unrendered("voices sent to splitters");
@@ -598,7 +642,11 @@ class Renderer final : public ServiceObject, public AudioSource {
         }
         for (std::uint32_t i = 0; i < kWaveBuffers; ++i) {
             const auto buffer = in.subspan(moved + 0x60 + (std::size_t{i} * 0x38), 0x38);
-            if (Get<std::uint8_t>(buffer, 0x1A) != 0) {  // sent already
+            if (voice.buffers[i].sent && !state.valid[i]) {  // done with: its pool may go
+                voice.buffers[i].address = 0;
+                voice.buffers[i].size = 0;
+            }
+            if (Get<std::uint8_t>(buffer, 0x1A) != 0 && !voice.buffer_unmapped) {  // sent already
                 continue;
             }
             const auto start = Get<std::int32_t>(buffer, 0x10);
@@ -618,6 +666,12 @@ class Renderer final : public ServiceObject, public AudioSource {
                                 .loop_count = Get<std::int32_t>(buffer, 0x1C),
                                 .loop_start = Get<std::uint32_t>(buffer, 0x30),
                                 .loop_end = Get<std::uint32_t>(buffer, 0x34)};
+            const WaveBuffer& given = voice.buffers[i];
+            voice.buffer_unmapped = PoolOf(given.address, given.size) == nullptr;
+            if (voice.format == kAdpcm && given.context != 0) {
+                voice.buffer_unmapped =
+                    PoolOf(given.context, given.context_size) == nullptr || voice.parameter_unmapped;
+            }
         }
         if (is_new) {
             voice.is_new = true;
@@ -789,8 +843,18 @@ class Renderer final : public ServiceObject, public AudioSource {
             total += mix.used ? mix.buffers : 0;
         }
         std::vector<float> buffers(total * count);
+        for (Pool& pool : pools_) {
+            pool.used = false;
+        }
         for (auto& entry : voices_) {
             Voice& voice = entry.second;
+            if (!voice.in_use) {
+                continue;
+            }
+            if (voice.parameter_unmapped || voice.buffer_unmapped) {
+                SayOnce("a voice waits until its samples' memory is attached");
+                continue;
+            }
             VoiceState& state = states_[voice.resource];
             if (voice.is_new) {
                 state = {};
@@ -811,6 +875,9 @@ class Renderer final : public ServiceObject, public AudioSource {
                             state.valid[i] = true;
                             voice.buffers[i].sent = true;
                         }
+                    }
+                    if (std::ranges::find(state.valid, true) != state.valid.end()) {
+                        UsePools(voice, true);
                     }
                     Render(voice, state, buffers);
                     for (std::size_t i = 0; i < kBiquads; ++i) {
@@ -833,6 +900,7 @@ class Renderer final : public ServiceObject, public AudioSource {
                     break;
                 case Play::kStopped:
                 case Play::kPaused:
+                    UsePools(voice, false);
                     break;
             }
             voice.previous_volume = voice.volume;
@@ -892,11 +960,8 @@ class Renderer final : public ServiceObject, public AudioSource {
 
     // Guest memory of the renderer's attached pools, or none where it is not wholly in one.
     [[nodiscard]] std::span<const std::byte> Guest(std::uint64_t address, std::uint64_t size) const {
-        for (const Pool& pool : pools_) {
-            if (pool.size != 0 && address >= pool.address && size <= pool.size &&
-                address - pool.address <= pool.size - size) {
-                return {static_cast<const std::byte*>(sem_host(address)), size};
-            }
+        if (PoolOf(address, size) != nullptr) {
+            return {static_cast<const std::byte*>(sem_host(address)), size};
         }
         if (size != 0) {
             Unrendered("wave buffers outside the renderer's memory pools");

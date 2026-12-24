@@ -120,7 +120,8 @@ static uint32_t Interface(uint32_t proxy, uint32_t command) {
 // ADPCM one playing 280 samples of 2048 into the right (a third voice not in use, its channel
 // resource all zeros as the SDK leaves it). Once the renderer has rendered three frames
 // (240 samples each, its event signalled after each), the voices have played all their samples and
-// consumed their buffers, no sooner than the frames' pace allows. The output, a sample behind, is
+// consumed their buffers, no sooner than the frames' pace allows. Then a voice waits for its samples'
+// memory to be attached, and a pool for the voice that reads it to be released. The output, a sample behind, is
 // checked by check_audio.cmake.
 enum {
     kRevision15 = 0x3F564552,  // "REV?": '0' + 15
@@ -202,6 +203,24 @@ static Reply Update(uint32_t renderer) {
     request.b[1] = (Buf){(uint64_t)performance, sizeof performance};
     __builtin_memset(update_out, 0xEE, sizeof update_out);
     return CallCmif(renderer, &request, 4, 0, 0, 0);
+}
+
+// Asks for pool 0 to be detached until it is, a frame at a time: whether it was.
+static int Detach(uint32_t renderer, uint32_t rendered) {
+    Put32(update_in + kAtPools + 0x10, 2);  // RequestDetach
+    for (uint32_t waits = 0; waits < 100; ++waits) {
+        if (Update(renderer).result != kSuccess) {
+            return 0;
+        }
+        if (Get32(update_out + kOutPools) == 3) {  // Detached
+            Put32(update_in + kAtPools + 0x10, 3);
+            return 1;
+        }
+        if (WaitFor(rendered, 1000000000LL) != kSuccess || ResetSignal(rendered) != kSuccess) {
+            return 0;
+        }
+    }
+    return 0;
 }
 
 static uint32_t Renderer(uint32_t sm) {
@@ -357,10 +376,50 @@ static uint32_t Renderer(uint32_t sm) {
     CHECK(225, played == kAdpcmSamples && Get32(update_out + kOutVoices + 0x10 + 8) == 1);
     CHECK(220, Get32(update_out + kOutPools) == 0 && update_out[kOutEffects] == 3);
 
-    // Detached as attached; then stopped.
-    Put32(update_in + kAtPools + 0x10, 2);  // RequestDetach
-    reply = Update(renderer);
-    CHECK(221, reply.result == kSuccess && Get32(update_out + kOutPools) == 3);  // Detached
+    // Detached as attached, once a frame has passed in which no voice read it.
+    CHECK(221, Detach(renderer, rendered));
+
+    // Voice 0 anew, alone, with 240 silent samples in no attached pool: it waits, its samples not
+    // counted, until they are attached, then plays them.
+    __builtin_memset(samples, 0, sizeof samples);
+    uint8_t* const buffer = voice + 0x78;
+    adpcm[9] = 0;
+    voice[8] = 1;
+    Put32(buffer + 0x14, 240);
+    buffer[0x1A] = 0;
+    CHECK(5, Update(renderer).result == kSuccess);
+    voice[8] = 0;
+    buffer[0x1A] = 1;
+    for (uint32_t i = 0; i < 3; ++i) {
+        CHECK(6, WaitFor(rendered, 1000000000LL) == kSuccess && ResetSignal(rendered) == kSuccess);
+        CHECK(7, Update(renderer).result == kSuccess);
+        __builtin_memcpy(&played, update_out + kOutVoices, 8);
+        CHECK(8, played == 0 && Get32(update_out + kOutVoices + 8) == 0);
+    }
+    Put32(update_in + kAtPools + 0x10, 4);  // RequestAttach
+    CHECK(9, Update(renderer).result == kSuccess && Get32(update_out + kOutPools) == 5);
+    Put32(update_in + kAtPools + 0x10, 5);
+    for (uint32_t waits = 0; Get32(update_out + kOutVoices + 8) == 0; ++waits) {
+        CHECK(23, waits < 100 && WaitFor(rendered, 1000000000LL) == kSuccess && ResetSignal(rendered) == kSuccess);
+        CHECK(24, Update(renderer).result == kSuccess);
+    }
+    __builtin_memcpy(&played, update_out + kOutVoices, 8);
+    CHECK(25, played == 240 && Get32(update_out + kOutVoices + 8) == 1);
+
+    // Its next buffer looping for ever, the pool stays attached until the game releases the voice.
+    uint8_t* const looping = buffer + 0x38;
+    looping[0x18] = 1;
+    Put32(looping + 0x1C, 0xFFFFFFFF);
+    looping[0x1A] = 0;
+    CHECK(26, Update(renderer).result == kSuccess);
+    looping[0x1A] = 1;
+    for (uint32_t i = 0; i < 2; ++i) {
+        CHECK(27, WaitFor(rendered, 1000000000LL) == kSuccess && ResetSignal(rendered) == kSuccess);
+    }
+    Put32(update_in + kAtPools + 0x10, 2);                                                 // RequestDetach
+    CHECK(28, Update(renderer).result == kSuccess && Get32(update_out + kOutPools) == 0);  // no answer yet
+    voice[9] = 0;
+    CHECK(29, Detach(renderer, rendered));
     CHECK(222, CallCmif(renderer, &plain, 6, 0, 0, 0).result == kSuccess);
     reply = CallCmif(renderer, &plain, 3, 0, 0, 4);
     CHECK(223, reply.result == kSuccess && Get32(reply.out) == 1);
