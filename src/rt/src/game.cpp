@@ -254,6 +254,19 @@ class StatsReporter {
                 per_frame(gpu_now.uploads, gpu_before.uploads),
                 per_frame(gpu_now.upload_bytes, gpu_before.upload_bytes) / 1e6,
                 per_frame(gpu_now.uniforms_unbound, gpu_before.uniforms_unbound));
+            // Renderings that only go on with the last one's targets, by what ended it.
+            const auto restarts = [&](gpu::Device::Stats::Restart why) {
+                const auto i = static_cast<std::size_t>(why);
+                return per_frame(gpu_now.restarts.at(i), gpu_before.restarts.at(i));
+            };
+            using Restart = gpu::Device::Stats::Restart;
+            line += std::format(
+                "; renderings begun again on the same targets, a frame, after: buffer updates {:.1f}, barriers {:.1f}, "
+                "dispatches {:.1f}, transfers {:.1f}, layouts {:.1f}, target copies {:.1f}, depth layouts {:.1f}, "
+                "other targets {:.1f}",
+                restarts(Restart::kUpdate), restarts(Restart::kBarrier), restarts(Restart::kDispatch),
+                restarts(Restart::kTransfer), restarts(Restart::kLayout), restarts(Restart::kTargetCopy),
+                restarts(Restart::kDepthLayout), restarts(Restart::kTargets));
             // What the device holds now: growing from line to line in one place is a leak.
             const auto megabytes = [](std::uint64_t bytes) { return static_cast<double>(bytes) / 1e6; };
             line += std::format(

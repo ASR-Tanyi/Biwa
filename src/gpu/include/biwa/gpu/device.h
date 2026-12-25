@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -162,6 +163,18 @@ class Device {
         std::uint64_t draws = 0;
         std::uint64_t dispatches = 0;
         std::uint64_t renderings = 0;
+        // Those of `renderings` on the targets the one before had, by what ended that one.
+        enum class Restart : std::uint8_t {
+            kUpdate,       // a buffer's update
+            kBarrier,      // a barrier of the game's
+            kDispatch,     // a compute dispatch
+            kTransfer,     // a copy, blit or clear of a texture, or an upload of one a draw samples
+            kLayout,       // a texture a draw samples or stores to, in another layout
+            kTargetCopy,   // a copy of a target a draw samples and writes
+            kDepthLayout,  // a draw that writes the depth target after one that sampled it, or the reverse
+            kTargets,      // other targets set, then the same ones, with nothing drawn between
+        };
+        std::array<std::uint64_t, 8> restarts{};
         std::uint64_t barriers = 0;
         std::uint64_t target_copies = 0;
         std::uint64_t depth_target_copies = 0;  // those of `target_copies` of depth targets

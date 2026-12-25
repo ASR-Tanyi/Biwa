@@ -536,7 +536,7 @@ class Translator {
         if (!image) {
             return std::unexpected(std::move(image).error());
         }
-        EndRendering();
+        EndRendering(Restart::kTransfer);
         Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         const VkImageSubresourceRange range{.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1};
         const auto barrier = [&](VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access, VkImageLayout from,
@@ -591,13 +591,15 @@ class Translator {
 
     // Ends the command buffer's work so that the host may read what it wrote.
     void Finish() {
-        EndRendering();
+        EndRendering(Restart::kTransfer);
         Settle();  // for the submissions after this one
         MemoryBarrier({VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT},
                       {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT});
     }
 
    private:
+    using Restart = Device::Stats::Restart;
+
     Status Do(const SetRenderTargets& set, int /*depth*/) {
         const auto is_depth = [](const std::shared_ptr<Texture>& texture) {
             return texture->desc().format == Format::kDepth24Stencil8;
@@ -609,7 +611,7 @@ class Translator {
         if (set.colors == impl_.state.targets && set.depth_stencil == impl_.state.depth_target) {
             return {};
         }
-        EndRendering();
+        EndRendering(Restart::kTargets);
         impl_.state.targets = set.colors;
         impl_.state.depth_target = set.depth_stencil;
         return {};
@@ -770,7 +772,7 @@ class Translator {
         if (!buffer) {
             return std::unexpected(std::move(buffer).error());
         }
-        EndRendering();
+        EndRendering(Restart::kUpdate);
         // Updates one after another (a game makes many of a few bytes each before a draw) need one
         // barrier before them all, and one after: another between two only where they overlap.
         const auto overlaps = [&](const Updated& earlier) {
@@ -793,7 +795,7 @@ class Translator {
         if (!image) {
             return std::unexpected(std::move(image).error());
         }
-        EndRendering();
+        EndRendering(Restart::kTransfer);
         Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         Written(**image);
         VkClearColorValue color{};
@@ -845,7 +847,7 @@ class Translator {
         if (!destination) {
             return std::unexpected(std::move(destination).error());
         }
-        EndRendering();
+        EndRendering(Restart::kTransfer);
         Transition(**source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         Transition(**destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         Written(**destination);
@@ -900,7 +902,7 @@ class Translator {
         if (!destination) {
             return std::unexpected(std::move(destination).error());
         }
-        EndRendering();
+        EndRendering(Restart::kTransfer);
         if (from.format != Format::kDepth24Stencil8) {
             Transition(**source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             Transition(**destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -964,7 +966,7 @@ class Translator {
         if (!destination) {
             return std::unexpected(std::move(destination).error());
         }
-        EndRendering();
+        EndRendering(Restart::kTransfer);
         Transition(**source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         Transition(**destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         Written(**destination);
@@ -1045,7 +1047,7 @@ class Translator {
         if (!buffer) {
             return std::unexpected(std::move(buffer).error());
         }
-        EndRendering();
+        EndRendering(Restart::kTransfer);
         barrier_owed_ = true;  // the pool's earlier reads and writes come before
         Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         // Bottom up: a region for each row, the last row first.
@@ -1100,7 +1102,7 @@ class Translator {
         if (Status uploaded = Upload(*copy.texture, **image); !uploaded) {
             return uploaded;
         }
-        EndRendering();
+        EndRendering(Restart::kTransfer);
         barrier_owed_ = true;  // the pool's earlier writes come before
         Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         Written(**image);
@@ -1119,7 +1121,7 @@ class Translator {
     }
 
     Status Do(const Barrier& /*barrier*/, int /*depth*/) {
-        EndRendering();
+        EndRendering(Restart::kBarrier);
         barrier_owed_ = true;
         return {};
     }
@@ -1162,7 +1164,7 @@ class Translator {
         if (!program) {
             return std::unexpected(std::move(program).error());
         }
-        EndRendering();
+        EndRendering(Restart::kDispatch);
         Descriptors descriptors;
         if (Status prepared = Prepare(**program, false, descriptors); !prepared) {
             return prepared;
@@ -1630,7 +1632,7 @@ class Translator {
             }
             const VkImageLayout layout = in_place ? out.depth_target : ShaderLayout(**image);
             if (!in_place && (*image)->layout != layout) {  // the target gets its as rendering begins
-                EndRendering();
+                EndRendering(Restart::kLayout);
                 Transition(**image, layout);
             }
             Result<VkImageView> view = ViewOf(*bound->texture, **image, bound->view);
@@ -1679,7 +1681,7 @@ class Translator {
                 return uploaded;
             }
             if ((*image)->layout != VK_IMAGE_LAYOUT_GENERAL) {
-                EndRendering();
+                EndRendering(Restart::kLayout);
                 Transition(**image, VK_IMAGE_LAYOUT_GENERAL);
             }
             ViewDesc identity = bound->view;  // storage images are not swizzled
@@ -1783,7 +1785,7 @@ class Translator {
         if (Status uploaded = Upload(*target, **source); !uploaded) {
             return std::unexpected(std::move(uploaded).error());
         }
-        EndRendering();
+        EndRendering(Restart::kTargetCopy);
         Transition(**source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         Transition(**destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         Written(**destination);
@@ -2197,7 +2199,7 @@ class Translator {
                 at += size;
             }
         }
-        EndRendering();
+        EndRendering(Restart::kTransfer);
         Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         vk_.vkCmdCopyBufferToImage(commands_, (*buffer)->buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                    static_cast<std::uint32_t>(regions.size()), regions.data());
@@ -2274,7 +2276,7 @@ class Translator {
                 at += size;
             }
         }
-        EndRendering();
+        EndRendering(Restart::kTransfer);
         Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         vk_.vkCmdCopyBufferToImage(commands_, (*buffer)->buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                    static_cast<std::uint32_t>(regions.size()), regions.data());
@@ -2325,7 +2327,7 @@ class Translator {
                                        .bufferImageHeight = rows * BlockDown(tiled),
                                        .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
                                        .imageExtent = {tiled.width, tiled.height, 1}};
-        EndRendering();
+        EndRendering(Restart::kTransfer);
         Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         vk_.vkCmdCopyBufferToImage(commands_, (*buffer)->buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                                    &region);
@@ -2500,7 +2502,7 @@ class Translator {
         if (rendering_ && (!impl_.state.depth_target || depth_layout == depth_layout_)) {
             return {};
         }
-        EndRendering();
+        EndRendering(Restart::kDepthLayout);
         if (impl_.state.targets.empty() && !impl_.state.depth_target) {
             return NoTargets();
         }
@@ -2573,13 +2575,19 @@ class Translator {
         vk_.vkCmdBeginRendering(commands_, &info);
         ++impl_.stats.renderings;
         rendering_ = true;
+        if (impl_.state.targets == last_targets_ && impl_.state.depth_target == last_depth_target_) {
+            ++impl_.stats.restarts.at(static_cast<std::size_t>(ended_by_));
+        }
+        last_targets_ = impl_.state.targets;
+        last_depth_target_ = impl_.state.depth_target;
         return {};
     }
 
-    void EndRendering() {
+    void EndRendering(Restart why) {
         if (rendering_) {
             vk_.vkCmdEndRendering(commands_);
             rendering_ = false;
+            ended_by_ = why;
         }
         if (storage_written_) {
             StorageWritten();
@@ -2671,6 +2679,10 @@ class Translator {
     VkCommandBuffer commands_;
     Pending& pending_;
     bool rendering_ = false;
+    // The last rendering: its targets, and what ended it.
+    std::vector<std::shared_ptr<Texture>> last_targets_;
+    std::shared_ptr<Texture> last_depth_target_;
+    Restart ended_by_ = Restart::kTargets;
     bool storage_written_ = false;  // by draws in the rendering under way
     bool barrier_owed_ = false;     // before the next work (Settle)
     struct Updated {                // bytes of a buffer updated since the last barrier
