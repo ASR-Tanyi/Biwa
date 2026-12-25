@@ -1702,14 +1702,19 @@ class Translator {
                 }
             } else {
                 bound = state.textures.at(static_cast<std::uint32_t>(sampled.stage)).at(sampled.texture.index);
-                if (!bound && !sampled.texture.depth) {
-                    bound = ZeroTexture(sampled.texture.type);
+                if (!bound) {
+                    Result<BindTexture> zero = sampled.texture.depth
+                                                   ? ZeroDepth(sampled.texture.type)
+                                                   : Result<BindTexture>(ZeroTexture(sampled.texture.type));
+                    if (!zero) {
+                        return std::unexpected(std::move(zero).error());
+                    }
+                    bound = *std::move(zero);
                 }
             }
             if (!bound) {
                 return Fail(Errc::kInvalidArgument,
-                            std::format("a draw with no {} at index {} of stage {}",
-                                        sampled.texture.image ? "image" : "texture", sampled.texture.index,
+                            std::format("a draw with no image at index {} of stage {}", sampled.texture.index,
                                         static_cast<int>(sampled.stage)));
             }
             if (bound->view.type != sampled.texture.type) {
@@ -2293,6 +2298,29 @@ class Translator {
             zero = std::make_shared<Texture>(
                 TextureDesc{.width = 1, .height = 1, .layers = layout.layers, .depth = volume ? 1U : 0U},
                 TextureStorage{.pool = std::make_shared<Pool>(LayoutOf(layout).size), .layout = layout});
+        }
+        const bool cube = type == ViewType::kCube || type == ViewType::kCubeArray;
+        return BindTexture{.texture = zero, .view = {.type = type, .layers = cube ? zero->desc().layers : 1}};
+    }
+    // The same for a shadow sample: a depth of zero to compare with, cleared where it is first needed.
+    Result<BindTexture> ZeroDepth(ViewType type) {
+        std::shared_ptr<Texture>& zero = impl_.zero_depth;
+        if (!zero) {
+            zero = std::make_shared<Texture>(
+                TextureDesc{.width = 1, .height = 1, .format = Format::kDepth24Stencil8, .layers = 6});
+        }
+        Result<TextureBacking*> image = ImageOf(impl_.core, *zero);
+        if (!image) {
+            return std::unexpected(std::move(image).error());
+        }
+        if ((*image)->layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+            EndRendering(Restart::kTransfer);
+            Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            const VkClearDepthStencilValue value{};
+            const VkImageSubresourceRange range{
+                .aspectMask = (*image)->aspects, .levelCount = 1, .layerCount = zero->desc().layers};
+            vk_.vkCmdClearDepthStencilImage(commands_, (*image)->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &value, 1,
+                                            &range);
         }
         const bool cube = type == ViewType::kCube || type == ViewType::kCubeArray;
         return BindTexture{.texture = zero, .view = {.type = type, .layers = cube ? zero->desc().layers : 1}};

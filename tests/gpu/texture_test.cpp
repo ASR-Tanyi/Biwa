@@ -938,6 +938,21 @@ TEST_F(ShadowTest, ComparesAReferenceWithADepthTexture) {
     }
 }
 
+// With no texture bound a shadow sample compares with a depth of zero.
+TEST_F(ShadowTest, ComparesWithZeroWhereNoTextureIsBound) {
+    const BindTexture elsewhere{.stage = biwa::gpu::Stage::kFragment, .index = 1, .texture = target_};
+    const auto depth = std::make_shared<Texture>(
+        TextureDesc{.width = kSize, .height = kSize, .format = biwa::gpu::Format::kDepth24Stencil8});
+    for (const auto& [reference, red] : {std::pair{0.0F, 0xFFU}, std::pair{0.25F, 0x00U}, std::pair{0.0F, 0xFFU}}) {
+        program_ = Comparing(reference);
+        ASSERT_TRUE(program_);
+        const biwa::Result<std::uint64_t> number = Draw(elsewhere, Cleared(depth));
+        ASSERT_TRUE(number) << number.error();
+        EXPECT_EQ(Pixel(0, 0), 0xFF00'0000U | red) << reference;
+        EXPECT_EQ(Pixel(9, 14), 0xFF00'0000U | red) << reference;
+    }
+}
+
 // A depth texture copied (blitted, unscaled or scaled) from another is sampled as the other was cleared.
 TEST_F(ShadowTest, ComparesWithADepthTextureCopiedFromAnother) {
     const auto cleared = std::make_shared<Texture>(

@@ -276,9 +276,11 @@ struct Device::Impl {
     };
     State state;
     // Zero texels for what shaders sample where no texture is bound, made when first needed: six
-    // layers of one texel (seen as 2D, a 2D array, a cube or a cube array) and a 3D texel.
+    // layers of one texel (seen as 2D, a 2D array, a cube or a cube array), a 3D texel, and six
+    // layers of a depth.
     std::shared_ptr<Texture> zero_layers;
     std::shared_ptr<Texture> zero_volume;
+    std::shared_ptr<Texture> zero_depth;
     // Zeros for what shaders read as a uniform or storage buffer where none is bound (what they write
     // there is not copied back), made when first needed.
     std::shared_ptr<Pool> zero_buffer;
