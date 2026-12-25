@@ -335,8 +335,10 @@ void PipelineStore::Shutdown() {
     for (std::thread& worker : workers_) {
         worker.join();
     }
-    for (Job& job : jobs_) {  // not begun: no draw waits for them now
-        job.promise->set_value(Fail(Errc::kInternal, "the device ended before the pipeline was made"));
+    for (std::deque<Job>* const jobs : {&wanted_, &jobs_}) {
+        for (Job& job : *jobs) {  // not begun: no draw waits for them now
+            job.promise->set_value(Fail(Errc::kInternal, "the device ended before the pipeline was made"));
+        }
     }
     const VolkDeviceTable& vk = core_.vk;
     const auto destroy = [&](const std::shared_future<Result<VkPipeline>>& future) {
@@ -456,38 +458,54 @@ Result<std::shared_ptr<ShapeBacking>> PipelineStore::ShapeFor(const Shape& shape
 }
 
 Result<VkPipeline> PipelineStore::Pipeline(const std::shared_ptr<ShapeBacking>& shape, const PipelineKey& key) {
-    std::shared_future<Result<VkPipeline>> future;
-    std::promise<Result<VkPipeline>> mine;
-    {
-        const std::scoped_lock lock(mutex_);
-        if (const auto found = shape->pipelines.find(key); found != shape->pipelines.end()) {
-            future = found->second;
-        } else {
-            shape->pipelines.emplace(key, mine.get_future().share());
+    const Future pipeline = Begin(shape, key);
+    Await(std::span(&pipeline, 1));
+    return pipeline.get();
+}
+
+PipelineStore::Future PipelineStore::Begin(const std::shared_ptr<ShapeBacking>& shape, const PipelineKey& key) {
+    const std::unique_lock lock(mutex_);
+    if (const auto found = shape->pipelines.find(key); found != shape->pipelines.end()) {
+        // One of the record's that no worker has begun is made before the others.
+        if (found->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            const auto job =
+                std::ranges::find_if(jobs_, [&](const Job& each) { return each.shape == shape && each.key == key; });
+            if (job != jobs_.end()) {
+                wanted_.push_back(std::move(*job));
+                jobs_.erase(job);
+            }
         }
+        return found->second;
     }
-    if (future.valid()) {  // made, or being made by a worker
-        if (future.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-            const auto start = std::chrono::steady_clock::now();
-            future.wait();
-            const std::scoped_lock lock(mutex_);
-            stats_.wait_ns += Since(start);
-        }
-        return future.get();
+    Job job{
+        .shape = shape, .key = key, .promise = std::make_shared<std::promise<Result<VkPipeline>>>(), .recorded = false};
+    Future pipeline = job.promise->get_future().share();
+    shape->pipelines.emplace(key, pipeline);
+    wanted_.push_back(std::move(job));
+    work_.notify_one();
+    return pipeline;
+}
+
+void PipelineStore::Await(std::span<const Future> pipelines) {
+    const auto ready = [](const Future& each) {
+        return each.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    };
+    if (std::ranges::all_of(pipelines, ready)) {
+        return;
     }
     const auto start = std::chrono::steady_clock::now();
-    Result<VkPipeline> made = MakeGraphicsPipeline(core_, *shape, key);
-    mine.set_value(made);
-    const std::scoped_lock lock(mutex_);
-    ++stats_.at_draws;
-    stats_.compile_ns += Since(start);
-    if (made) {
-        Writer payload;
-        payload.Bytes(std::as_bytes(std::span(shape->hash)));
-        payload.Bytes(SerializeKey(key));
-        Record(kPipelineRecord, payload.Take());
+    std::unique_lock lock(mutex_);
+    while (!wanted_.empty()) {
+        Job job = std::move(wanted_.front());
+        wanted_.pop_front();
+        Make(std::move(job), lock);
     }
-    return made;
+    lock.unlock();
+    for (const Future& each : pipelines) {
+        each.wait();
+    }
+    lock.lock();
+    stats_.wait_ns += Since(start);
 }
 
 Result<VkPipeline> PipelineStore::ComputePipeline(const std::shared_ptr<ShapeBacking>& shape) {
@@ -519,33 +537,51 @@ Result<VkPipeline> PipelineStore::ComputePipeline(const std::shared_ptr<ShapeBac
     return made;  // the shape's record names it: a compute shape has one
 }
 
+void PipelineStore::Make(Job job, std::unique_lock<std::mutex>& lock) {
+    ++busy_;
+    lock.unlock();
+    const auto start = std::chrono::steady_clock::now();
+    Result<VkPipeline> made =
+        job.key ? MakeGraphicsPipeline(core_, *job.shape, *job.key) : MakeComputePipeline(core_, *job.shape);
+    const std::uint64_t took = Since(start);
+    const bool ok = made.has_value();
+    lock.lock();
+    --busy_;
+    if (job.recorded) {
+        ++(ok ? stats_.ahead : stats_.ahead_failed);
+    } else {
+        ++stats_.at_draws;
+        stats_.compile_ns += took;
+        if (ok && job.key) {
+            Writer payload;
+            payload.Bytes(std::as_bytes(std::span(job.shape->hash)));
+            payload.Bytes(SerializeKey(*job.key));
+            Record(kPipelineRecord, payload.Take());
+        }
+    }
+    job.promise->set_value(std::move(made));
+    if (jobs_.empty() && wanted_.empty() && busy_ == 0) {
+        idle_.notify_all();
+    }
+}
+
 void PipelineStore::Work() {
     std::unique_lock lock(mutex_);
     while (true) {
-        work_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
+        work_.wait(lock, [this] { return stopping_ || !jobs_.empty() || !wanted_.empty(); });
         if (stopping_) {
             return;
         }
-        Job job = std::move(jobs_.front());
-        jobs_.pop_front();
-        ++busy_;
-        lock.unlock();
-        Result<VkPipeline> made =
-            job.key ? MakeGraphicsPipeline(core_, *job.shape, *job.key) : MakeComputePipeline(core_, *job.shape);
-        const bool ok = made.has_value();
-        job.promise->set_value(std::move(made));
-        lock.lock();
-        --busy_;
-        ++(ok ? stats_.ahead : stats_.ahead_failed);
-        if (jobs_.empty() && busy_ == 0) {
-            idle_.notify_all();
-        }
+        std::deque<Job>& from = wanted_.empty() ? jobs_ : wanted_;
+        Job job = std::move(from.front());
+        from.pop_front();
+        Make(std::move(job), lock);
     }
 }
 
 void PipelineStore::WaitAhead() {
     std::unique_lock lock(mutex_);
-    idle_.wait(lock, [this] { return (jobs_.empty() && busy_ == 0) || stopping_; });
+    idle_.wait(lock, [this] { return (jobs_.empty() && wanted_.empty() && busy_ == 0) || stopping_; });
 }
 
 PipelineStore::Stats PipelineStore::stats() const {

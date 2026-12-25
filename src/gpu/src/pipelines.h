@@ -90,6 +90,11 @@ class PipelineStore {
     // Its pipeline for `key`: made already, waited for while a worker makes it, or made now (and
     // recorded).
     Result<VkPipeline> Pipeline(const std::shared_ptr<ShapeBacking>& shape, const PipelineKey& key);
+    // The same without waiting: made already, or to be, by the workers before any of the record's
+    // (Await waits for it, and does its share).
+    using Future = std::shared_future<Result<VkPipeline>>;
+    Future Begin(const std::shared_ptr<ShapeBacking>& shape, const PipelineKey& key);
+    void Await(std::span<const Future> pipelines);
     Result<VkPipeline> ComputePipeline(const std::shared_ptr<ShapeBacking>& shape);
 
     struct Stats {
@@ -97,8 +102,8 @@ class PipelineStore {
         std::uint64_t ahead = 0;         // made by the workers
         std::uint64_t ahead_failed = 0;  // that the workers could not make
         std::uint64_t at_draws = 0;      // made when a draw needed them
-        std::uint64_t compile_ns = 0;    // the time those took
-        std::uint64_t wait_ns = 0;       // the time draws waited for the workers
+        std::uint64_t compile_ns = 0;    // the time those took, each on its thread
+        std::uint64_t wait_ns = 0;       // the time draws waited for pipelines, whoever made them
     };
     [[nodiscard]] Stats stats() const;
     [[nodiscard]] std::string problem() const;
@@ -110,7 +115,9 @@ class PipelineStore {
         std::shared_ptr<ShapeBacking> shape;
         std::optional<PipelineKey> key;  // none: its compute pipeline
         std::shared_ptr<std::promise<Result<VkPipeline>>> promise;
+        bool recorded = true;  // in the record: made ahead, not for a draw
     };
+    void Make(Job job, std::unique_lock<std::mutex>& lock);  // under mutex_, let go meanwhile
     Result<std::shared_ptr<ShapeBacking>> MakeShape(const Shape& shape, const Sha256Digest& hash);  // under mutex_
     void Work();
     void Shutdown();
@@ -120,7 +127,8 @@ class PipelineStore {
     mutable std::mutex mutex_;
     std::condition_variable work_;
     std::condition_variable idle_;
-    std::deque<Job> jobs_;
+    std::deque<Job> jobs_;    // the record's
+    std::deque<Job> wanted_;  // those draws wait for
     unsigned busy_ = 0;
     bool stopping_ = false;
     std::map<Sha256Digest, std::shared_ptr<ShapeBacking>> shapes_;

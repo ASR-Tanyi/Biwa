@@ -421,10 +421,6 @@ VkPrimitiveTopology Topology(Primitive primitive) {
     return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 }
 
-Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key) {
-    return program.core->pipelines->Pipeline(program.shape, key);
-}
-
 Result<VkPipeline> MakeGraphicsPipeline(const Core& core, const ShapeBacking& program, const PipelineKey& key) {
     const std::vector<VkFormat>& formats = key.formats;
     const auto targets = static_cast<std::uint32_t>(formats.size());

@@ -285,8 +285,8 @@ class StatsReporter {
                                     static_cast<double>(shaders.translate_ns) / 1e6, shaders.hits);
             }
             line += std::format(
-                "; pipelines (so far): {} of {} recorded made ahead ({} failed), {} made at draws in {:.0f} ms, "
-                "draws waited {:.0f} ms for those ahead",
+                "; pipelines (so far): {} of {} recorded made ahead ({} failed), {} made for draws in {:.0f} ms of "
+                "threads' time, draws waited {:.0f} ms for pipelines",
                 gpu_now.pipelines_ahead, gpu_now.pipelines_recorded, gpu_now.pipelines_ahead_failed,
                 gpu_now.pipelines_at_draws, static_cast<double>(gpu_now.pipeline_compile_ns) / 1e6,
                 static_cast<double>(gpu_now.pipeline_wait_ns) / 1e6);

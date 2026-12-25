@@ -145,8 +145,8 @@ class Device {
         std::uint64_t bytes_back = 0;
         std::uint64_t pipeline_cache_loaded = 0;  // bytes of Vulkan's pipeline cache read from the file
         // Pipelines: those the record named when the device started, those its workers made (and
-        // could not), those made when a draw needed them and the host time that took, and the time
-        // draws waited for the workers.
+        // could not), those made when a draw needed them and the time that took the threads that
+        // made them, and the time draws waited for pipelines.
         std::uint64_t pipelines_recorded = 0;
         std::uint64_t pipelines_ahead = 0;
         std::uint64_t pipelines_ahead_failed = 0;

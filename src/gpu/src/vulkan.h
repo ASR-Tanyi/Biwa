@@ -194,8 +194,6 @@ struct ProgramBacking final : Backing {
 
 // The program's shape on the device, made the first time a submission draws with it.
 Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& program);
-// Its pipeline for `key`, made the first time it is needed (or ahead of it, from the record).
-Result<VkPipeline> PipelineFor(ProgramBacking& program, const PipelineKey& key);
 
 // A texture format's Vulkan format.
 VkFormat VulkanFormat(Format format);

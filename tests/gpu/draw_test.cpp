@@ -225,6 +225,38 @@ TEST_F(DrawTest, GoesOnRenderingThroughUpdatesAndBarriers) {
     EXPECT_EQ(Texel(1, 0), 0xFFFF'FFFFU);
 }
 
+// A submission whose draws need pipelines not made yet is recorded again once they all are: it draws
+// what it would have, and counts as once.
+TEST_F(DrawTest, MakesTheNewPipelinesOfASubmissionTogether) {
+    const auto column = [](std::int32_t x) { return SetScissor{.x = x, .width = 1, .height = kSize}; };
+    const auto color = [&](std::array<float, 4> values) {
+        return UpdateBuffer{.pool = pool_, .offset = kUniforms, .data = Floats(values)};
+    };
+    std::vector<biwa::gpu::Command> commands = Triangle(column(0));
+    commands.insert(commands.end() - 1,
+                    {column(1), color({0.0F, 1.0F, 0.0F, 1.0F}),
+                     Draw{.primitive = biwa::gpu::Primitive::kTriangleStrip, .first = 0, .count = 3}, column(2),
+                     biwa::gpu::SetDepthClamp{.clamp = true}, Draw{.first = 0, .count = 3}, column(3),
+                     color({0.0F, 1.0F, 1.0F, 1.0F}),
+                     Draw{.primitive = biwa::gpu::Primitive::kTriangleStrip, .first = 0, .count = 3}});
+    for (const std::uint64_t made : {4U, 0U}) {
+        const Device::Stats before = device_->stats();
+        const biwa::Result<std::uint64_t> number = Submit(commands);
+        ASSERT_TRUE(number) << number.error();
+        ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+        const Device::Stats after = device_->stats();
+        EXPECT_EQ(after.pipelines_at_draws - before.pipelines_at_draws, made);
+        EXPECT_EQ(after.draws - before.draws, 4U);
+        EXPECT_EQ(after.renderings - before.renderings, 1U);
+        EXPECT_EQ(Texel(0, 0), kRedTexel);
+        EXPECT_EQ(Texel(1, 0), 0xFF00'FF00U);
+        EXPECT_EQ(Texel(2, 0), 0xFF00'FF00U);
+        EXPECT_EQ(Texel(3, 0), 0xFFFF'FF00U);
+        EXPECT_EQ(Texel(4, 0), kBlueTexel);
+        commands.insert(commands.begin(), biwa::gpu::SetDepthClamp{.clamp = false});
+    }
+}
+
 // A pool of constants: draws read it as the last update before each left it, and it has no buffer
 // for anything else to use. A submission refused leaves it as it was.
 TEST_F(DrawTest, ReadsPoolsOfConstantsAsEachDrawFoundThem) {

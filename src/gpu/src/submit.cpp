@@ -514,11 +514,32 @@ void CollectPools(const CommandList& list, std::set<const CommandList*>& seen, s
     }
 }
 
-// Records lists into one command buffer.
+// Room in a staging buffer for a texture's texels.
+struct Staged {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    std::uint64_t offset = 0;
+    std::span<std::byte> bytes;
+};
+// The textures a submission uploads, kept should it be recorded again.
+struct Uploads {
+    struct Upload {
+        Staged staged;
+        std::vector<VkBufferImageCopy> regions;
+        std::uint64_t hash = 0;  // of the storage's bytes
+    };
+    std::map<const TextureBacking*, Upload> made;
+    PoolBacking* staging = nullptr;  // the staging buffer with room left, and how much is taken
+    std::uint64_t used = 0;
+};
+
+// Records lists into one command buffer. Draws whose pipelines are not made yet are left out, their
+// pipelines begun (`missing`): once those are made, the submission is recorded again.
 class Translator {
    public:
-    Translator(Device::Impl& impl, VkCommandBuffer commands, Pending& pending)
-        : impl_(impl), vk_(impl.core->vk), commands_(commands), pending_(pending) {}
+    Translator(Device::Impl& impl, VkCommandBuffer commands, Pending& pending, Uploads& uploads)
+        : impl_(impl), vk_(impl.core->vk), commands_(commands), pending_(pending), uploads_(uploads) {}
+
+    [[nodiscard]] std::span<const PipelineStore::Future> missing() const { return missing_; }
 
     Status Run(const CommandList& list, int depth) {
         if (depth > kDeepestCall) {
@@ -1510,8 +1531,8 @@ class Translator {
     }
 
     Status Do(const Draw& draw, int /*depth*/) {
-        if (Status ready = BeginDraw(draw.primitive); !ready) {
-            return ready;
+        if (Result<bool> ready = BeginDraw(draw.primitive); !ready || !*ready) {
+            return ready ? Status{} : std::unexpected(std::move(ready).error());
         }
         vk_.vkCmdDraw(commands_, draw.count, draw.instances, draw.first, draw.first_instance);
         ++impl_.stats.draws;
@@ -1534,8 +1555,8 @@ class Translator {
         if (!buffer) {
             return std::unexpected(std::move(buffer).error());
         }
-        if (Status ready = BeginDraw(draw.primitive); !ready) {
-            return ready;
+        if (Result<bool> ready = BeginDraw(draw.primitive); !ready || !*ready) {
+            return ready ? Status{} : std::unexpected(std::move(ready).error());
         }
         vk_.vkCmdBindIndexBuffer(commands_, (*buffer)->buffer, draw.offset,
                                  draw.type == IndexType::kU32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
@@ -1575,8 +1596,8 @@ class Translator {
         }
         // What wrote the arguments comes before: the game as it submits, and the GPU by the barrier owed
         // after its writes, which rendering begins with (Settle: every stage's reads, the indirect ones).
-        if (Status ready = BeginDraw(draw.primitive); !ready) {
-            return ready;
+        if (Result<bool> ready = BeginDraw(draw.primitive); !ready || !*ready) {
+            return ready ? Status{} : std::unexpected(std::move(ready).error());
         }
         vk_.vkCmdBindIndexBuffer(commands_, (*buffer)->buffer, draw.offset,
                                  draw.type == IndexType::kU32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
@@ -2145,7 +2166,8 @@ class Translator {
 
     // Everything a draw needs but its vertices: the pipeline for the program, the targets and the
     // vertex input; the viewport and scissor; the descriptors and the vertex buffers.
-    Status BeginDraw(Primitive primitive) {
+    // Whether there is a draw to make: not where its pipeline is missing.
+    Result<bool> BeginDraw(Primitive primitive) {
         const Device::Impl::State& state = impl_.state;
         if (!state.program) {
             return Fail(Errc::kInvalidArgument, "a draw with no program bound");
@@ -2163,7 +2185,7 @@ class Translator {
         }
         Descriptors descriptors;
         if (Status prepared = Prepare(**program, true, descriptors); !prepared) {
-            return prepared;
+            return std::unexpected(std::move(prepared).error());
         }
         if (descriptors.writes_storage && barrier_held_) {
             EndRendering(Restart::kBarrier);
@@ -2202,7 +2224,7 @@ class Translator {
             }
         }
         if (Status begun = BeginRendering(descriptors.depth_target); !begun) {
-            return begun;
+            return std::unexpected(std::move(begun).error());
         }
         storage_written_ = storage_written_ || descriptors.writes_storage;
         key.formats.reserve(state.targets.size());
@@ -2233,9 +2255,14 @@ class Translator {
         }
         key.depth_clamp = state.depth_clamp;
         key.primitive = primitive;
-        Result<VkPipeline> pipeline = PipelineFor(**program, key);
+        const PipelineStore::Future made = impl_.core->pipelines->Begin((*program)->shape, key);
+        if (made.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            missing_.push_back(made);
+            return false;
+        }
+        const Result<VkPipeline>& pipeline = made.get();
         if (!pipeline) {
-            return std::unexpected(std::move(pipeline).error());
+            return std::unexpected(pipeline.error());
         }
         vk_.vkCmdBindPipeline(commands_, VK_PIPELINE_BIND_POINT_GRAPHICS, *pipeline);
         const VkViewport viewport{.x = static_cast<float>(state.viewport->x),
@@ -2290,7 +2317,7 @@ class Translator {
             vk_.vkCmdBindVertexBuffers(commands_, key.vertex.streams[i].first, 1, &vertex_buffers[i],
                                        &vertex_offsets[i]);
         }
-        return {};
+        return true;
     }
 
     // A texture whose texels are still its storage's: uploaded, untiled level by level and layer by
@@ -2350,6 +2377,10 @@ class Translator {
         }
         const TextureStorage& storage = *stored;
         checked_.insert(&image);
+        if (const auto made = uploads_.made.find(&image); made != uploads_.made.end()) {
+            CopyUp(image, made->second);
+            return {};
+        }
         if (image.uploaded && storage.pool && storage.pool->Constant(storage.offset, image.storage_size)) {
             impl_.stats.constant_bytes += image.storage_size;
             return {};
@@ -2449,7 +2480,7 @@ class Translator {
                 at += rows.bytes * rows.count * shape.slices;
             }
         }
-        CopyUp(image, *staged, regions, *hash);
+        CopyUp(image, uploads_.made[&image] = {.staged = *staged, .regions = std::move(regions), .hash = *hash});
         return {};
     }
 
@@ -2518,19 +2549,13 @@ class Translator {
         }
     }
 
-    // Room in a staging buffer for a texture's texels.
-    struct Staged {
-        VkBuffer buffer = VK_NULL_HANDLE;
-        std::uint64_t offset = 0;
-        std::span<std::byte> bytes;
-    };
     Result<Staged> StagingFor(std::uint64_t size) {
         constexpr std::uint64_t kSize = Device::Impl::kStagingSize;
         constexpr std::uint64_t kAlignment =
             256;  // a multiple of every format's block, and what devices copy best from
-        const std::uint64_t at = (staging_used_ + kAlignment - 1) / kAlignment * kAlignment;
+        const std::uint64_t at = (uploads_.used + kAlignment - 1) / kAlignment * kAlignment;
         const bool own = size > kSize;
-        if (own || staging_ == nullptr || at + size > kSize) {
+        if (own || uploads_.staging == nullptr || at + size > kSize) {
             std::unique_ptr<PoolBacking> made;
             if (!own && !impl_.free_staging.empty()) {
                 made = std::move(impl_.free_staging.back());
@@ -2546,25 +2571,25 @@ class Translator {
             buffer->reused = !own;
             pending_.staging.push_back(std::move(made));
             if (!own) {
-                staging_ = buffer;
-                staging_used_ = size;
+                uploads_.staging = buffer;
+                uploads_.used = size;
             }
             return Staged{.buffer = buffer->buffer, .bytes = std::span(buffer->mapped, size)};
         }
-        staging_used_ = at + size;
-        return Staged{.buffer = staging_->buffer, .offset = at, .bytes = std::span(staging_->mapped + at, size)};
+        uploads_.used = at + size;
+        return Staged{
+            .buffer = uploads_.staging->buffer, .offset = at, .bytes = std::span(uploads_.staging->mapped + at, size)};
     }
     // Copies a texture's texels from the staging buffer into it.
-    void CopyUp(TextureBacking& image, const Staged& staged, std::span<const VkBufferImageCopy> regions,
-                std::uint64_t hash) {
+    void CopyUp(TextureBacking& image, const Uploads::Upload& upload) {
         EndRendering(Restart::kTransfer);
         Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        vk_.vkCmdCopyBufferToImage(commands_, staged.buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                   static_cast<std::uint32_t>(regions.size()), regions.data());
+        vk_.vkCmdCopyBufferToImage(commands_, upload.staged.buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   static_cast<std::uint32_t>(upload.regions.size()), upload.regions.data());
         ++impl_.stats.uploads;
-        impl_.stats.upload_bytes += staged.bytes.size();
+        impl_.stats.upload_bytes += upload.staged.bytes.size();
         Remember(image);
-        image.uploaded = hash;
+        image.uploaded = upload.hash;
     }
 
     // A linear texture (one level, one layer): its rows of blocks `pitch` bytes apart, copied as they
@@ -2605,7 +2630,7 @@ class Translator {
                                        .bufferImageHeight = rows * BlockDown(tiled),
                                        .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
                                        .imageExtent = {tiled.width, tiled.height, 1}};
-        CopyUp(image, *staged, std::span(&region, 1), *hash);
+        CopyUp(image, uploads_.made[&image] = {.staged = *staged, .regions = {region}, .hash = *hash});
         return {};
     }
 
@@ -2957,6 +2982,8 @@ class Translator {
     const VolkDeviceTable& vk_;
     VkCommandBuffer commands_;
     Pending& pending_;
+    Uploads& uploads_;
+    std::vector<PipelineStore::Future> missing_;
     bool rendering_ = false;
     // The last rendering: its targets, and what ended it.
     std::vector<std::shared_ptr<Texture>> last_targets_;
@@ -2993,8 +3020,6 @@ class Translator {
         std::optional<std::uint64_t> uploaded;
     };
     std::vector<Before> before_;
-    PoolBacking* staging_ = nullptr;  // the submission's staging buffer with room left, and how much is taken
-    std::uint64_t staging_used_ = 0;
     std::vector<Piece> pieces_;  // not handed out yet
     std::uint64_t pieces_bytes_ = 0;
     std::set<const TextureBacking*> checked_;  // whose storage this submission has checked (Upload)
@@ -3143,58 +3168,81 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
     }
     impl.stats.pool_copy_ns += Nanoseconds(std::chrono::steady_clock::now() - copying);
 
-    const VkCommandBufferAllocateInfo allocate{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-                                               .commandPool = impl.command_pool,
-                                               .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-                                               .commandBufferCount = 1};
     Pending submission{.number = impl.submitted + 1, .lists = {lists.begin(), lists.end()}};
-    if (const VkResult result = vk.vkAllocateCommandBuffers(device, &allocate, &submission.commands);
-        result != VK_SUCCESS) {
-        return std::unexpected(VulkanError("vkAllocateCommandBuffers", result));
-    }
     const Device::Impl::State before = impl.state;
+    const Device::Stats counted = impl.stats;
+    Uploads uploads;
     std::optional<Translator> translator;
-    const auto drop = [&](Error error) -> Result<std::uint64_t> {
-        impl.workers->Finish();  // they write to the submission's buffers
+    // Leaves things as they were before it was recorded, but for `uploads`.
+    const auto undo = [&] {
         vk.vkFreeCommandBuffers(device, impl.command_pool, 1, &submission.commands);
         if (translator) {
             translator->Undo();
         }
         impl.state = before;
+    };
+    const auto drop = [&](Error error) -> Result<std::uint64_t> {
+        impl.workers->Finish();  // they write to the submission's buffers
+        undo();
         return std::unexpected(std::move(error));
     };
-    const VkCommandBufferBeginInfo begin{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                                         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    if (const VkResult result = vk.vkBeginCommandBuffer(submission.commands, &begin); result != VK_SUCCESS) {
-        return drop(VulkanError("vkBeginCommandBuffer", result));
-    }
-    const auto recording = std::chrono::steady_clock::now();
-    if (impl.timestamps != VK_NULL_HANDLE) {
-        submission.timestamps = static_cast<std::uint32_t>((submission.number % Device::Impl::kTimestampSlots) * 2);
-        vk.vkCmdResetQueryPool(submission.commands, impl.timestamps, *submission.timestamps, 2);
-        vk.vkCmdWriteTimestamp2(submission.commands, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, impl.timestamps,
-                                *submission.timestamps);
-    }
     // Copies of targets that are gone, or that no draw has sampled for a while, are let go.
     constexpr std::uint64_t kUnusedFor = 600;  // submissions: a game makes a few a frame
     std::erase_if(impl.target_copies, [&](const auto& entry) {
         return entry.second.of.expired() || entry.second.last_use + kUnusedFor < submission.number;
     });
-    translator.emplace(impl, submission.commands, submission);
-    for (const std::shared_ptr<const CommandList>& list : lists) {
-        if (Status done = translator->Run(*list, 0); !done) {
-            return drop(std::move(done).error());
+    const auto recording = std::chrono::steady_clock::now();
+    while (true) {
+        const VkCommandBufferAllocateInfo allocate{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                                                   .commandPool = impl.command_pool,
+                                                   .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+                                                   .commandBufferCount = 1};
+        translator.reset();
+        if (const VkResult result = vk.vkAllocateCommandBuffers(device, &allocate, &submission.commands);
+            result != VK_SUCCESS) {
+            return drop(VulkanError("vkAllocateCommandBuffers", result));
         }
-    }
-    if (present != nullptr) {
-        if (Status blitted =
-                translator->BlitToSwapchain(present->texture, present->origin, present->image, present->extent);
-            !blitted) {
-            return drop(std::move(blitted).error());
+        const VkCommandBufferBeginInfo begin{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                             .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        if (const VkResult result = vk.vkBeginCommandBuffer(submission.commands, &begin); result != VK_SUCCESS) {
+            return drop(VulkanError("vkBeginCommandBuffer", result));
         }
-        submission.textures.push_back(present->texture);
+        if (impl.timestamps != VK_NULL_HANDLE) {
+            submission.timestamps = static_cast<std::uint32_t>((submission.number % Device::Impl::kTimestampSlots) * 2);
+            vk.vkCmdResetQueryPool(submission.commands, impl.timestamps, *submission.timestamps, 2);
+            vk.vkCmdWriteTimestamp2(submission.commands, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, impl.timestamps,
+                                    *submission.timestamps);
+        }
+        translator.emplace(impl, submission.commands, submission, uploads);
+        for (const std::shared_ptr<const CommandList>& list : lists) {
+            if (Status done = translator->Run(*list, 0); !done) {
+                return drop(std::move(done).error());
+            }
+        }
+        if (present != nullptr) {
+            if (Status blitted =
+                    translator->BlitToSwapchain(present->texture, present->origin, present->image, present->extent);
+                !blitted) {
+                return drop(std::move(blitted).error());
+            }
+            submission.textures.push_back(present->texture);
+        }
+        translator->Finish();
+        if (translator->missing().empty()) {
+            break;
+        }
+        // A scene a game has just loaded draws with tens of new pipelines, which the workers make
+        // side by side.
+        impl.core->pipelines->Await(translator->missing());
+        undo();
+        // Counted once, but the textures it looked at: what it uploads it does not look at again.
+        const Device::Stats first = std::exchange(impl.stats, counted);
+        impl.stats.hashed_bytes = first.hashed_bytes;
+        impl.stats.hash_ns = first.hash_ns;
+        impl.stats.textures_changed = first.textures_changed;
+        submission.write_backs.clear();
+        submission.textures.clear();
     }
-    translator->Finish();
     if (submission.timestamps) {
         vk.vkCmdWriteTimestamp2(submission.commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, impl.timestamps,
                                 *submission.timestamps + 1);
