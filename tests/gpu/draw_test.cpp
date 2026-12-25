@@ -164,12 +164,98 @@ TEST_F(DrawTest, CountsWhatItRecordsAndTheTimeItTakes) {
     const Device::Stats stats = device_->stats();
     EXPECT_EQ(stats.draws, 2U);
     EXPECT_EQ(stats.dispatches, 0U);
-    EXPECT_EQ(stats.renderings, 4U);  // the clear's and the draw's: the uniforms' update between ends the first
+    EXPECT_EQ(stats.renderings, 2U);  // the clear and the draw in one: the uniforms' update between waits
     EXPECT_GT(stats.barriers, 0U);
     EXPECT_EQ(stats.target_copies, 0U);
     EXPECT_EQ(stats.uploads, 0U);  // the target is the GPU's: nothing to upload
     EXPECT_GT(stats.record_ns, 0U);
     EXPECT_GT(stats.gpu_ns, 0U);
+}
+
+// Uniforms updated between draws: each draw reads them as they were for it, in one rendering, and
+// the pool is left as the last update left it; barriers between change nothing. An update of a
+// part of what a draw reads is made before it, in a rendering of its own.
+TEST_F(DrawTest, GoesOnRenderingThroughUpdatesAndBarriers) {
+    const auto column = [](std::int32_t x) { return SetScissor{.x = x, .width = 1, .height = kSize}; };
+    const auto color = [&](std::array<float, 4> values) {
+        return UpdateBuffer{.pool = pool_, .offset = kUniforms, .data = Floats(values)};
+    };
+    const std::vector<std::byte> one = Floats({1.0F, 1.0F, 1.0F, 1.0F});
+    const auto drawn = [&](const std::vector<biwa::gpu::Command>& between, bool updated = true) {
+        std::vector<biwa::gpu::Command> commands = Triangle(column(0));
+        if (!updated) {
+            commands.erase(commands.begin() + 2);  // the uniforms stay as they are
+        }
+        const auto draw = commands.end() - 1;
+        commands.insert(draw, between.begin(), between.end());
+        const Device::Stats before = device_->stats();
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        EXPECT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->WaitFor(number.value_or(0), kForever).value_or(Device::Wait::kTimedOut),
+                  Device::Wait::kDone);
+        return device_->stats().renderings - before.renderings;
+    };
+    const Draw draw{.first = 0, .count = 3};
+    EXPECT_EQ(drawn({color({0.0F, 1.0F, 0.0F, 1.0F}), column(1), draw, biwa::gpu::Barrier{},
+                     color({0.0F, 1.0F, 1.0F, 1.0F}), column(2), draw, column(3), draw}),
+              1U);
+    EXPECT_EQ(Texel(0, 0), kRedTexel);
+    EXPECT_EQ(Texel(1, 0), 0xFF00'FF00U);
+    EXPECT_EQ(Texel(2, 0), 0xFFFF'FF00U);
+    EXPECT_EQ(Texel(3, 0), 0xFFFF'FF00U);
+    EXPECT_EQ(Texel(4, 0), kBlueTexel);
+    EXPECT_EQ(std::memcmp(storage_.data() + kUniforms, Floats({0.0F, 1.0F, 1.0F, 1.0F}).data(), 16), 0);
+
+    // Parts that together are all of it, one of them over another's middle, are read so; the
+    // green alone is not.
+    const auto part = [&](std::uint64_t word, std::uint64_t words) {
+        return UpdateBuffer{.pool = pool_,
+                            .offset = kUniforms + (word * 4),
+                            .data = {one.begin(), one.begin() + static_cast<std::ptrdiff_t>(words * 4)}};
+    };
+    const UpdateBuffer middle{.pool = pool_, .offset = kUniforms + 4, .data = std::vector<std::byte>(8, std::byte{0})};
+    EXPECT_EQ(drawn({part(0, 4), middle, column(1), draw}), 1U);
+    EXPECT_EQ(Texel(0, 0), kRedTexel);
+    EXPECT_EQ(Texel(1, 0), kRedTexel);
+    EXPECT_EQ(drawn({part(0, 2), part(1, 3), middle, part(2, 1), column(1), draw}), 1U);
+    EXPECT_EQ(Texel(1, 0), 0xFFFF'00FFU);
+    EXPECT_EQ(std::memcmp(storage_.data() + kUniforms, Floats({1.0F, 0.0F, 1.0F, 1.0F}).data(), 16), 0);
+    EXPECT_EQ(drawn({part(1, 1), column(1), draw}, false), 2U);
+    EXPECT_EQ(Texel(0, 0), 0xFFFF'00FFU);
+    EXPECT_EQ(Texel(1, 0), 0xFFFF'FFFFU);
+}
+
+// A pool of constants: draws read it as the last update before each left it, and it has no buffer
+// for anything else to use. A submission refused leaves it as it was.
+TEST_F(DrawTest, ReadsPoolsOfConstantsAsEachDrawFoundThem) {
+    const auto constants = std::make_shared<Pool>(0x20, true);
+    const auto color = [&](std::array<float, 4> values) {
+        return UpdateBuffer{.pool = constants, .offset = 0x10, .data = Floats(values)};
+    };
+    const BindUniformBuffer bind{.stage = Stage::kFragment, .index = 0, .pool = constants, .offset = 0x10, .size = 16};
+    const auto drawn = [&](const std::vector<biwa::gpu::Command>& more) {
+        std::vector<biwa::gpu::Command> commands = Triangle(SetScissor{.width = 1, .height = kSize});
+        commands.insert(commands.end() - 1, more.begin(), more.end());
+        return Submit(std::move(commands));
+    };
+    const std::vector<biwa::gpu::Command> second = {SetScissor{.x = 1, .width = 1, .height = kSize},
+                                                    Draw{.first = 0, .count = 3}};
+    biwa::Result<std::uint64_t> number =
+        drawn({bind, color({0.0F, 1.0F, 0.0F, 1.0F}), second[0], second[1], color({0.0F, 1.0F, 1.0F, 1.0F})});
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Texel(0, 0), kRedTexel);
+    EXPECT_EQ(Texel(1, 0), 0xFF00'FF00U);
+
+    const biwa::Result<std::uint64_t> refused =
+        drawn({color({1.0F, 1.0F, 1.0F, 1.0F}),
+               biwa::gpu::CopyBufferToTexture{.pool = constants, .texture = texture_, .width = 1, .height = 1}});
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().message(), "a pool of constants used as anything but a uniform buffer");
+    number = drawn({bind, second[0], second[1]});
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Texel(1, 0), 0xFFFF'FF00U);
 }
 
 TEST_F(DrawTest, CullsFacesAsNvnWindsThem) {

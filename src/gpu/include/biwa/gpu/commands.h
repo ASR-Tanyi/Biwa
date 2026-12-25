@@ -262,14 +262,15 @@ class Pool {
    public:
     explicit Pool(std::span<std::byte> storage, CpuAccess cpu_access = CpuAccess::kReadWrite)
         : storage_(storage), cpu_access_(cpu_access) {}
-    // A pool of `size` zero bytes of its own (the device's, as the frames it presents). One the
-    // device's alone (`device_only`) starts as those zeros and is then written only by commands
-    // (UpdateBuffer, shaders, copies), in the GPU's order: what the host holds is never copied to
-    // it again, nor its bytes back, so a submission naming it need not wait for the last.
-    explicit Pool(std::size_t size, bool device_only = false)
-        : owned_(size), storage_(owned_), device_only_(device_only) {}
+    // A pool of `size` zero bytes of its own (the device's, as the frames it presents). One written
+    // by nothing but UpdateBuffer commands (`update_only`) is constants the device follows as it
+    // records them: its storage holds what the last command recorded left there, draws and
+    // dispatches read copies of it as it was for each (as uniform buffers; nothing else may name
+    // it), and it has no buffer of its own to update between them.
+    explicit Pool(std::size_t size, bool update_only = false)
+        : owned_(size), storage_(owned_), update_only_(update_only) {}
     [[nodiscard]] std::span<std::byte> storage() const { return storage_; }
-    [[nodiscard]] bool device_only() const { return device_only_; }
+    [[nodiscard]] bool update_only() const { return update_only_; }
     [[nodiscard]] CpuAccess cpu_access() const { return cpu_access_; }
 
     // Whether `size` bytes at `offset` stay as they are: in a pool the CPU does not reach, unless
@@ -286,7 +287,7 @@ class Pool {
    private:
     std::vector<std::byte> owned_;
     std::span<std::byte> storage_;
-    bool device_only_ = false;
+    bool update_only_ = false;
     CpuAccess cpu_access_ = CpuAccess::kReadWrite;
     std::vector<bool> written_;  // the pages Written, in a pool the CPU does not reach; empty before any
 };

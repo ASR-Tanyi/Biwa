@@ -17,8 +17,10 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -373,6 +375,9 @@ std::unique_ptr<PoolBacking> ImportPool(const std::shared_ptr<Core>& core, const
 }
 
 Result<PoolBacking*> BufferOf(const std::shared_ptr<Core>& core, Pool& pool) {
+    if (pool.update_only()) {
+        return Fail(Errc::kUnsupported, "a pool of constants used as anything but a uniform buffer");
+    }
     if (pool.backing) {
         auto* backing = dynamic_cast<PoolBacking*>(pool.backing.get());
         if (backing == nullptr || backing->core != core) {
@@ -380,7 +385,7 @@ Result<PoolBacking*> BufferOf(const std::shared_ptr<Core>& core, Pool& pool) {
         }
         return backing;
     }
-    if (std::unique_ptr<PoolBacking> imported = pool.device_only() ? nullptr : ImportPool(core, pool)) {
+    if (std::unique_ptr<PoolBacking> imported = ImportPool(core, pool)) {
         PoolBacking* const made = imported.get();
         pool.backing = std::move(imported);
         return made;
@@ -524,6 +529,9 @@ class Translator {
             before.image->layout = before.layout;
             before.image->gpu_written = before.gpu_written;
             before.image->uploaded = before.uploaded;
+        }
+        for (const Overwritten& bytes : std::views::reverse(overwritten_)) {
+            std::ranges::copy(bytes.before, bytes.pool->storage().begin() + static_cast<std::ptrdiff_t>(bytes.offset));
         }
     }
 
@@ -768,26 +776,174 @@ class Translator {
         if (size == 0) {
             return {};
         }
+        std::erase_if(versions_, [&](const auto& version) {
+            const auto& [pool, offset, bytes] = version.first;
+            return pool == update.pool.get() && offset < update.offset + size && update.offset < offset + bytes;
+        });
+        if (update.pool->update_only()) {
+            const std::span<std::byte> bytes = update.pool->storage().subspan(update.offset, size);
+            overwritten_.push_back(
+                {.pool = update.pool, .offset = update.offset, .before = {bytes.begin(), bytes.end()}});
+            std::ranges::copy(update.data, bytes.begin());
+            return {};
+        }
         Result<PoolBacking*> buffer = BufferOf(impl_.core, *update.pool);
         if (!buffer) {
             return std::unexpected(std::move(buffer).error());
         }
-        EndRendering(Restart::kUpdate);
-        // Updates one after another (a game makes many of a few bytes each before a draw) need one
-        // barrier before them all, and one after: another between two only where they overlap.
+        if (rendering_) {
+            Hold({.pool = update.pool.get(), .offset = update.offset},
+                 {.buffer = (*buffer)->buffer, .data = update.data});
+        } else {
+            Update((*buffer)->buffer, update.offset, update.data);
+        }
+        WritesBack({.pool = update.pool, .offset = update.offset, .size = size});
+        return {};
+    }
+
+    // Updates one after another (a game makes many of a few bytes each before a draw) need one
+    // barrier before them all, and one after: another between two only where they overlap.
+    void Update(VkBuffer buffer, std::uint64_t offset, std::span<const std::byte> data) {
         const auto overlaps = [&](const Updated& earlier) {
-            return earlier.buffer == (*buffer)->buffer && update.offset < earlier.end &&
-                   earlier.begin < update.offset + size;
+            return earlier.buffer == buffer && offset < earlier.end && earlier.begin < offset + data.size();
         };
         if (updated_.empty() || std::ranges::any_of(updated_, overlaps)) {
             barrier_owed_ = true;
             Settle();
         }
-        vk_.vkCmdUpdateBuffer(commands_, (*buffer)->buffer, update.offset, size, update.data.data());
-        updated_.push_back({.buffer = (*buffer)->buffer, .begin = update.offset, .end = update.offset + size});
+        vk_.vkCmdUpdateBuffer(commands_, buffer, offset, data.size(), data.data());
+        updated_.push_back({.buffer = buffer, .begin = offset, .end = offset + data.size()});
         barrier_owed_ = true;
-        WritesBack({.pool = update.pool, .offset = update.offset, .size = size});
-        return {};
+    }
+
+    // Updates made while rendering, which Vulkan does not let commands do, are held until it ends:
+    // what was drawn before reads the buffer as it was, and a draw that reads what they changed
+    // reads a copy of its own (ReadBuffer), so that a game that updates a uniform buffer between
+    // draws goes on rendering. Held in order of place, none over another: a later one takes the
+    // place of what it covers.
+    struct Place {
+        const Pool* pool = nullptr;
+        std::uint64_t offset = 0;
+        auto operator<=>(const Place&) const = default;
+    };
+    struct Held {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        std::span<const std::byte> data;  // the command's, which the submission's lists keep
+    };
+    using HeldUpdates = std::map<Place, Held>;
+    // The first held update with bytes from `offset` on (that ends after it), of the pool or past it.
+    HeldUpdates::iterator FirstHeld(const Pool& pool, std::uint64_t offset) {
+        auto at = held_.upper_bound({.pool = &pool, .offset = offset});
+        if (at != held_.begin()) {
+            const auto before = std::prev(at);
+            if (before->first.pool == &pool && before->first.offset + before->second.data.size() > offset) {
+                return before;
+            }
+        }
+        return at;
+    }
+    void Hold(Place place, Held update) {
+        const std::uint64_t end = place.offset + update.data.size();
+        for (auto at = FirstHeld(*place.pool, place.offset);
+             at != held_.end() && at->first.pool == place.pool && at->first.offset < end;) {
+            const auto [earlier, held] = *at;
+            at = held_.erase(at);
+            if (earlier.offset < place.offset) {
+                held_.emplace(earlier,
+                              Held{.buffer = held.buffer, .data = held.data.first(place.offset - earlier.offset)});
+            }
+            if (earlier.offset + held.data.size() > end) {
+                at = held_
+                         .emplace(Place{.pool = place.pool, .offset = end},
+                                  Held{.buffer = held.buffer, .data = held.data.subspan(end - earlier.offset)})
+                         .first;
+            }
+        }
+        held_.emplace(place, update);
+    }
+    bool HeldIn(const Pool& pool, std::uint64_t offset, std::uint64_t size) {
+        const auto at = FirstHeld(pool, offset);
+        return at != held_.end() && at->first.pool == &pool && at->first.offset < offset + size;
+    }
+    // Copies the bytes held updates give `out`, a pool's bytes from `offset`; whether that is all of them.
+    bool CopyHeld(const Pool& pool, std::uint64_t offset, std::span<std::byte> out) {
+        std::uint64_t done = offset;
+        const std::uint64_t end = offset + out.size();
+        for (auto at = FirstHeld(pool, offset); done < end; ++at) {
+            if (at == held_.end() || at->first.pool != &pool || at->first.offset > done) {
+                return false;
+            }
+            const std::span<const std::byte> bytes = at->second.data.subspan(done - at->first.offset);
+            const std::uint64_t size = std::min<std::uint64_t>(bytes.size(), end - done);
+            std::ranges::copy(bytes.first(size), out.begin() + static_cast<std::ptrdiff_t>(done - offset));
+            done += size;
+        }
+        return true;
+    }
+    // Before a draw reads a pool's bytes where they are (vertices, indices, an indirect draw's
+    // arguments, a storage buffer it writes): the updates held of them are made.
+    void ReadInPlace(const Pool& pool, std::uint64_t offset, std::uint64_t size) {
+        if (HeldIn(pool, offset, size)) {
+            EndRendering(Restart::kUpdate);
+        }
+    }
+
+    // Room for `size` bytes of a buffer as one draw reads them (Impl::free_versions).
+    struct Room {
+        std::span<std::byte> bytes;
+        VkDescriptorBufferInfo where{};
+    };
+    Result<Room> RoomForVersion(std::uint64_t size) {
+        const std::uint64_t alignment = std::max(impl_.core->uniform_alignment, impl_.core->storage_alignment);
+        std::uint64_t at = (versions_used_ + alignment - 1) / alignment * alignment;
+        if (pending_.versions.empty() || at + size > pending_.versions.back()->storage().size()) {
+            constexpr std::uint64_t kSize = Device::Impl::kVersionsSize;
+            if (size <= kSize && !impl_.free_versions.empty()) {
+                pending_.versions.push_back(std::move(impl_.free_versions.back()));
+                impl_.free_versions.pop_back();
+            } else {
+                pending_.versions.push_back(std::make_shared<Pool>(std::max(size, kSize)));
+            }
+            at = 0;
+        }
+        Result<PoolBacking*> buffer = BufferOf(impl_.core, *pending_.versions.back());
+        if (!buffer) {
+            return std::unexpected(std::move(buffer).error());
+        }
+        versions_used_ = at + size;
+        return Room{.bytes = std::span((*buffer)->mapped + at, size),
+                    .where = {.buffer = (*buffer)->buffer, .offset = at, .range = size}};
+    }
+
+    // Where a draw or dispatch reads `size` bytes at `offset` of a pool as a uniform buffer, or a
+    // storage buffer it does not write: the pool's buffer; or, where that does not hold them yet, a
+    // copy made for it (shared by those that read the same bytes): of a pool of constants, and of a
+    // range that held updates give all of. One that they give some of is updated first.
+    Result<VkDescriptorBufferInfo> ReadBuffer(Pool& pool, std::uint64_t offset, std::uint64_t size) {
+        const bool held = !pool.update_only() && HeldIn(pool, offset, size);
+        if (pool.update_only() || held) {
+            const std::tuple key{static_cast<const Pool*>(&pool), offset, size};
+            if (const auto found = versions_.find(key); found != versions_.end()) {
+                return found->second;
+            }
+            Result<Room> room = RoomForVersion(size);
+            if (!room) {
+                return std::unexpected(std::move(room).error());
+            }
+            if (!held) {
+                std::ranges::copy(pool.storage().subspan(offset, size), room->bytes.begin());
+            }
+            if (!held || CopyHeld(pool, offset, room->bytes)) {
+                versions_.emplace(key, room->where);
+                return room->where;
+            }
+            EndRendering(Restart::kUpdate);
+        }
+        Result<PoolBacking*> buffer = BufferOf(impl_.core, pool);
+        if (!buffer) {
+            return std::unexpected(std::move(buffer).error());
+        }
+        return VkDescriptorBufferInfo{.buffer = (*buffer)->buffer, .offset = offset, .range = size};
     }
 
     Status Do(const ClearTexture& clear, int /*depth*/) {
@@ -1120,7 +1276,15 @@ class Translator {
         return {};
     }
 
+    // While rendering, what a game's barrier orders among the draws is only what they write to
+    // storage: what they draw is ordered already, and no draw reads it but through a copy, or in a
+    // layout that ends the rendering. So with nothing stored rendering goes on, and the barrier
+    // comes as it ends, for what comes after (or before a draw that stores: BeginDraw).
     Status Do(const Barrier& /*barrier*/, int /*depth*/) {
+        if (rendering_ && !storage_written_) {
+            barrier_held_ = true;
+            return {};
+        }
         EndRendering(Restart::kBarrier);
         barrier_owed_ = true;
         return {};
@@ -1355,6 +1519,7 @@ class Translator {
         if (draw.type == IndexType::kU8) {
             return Fail(Errc::kUnsupported, "a draw with 8-bit indices");
         }
+        ReadInPlace(*draw.pool, draw.offset, std::uint64_t{draw.count} * index_size);
         Result<PoolBacking*> buffer = BufferOf(impl_.core, *draw.pool);
         if (!buffer) {
             return std::unexpected(std::move(buffer).error());
@@ -1388,6 +1553,8 @@ class Translator {
         if (!impl_.core->indirect_instance) {
             return Fail(Errc::kUnsupported, "an indirect draw on a device without drawIndirectFirstInstance");
         }
+        ReadInPlace(*draw.pool, draw.offset, pool_size - draw.offset);  // how many it reads only the GPU may know
+        ReadInPlace(*draw.arguments_pool, draw.arguments, kIndirectDrawBytes);
         Result<PoolBacking*> buffer = BufferOf(impl_.core, *draw.pool);
         if (!buffer) {
             return std::unexpected(std::move(buffer).error());
@@ -1437,12 +1604,16 @@ class Translator {
         std::vector<VkWriteDescriptorSet>& writes = out.writes;
         buffers.reserve(program.uniforms.size() + program.constants.size() + program.storage.size());
         const auto write = [&](Pool& pool, std::uint64_t offset, std::uint64_t size, std::uint32_t binding,
-                               VkDescriptorType type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) -> Status {
-            Result<PoolBacking*> buffer = BufferOf(impl_.core, pool);
+                               VkDescriptorType type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                               bool written = false) -> Status {
+            if (written) {
+                ReadInPlace(pool, offset, size);
+            }
+            Result<VkDescriptorBufferInfo> buffer = ReadBuffer(pool, offset, size);
             if (!buffer) {
                 return std::unexpected(std::move(buffer).error());
             }
-            buffers.push_back({.buffer = (*buffer)->buffer, .offset = offset, .range = size});
+            buffers.push_back(*buffer);
             writes.push_back({.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                               .dstBinding = binding,
                               .descriptorCount = 1,
@@ -1496,7 +1667,7 @@ class Translator {
             // None bound: zeros, as the console's driver leaves its entry with no address and no size,
             // which a game's shader may read on a path it does not take.
             if (Status written = bound ? write(*bound->pool, bound->offset, bound->size, stored.storage.binding,
-                                               VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+                                               VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, stored.storage.written)
                                        : write(ZeroBuffer(), 0, kZeroBufferSize, stored.storage.binding,
                                                VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
                 !written) {
@@ -1979,7 +2150,9 @@ class Translator {
         if (Status prepared = Prepare(**program, true, descriptors); !prepared) {
             return prepared;
         }
-        storage_written_ = storage_written_ || descriptors.writes_storage;
+        if (descriptors.writes_storage && barrier_held_) {
+            EndRendering(Restart::kBarrier);
+        }
         std::vector<VkWriteDescriptorSet>& writes = descriptors.writes;
         PipelineKey key;
         std::vector<VkBuffer> vertex_buffers;
@@ -2003,6 +2176,7 @@ class Translator {
                     return Fail(Errc::kInvalidArgument,
                                 std::format("a draw with no vertex buffer for stream {}", attribute->stream));
                 }
+                ReadInPlace(*bound->pool, bound->offset, bound->size);
                 Result<PoolBacking*> buffer = BufferOf(impl_.core, *bound->pool);
                 if (!buffer) {
                     return std::unexpected(std::move(buffer).error());
@@ -2015,6 +2189,7 @@ class Translator {
         if (Status begun = BeginRendering(descriptors.depth_target); !begun) {
             return begun;
         }
+        storage_written_ = storage_written_ || descriptors.writes_storage;
         key.formats.reserve(state.targets.size());
         for (std::size_t i = 0; i < state.targets.size(); ++i) {
             key.formats.push_back(VulkanFormat(state.targets[i]->desc().format));
@@ -2592,6 +2767,15 @@ class Translator {
         if (storage_written_) {
             StorageWritten();
         }
+        for (const auto& [place, held] : held_) {
+            Update(held.buffer, place.offset, held.data);
+        }
+        if (!held_.empty()) {  // the pools hold them now, and draws read them there
+            held_.clear();
+            std::erase_if(versions_, [](const auto& version) { return !std::get<0>(version.first)->update_only(); });
+        }
+        barrier_owed_ = barrier_owed_ || barrier_held_;
+        barrier_held_ = false;
     }
     // What shaders wrote to storage buffers and images, made visible to every later read and write.
     void StorageWritten() {
@@ -2691,6 +2875,18 @@ class Translator {
         std::uint64_t end = 0;
     };
     std::vector<Updated> updated_;
+    HeldUpdates held_;           // of the rendering under way
+    bool barrier_held_ = false;  // a barrier of the game's, for when it ends
+    // Copies made for draws to read (ReadBuffer), by pool, offset and size, while they hold the
+    // bytes there; and how much of the last of the submission's `versions` is taken.
+    std::map<std::tuple<const Pool*, std::uint64_t, std::uint64_t>, VkDescriptorBufferInfo> versions_;
+    std::uint64_t versions_used_ = 0;
+    struct Overwritten {  // bytes of a pool of constants before this command buffer
+        std::shared_ptr<Pool> pool;
+        std::uint64_t offset = 0;
+        std::vector<std::byte> before;
+    };
+    std::vector<Overwritten> overwritten_;
     VkExtent2D extent_{};
     std::uint32_t samples_ = 1;  // the targets', a texel, in the rendering under way
     // The depth target's layout in the rendering under way.
@@ -2738,9 +2934,8 @@ void Device::Impl::Retire(std::uint64_t completed) {
             if (write.red_and_blue_swapped) {
                 SwapRedAndBlue(std::span(buffer.mapped + write.offset, write.size));
             }
-            // An imported pool's bytes are where the device wrote them; a device-only pool's stay the
-            // device's.
-            if (!buffer.imported && !write.pool->device_only()) {
+            // An imported pool's bytes are where the device wrote them.
+            if (!buffer.imported) {
                 std::memcpy(write.pool->storage().data() + write.offset, buffer.mapped + write.offset, write.size);
                 stats.bytes_back += write.size;
             }
@@ -2755,6 +2950,11 @@ void Device::Impl::Retire(std::uint64_t completed) {
             }
         }
         core->vk.vkFreeCommandBuffers(core->device, command_pool, 1, &done.commands);
+        for (std::shared_ptr<Pool>& versions : done.versions) {
+            if (versions->storage().size() == kVersionsSize) {
+                free_versions.push_back(std::move(versions));
+            }
+        }
         retired = done.number;
         pending.pop_front();
     }
@@ -2799,7 +2999,8 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
     for (const std::shared_ptr<const CommandList>& list : lists) {
         CollectPools(*list, seen, pools);
     }
-    pools.erase(nullptr);  // a command naming no pool fails as it runs
+    // A command naming no pool fails as it runs, and pools of constants have no buffers.
+    std::erase_if(pools, [](const Pool* pool) { return pool == nullptr || pool->update_only(); });
     std::vector<PoolBacking*> buffers;
     buffers.reserve(pools.size());
     constexpr std::size_t kInFlight = Device::Impl::kInFlight;
@@ -2811,7 +3012,7 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
             return std::unexpected(std::move(buffer).error());
         }
         buffers.push_back(*buffer);
-        if (!(*buffer)->imported && !pool->device_only()) {
+        if (!(*buffer)->imported) {
             wait_for = std::max(wait_for, (*buffer)->last_use);
         }
     }
@@ -2831,10 +3032,9 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
     const auto copying = std::chrono::steady_clock::now();
     for (Pool* const pool : pools) {
         auto& buffer = static_cast<PoolBacking&>(*pool->backing);
-        if (!buffer.imported && (!pool->device_only() || !buffer.filled)) {
+        if (!buffer.imported) {
             std::memcpy(buffer.mapped, pool->storage().data(), pool->storage().size());
             impl.stats.pool_bytes_in += pool->storage().size();
-            buffer.filled = true;
         }
     }
     impl.stats.pool_copy_ns += Nanoseconds(std::chrono::steady_clock::now() - copying);

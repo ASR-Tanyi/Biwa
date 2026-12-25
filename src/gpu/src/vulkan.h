@@ -130,7 +130,6 @@ struct PoolBacking final : Backing {
     std::byte* mapped = nullptr;
     bool imported = false;       // the pool's own memory: `mapped` is its storage, and nothing is copied
     std::uint64_t last_use = 0;  // the last submission that named it
-    bool filled = false;         // a device-only pool's (Pool::device_only): its first bytes copied in
     ~PoolBacking() override;
 };
 
@@ -216,7 +215,8 @@ struct Pending {
     std::optional<std::uint32_t> timestamps;  // the first of its two queries, where the queue has them
     std::vector<std::shared_ptr<const CommandList>> lists;
     std::vector<WriteBack> write_backs;
-    std::vector<std::shared_ptr<Pool>> staging;  // textures' texels on their way up
+    std::vector<std::shared_ptr<Pool>> staging;   // textures' texels on their way up
+    std::vector<std::shared_ptr<Pool>> versions;  // buffers' bytes as single draws read them (Impl::free_versions)
     // Textures it uses besides its lists' (copies of render targets draws sample, a texture presented)
     std::vector<std::shared_ptr<Texture>> textures;
 };
@@ -282,6 +282,10 @@ struct Device::Impl {
     // Zeros for what shaders read as a uniform or storage buffer where none is bound (what they write
     // there is not copied back), made when first needed.
     std::shared_ptr<Pool> zero_buffer;
+    // Memory for the bytes of buffers as single draws read them, where the buffer itself holds others
+    // then: in pieces of kVersionsSize, used by a submission and free again once it is done.
+    static constexpr std::uint64_t kVersionsSize = std::uint64_t{256} * 1024;
+    std::vector<std::shared_ptr<Pool>> free_versions;
     // Copies of render targets that draws sample (TargetCopy), one for each target, kept while their
     // target lasts and draws go on sampling them.
     struct TargetCopy {

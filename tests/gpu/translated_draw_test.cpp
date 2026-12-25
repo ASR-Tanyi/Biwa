@@ -169,6 +169,40 @@ TEST_F(TranslatedDrawTest, DrawsIndexedVerticesInTheProgramsConstantColour) {
     }
 }
 
+// Vertices and indices updated between draws are read where they are, so the update is made before
+// the draw that reads them, in a rendering of its own; one of bytes nothing reads waits.
+TEST_F(TranslatedDrawTest, ReadsVerticesAndIndicesUpdatedBetweenDraws) {
+    const auto update = [&](std::uint64_t offset, const auto& values) {
+        const auto bytes = std::as_bytes(std::span(values));
+        return biwa::gpu::UpdateBuffer{.pool = pool_, .offset = offset, .data = {bytes.begin(), bytes.end()}};
+    };
+    const DrawIndexed draw{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices, .base_vertex = 1};
+    const auto renderings = [&](const biwa::gpu::UpdateBuffer& changed) {
+        // The left half's corners and their indices, as the first draw reads them.
+        Put(kVertices, std::array<float, 10>{9.0F, 9.0F, -1.0F, -1.0F, 0.0F, -1.0F, -1.0F, 1.0F, 0.0F, 1.0F});
+        Put(kIndices, std::array<std::uint16_t, 6>{0, 0, 0, 0, 0, 0});
+        std::vector<biwa::gpu::Command> commands = Prepared();
+        commands.insert(
+            commands.end(),
+            {draw, changed, draw,
+             CopyTextureToBuffer{
+                 .texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback}});
+        const std::uint64_t before = device_->stats().renderings;
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        EXPECT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->WaitFor(number.value_or(0), kForever).value_or(Device::Wait::kTimedOut),
+                  Device::Wait::kDone);
+        return device_->stats().renderings - before;
+    };
+    EXPECT_EQ(renderings(update(kIndices, std::array<std::uint16_t, 6>{0, 1, 2, 2, 1, 3})), 2U);
+    EXPECT_EQ(Texel(0, 0), kRedTexel);
+    EXPECT_EQ(Texel(kSize - 1, 0), kBlueTexel);
+    // Vertex 1, which every index names, moves: still nothing to see, but in its place.
+    EXPECT_EQ(renderings(update(kVertices + 8, std::array<float, 2>{0.5F, 0.5F})), 2U);
+    EXPECT_EQ(Texel(0, 0), kBlueTexel);
+    EXPECT_EQ(renderings(update(kGreenConstants, std::array<float, 2>{0.5F, 0.5F})), 1U);
+}
+
 // Vertex attributes in each format reaching the shader as floats: a quad's corners, (-1 or 0, -1 or
 // 1) where the format can be negative, else (0 or 1, 0 or 1), draw as they do from 32-bit floats.
 TEST_F(TranslatedDrawTest, ReadsVertexAttributesInTheirFormats) {
@@ -408,6 +442,64 @@ TEST_F(TranslatedDrawTest, ReadsStorageBuffersAndDiscardsFragments) {
         EXPECT_EQ(Texel(0, 0), discards ? kBlueTexel : 0xFF00'FFFFU);
         EXPECT_EQ(Texel(kSize - 1, 0), kBlueTexel);
     }
+}
+
+// A game's barrier between draws goes on rendering, but where the draws before it or after it write
+// storage: then it comes between them. What a draw stored, a copy after it reads.
+TEST_F(TranslatedDrawTest, OrdersWhatDrawsStoreAtBarriers) {
+    constexpr std::uint64_t kDriver = 0x900;
+    constexpr std::uint64_t kStorage = 0x880;
+    constexpr std::uint64_t kAddress = 0x7'0000'0000;
+    ASSERT_EQ(kDriver % device_->uniform_alignment(), 0U);
+    Put(kStorage, std::array<std::uint32_t, 2>{kGreenTexel, 0});
+    Put(kDriver + 0x510, std::array<std::uint64_t, 2>{kAddress, 0x10});
+    const std::vector<std::byte> vertex =
+        StageBytes(kVertexHeader, 0, {Ald(0, 0x80, 2), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), AstPosition(0), kExit});
+    // The fragment stage copies its storage buffer's first word to the second.
+    const std::vector<std::byte> fragment =
+        StageBytes(kFragmentHeader, 0xF,
+                   {MovCbuf(8, 0, 0x510), MovCbuf(9, 0, 0x514), Ldg(0, 8, 0), Stg(0, 8, 4), Mov32i(0, Bits(1.0F)),
+                    Mov32i(1, 0), Mov32i(2, 0), Mov32i(3, Bits(1.0F)), kExit});
+    std::array<biwa::shader::StageCode, 2> codes = {
+        biwa::shader::StageCode{.stage = biwa::shader::Stage::kVertex, .bytes = vertex},
+        biwa::shader::StageCode{.stage = biwa::shader::Stage::kFragment, .bytes = fragment}};
+    codes[0].inputs[0] = biwa::shader::InputType::kFloat;
+    const biwa::Result<std::vector<biwa::shader::Translated>> translated = biwa::shader::TranslateProgram(codes);
+    ASSERT_TRUE(translated) << translated.error();
+    const biwa::shader::Translated& stores = translated->at(1);
+    const auto storing = std::make_shared<Program>(
+        biwa::gpu::TranslatedStage{.spirv = translated->at(0).spirv, .inputs = translated->at(0).inputs},
+        biwa::gpu::TranslatedStage{
+            .spirv = stores.spirv,
+            .storage = {{.index = 0, .binding = stores.storage_buffers.at(0).binding, .written = true}},
+            .constants = {
+                {.binding = stores.constant_buffers.at(0).binding, .pool = pool_, .offset = kDriver, .size = 0x600}}});
+    const DrawIndexed draw{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices, .base_vertex = 1};
+    const BindProgram plain{.program = program_};
+    const BindProgram stored{.program = storing};
+    const auto renderings = [&](const std::vector<biwa::gpu::Command>& draws) {
+        Put(kStorage + 4, std::array<std::uint32_t, 1>{0});
+        std::vector<biwa::gpu::Command> commands = Prepared();
+        commands.emplace_back(biwa::gpu::BindStorageBuffer{
+            .stage = biwa::gpu::Stage::kFragment, .index = 0, .pool = pool_, .offset = kStorage, .size = 0x10});
+        commands.insert(commands.end(), draws.begin(), draws.end());
+        commands.emplace_back(biwa::gpu::CopyBufferToTexture{
+            .pool = pool_, .offset = kStorage + 4, .texture = texture_, .width = 1, .height = 1});
+        commands.emplace_back(CopyTextureToBuffer{
+            .texture = texture_, .width = kSize, .height = kSize, .pool = pool_, .offset = kReadback});
+        const std::uint64_t before = device_->stats().renderings;
+        const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+        EXPECT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->WaitFor(number.value_or(0), kForever).value_or(Device::Wait::kTimedOut),
+                  Device::Wait::kDone);
+        return device_->stats().renderings - before;
+    };
+    EXPECT_EQ(renderings({plain, draw, biwa::gpu::Barrier{}, draw}), 1U);
+    EXPECT_EQ(Texel(0, 0), 0U);
+    EXPECT_EQ(renderings({plain, draw, biwa::gpu::Barrier{}, stored, draw}), 2U);
+    EXPECT_EQ(Texel(0, 0), kGreenTexel);
+    EXPECT_EQ(renderings({stored, draw, biwa::gpu::Barrier{}, draw, biwa::gpu::Barrier{}, plain, draw}), 3U);
+    EXPECT_EQ(Texel(0, 0), kGreenTexel);
 }
 
 // The alpha test: a fragment is kept where its alpha (here the constants', 0.5) compares with the
