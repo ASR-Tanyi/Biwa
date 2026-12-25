@@ -456,7 +456,7 @@ const char* FaultName(const platform::Fault& fault) {
         case platform::Fault::Kind::kIntegerDivideByZero:
             return "integer division by zero";
         case platform::Fault::Kind::kStackOverflow:
-            return "host stack overflow";
+            return "stack overflow";
         case platform::Fault::Kind::kOther:
             break;
     }

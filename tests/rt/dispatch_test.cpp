@@ -122,6 +122,73 @@ TEST_F(DispatchTest, DispatchesFromLiftedCodeToTheInterpreter) {
     EXPECT_EQ(biwa::rt::ThreadStats().steps, 2U);
 }
 
+// The rest of a function whose middle is an entry too (from coverage): it takes its return address
+// back from where the function saved it, x<kSaved>, whatever X30 holds.
+template <std::size_t kSaved, std::uint64_t kAdds>
+void FinishFunction(BiwaCpu* BIWA_RESTRICT c, uint64_t ret) {
+    c->x[0] += kAdds;
+    c->x[30] = c->x[kSaved];
+    if (c->x[30] == ret) {
+        return;
+    }
+    c->pc = c->x[30];
+    [[clang::musttail]] return rt_jump(c, ret);
+}
+
+// Interpreted code that branches into the middle of a lifted function, X30 left by an earlier call:
+// the function returns where the interpreted one does (to code the interpreter runs, then to where
+// Run was told), and nothing starts another interpreter on top.
+TEST_F(DispatchTest, BranchesFromTheMiddleOfAFunctionToLiftedCode) {
+    const std::array<std::uint32_t, 5> outer = {
+        0xAA1E03F3,  // 0x100: mov x19, x30
+        0x94000007,  // 0x104: bl 0x120
+        0x91002800,  // 0x108: add x0, x0, #10
+        0xD280001E,  // 0x10c: mov x30, #0
+        0x1400001C,  // 0x110: b 0x180 (lifted)
+    };
+    const std::array<std::uint32_t, 3> inner = {
+        0xAA1E03F4,  // 0x120: mov x20, x30
+        0xD280001E,  // 0x124: mov x30, #0
+        0x14000026,  // 0x128: b 0x1c0 (lifted)
+    };
+    memory_.Code(0x100, outer);
+    memory_.Code(0x120, inner);
+    const std::array<BiwaLiftedFunction, 2> table = {
+        {{memory_.base() + 0x180, FinishFunction<19, 100>}, {memory_.base() + 0x1C0, FinishFunction<20, 1000>}}};
+    biwa::rt::SetCode({.functions = table, .hooks = {}, .strict_fp = false});
+    const BiwaCpu cpu = Run(0x100, 1);
+    EXPECT_EQ(cpu.x[0], 1111U);
+    EXPECT_EQ(cpu.pc, kStop);
+    EXPECT_EQ(biwa::rt::ThreadStats().interpreted, 1U);
+    EXPECT_EQ(biwa::rt::InterpreterStarts(), (std::vector<std::uint64_t>{memory_.base() + 0x100}));
+}
+
+// The same after a longjmp, which leaves a call the interpreter was in without returning from it.
+TEST_F(DispatchTest, ForgetsTheCallsALongjmpLeaves) {
+    const std::array<std::uint32_t, 2> outer = {
+        0xAA1E03F3,  // 0x100: mov x19, x30
+        0x94000007,  // 0x104: bl 0x120
+    };
+    const std::array<std::uint32_t, 2> inner = {
+        0x1000011E,  // 0x120: adr x30, 0x140
+        0xD65F03C0,  // 0x124: ret
+    };
+    const std::array<std::uint32_t, 3> rest = {
+        0x91002800,  // 0x140: add x0, x0, #10
+        0xD280001E,  // 0x144: mov x30, #0
+        0x1400000E,  // 0x148: b 0x180 (lifted)
+    };
+    memory_.Code(0x100, outer);
+    memory_.Code(0x120, inner);
+    memory_.Code(0x140, rest);
+    const std::array<BiwaLiftedFunction, 1> table = {{{memory_.base() + 0x180, FinishFunction<19, 100>}}};
+    biwa::rt::SetCode({.functions = table, .hooks = {}, .strict_fp = false});
+    const BiwaCpu cpu = Run(0x100, 1);
+    EXPECT_EQ(cpu.x[0], 111U);
+    EXPECT_EQ(cpu.pc, kStop);
+    EXPECT_EQ(biwa::rt::InterpreterStarts(), (std::vector<std::uint64_t>{memory_.base() + 0x100}));
+}
+
 // Host code on a guest thread calls guest code, lifted and interpreted, and the caller's state is as
 // it was.
 void CallsAddTenAndAdd1000(BiwaCpu* BIWA_RESTRICT c, uint64_t /*ret*/) {

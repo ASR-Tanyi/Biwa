@@ -9,6 +9,7 @@
 #include <cfenv>
 #include <cstddef>
 #include <exception>
+#include <iterator>
 #include <span>
 #include <vector>
 
@@ -111,26 +112,94 @@ void SwitchToLifted(BiwaCpu& c) {
     EnterLifted(c);
 }
 
-// Runs guest code from c.pc, which has no function, until it returns to `ret`. A branch to a lifted
-// function calls it with X30 as its return address, as a call would have: the function returns
-// when its RET reaches that address, and the interpreter continues there.
+// How interpreted code came to c.pc.
+enum class Came : std::uint8_t {
+    kNext,    // past an instruction that did not branch, or back from a lifted function it called
+    kCall,    // BL, BLR
+    kJump,    // any other branch to an immediate, or the kernel moved pc
+    kBranch,  // BR, which may return, or back from a lifted function it branched to
+    kReturn,  // RET, or BR X30 as longjmp ends
+};
+
+Came CameBy(std::uint32_t word) {
+    if ((word & 0xFC00'0000) == 0x9400'0000 || (word & 0xFFFF'FC1F) == 0xD63F'0000) {
+        return Came::kCall;
+    }
+    if ((word & 0xFFFF'FC1F) == 0xD65F'0000 || word == 0xD61F'03C0) {
+        return Came::kReturn;
+    }
+    return (word & 0xFFFF'FC1F) == 0xD61F'0000 ? Came::kBranch : Came::kJump;
+}
+
+// Where the functions the interpreter is in return: the one it was started in, then each it called
+// that has no lifted one, with SP at the call, which is SP again once the call returns.
+class Returns {
+   public:
+    explicit Returns(std::uint64_t start) : start_(start) {}
+
+    [[nodiscard]] std::uint64_t Innermost() const { return calls_.empty() ? start_ : calls_.back().to; }
+    void Call(std::uint64_t to, std::uint64_t sp) { calls_.push_back({.to = to, .sp = sp}); }
+    // The interpreter came to `pc` by a branch that may return; whether that ends the function it
+    // was started in. A longjmp leaves calls without returning from them: those below SP, and,
+    // where a return goes to no call's end, those of the frame it goes back to.
+    bool Reach(std::uint64_t pc, std::uint64_t sp, bool returns) {
+        while (!calls_.empty() && calls_.back().sp < sp) {
+            calls_.pop_back();
+        }
+        for (std::size_t i = calls_.size(); i > 0 && calls_[i - 1].sp == sp; --i) {
+            if (calls_[i - 1].to == pc) {
+                calls_.resize(i - 1);
+                return false;
+            }
+        }
+        if (pc == start_) {
+            return true;
+        }
+        while (returns && !calls_.empty() && calls_.back().sp == sp) {
+            calls_.pop_back();
+        }
+        return false;
+    }
+
+   private:
+    struct Frame {
+        std::uint64_t to = 0;
+        std::uint64_t sp = 0;
+    };
+    std::uint64_t start_;
+    std::vector<Frame> calls_;
+};
+
+// Runs guest code from c.pc, which has no function, until it returns to `ret`. A call of a lifted
+// function runs it with X30 as its return address, and the interpreter continues there. A branch to
+// one runs it in place of the function the interpreter is in, so it returns where that one does:
+// X30 does not say where (in the middle of a function, which coverage makes an entry too, it is
+// what an earlier call left).
 void Interpret(BiwaCpu& c, std::uint64_t ret) {
     Stats& stats = t_state.stats;
     ++stats.interpreted;
     RecordInterpreterStart(c.pc);
     SwitchToInterpreter(c);
-    bool branched = false;
-    while (c.pc != ret) {
-        if (branched) {
+    Returns returns(ret);
+    Came came = c.pc == ret ? Came::kBranch : Came::kNext;
+    while (true) {
+        if ((came == Came::kBranch || came == Came::kReturn) && returns.Reach(c.pc, c.sp, came == Came::kReturn)) {
+            break;
+        }
+        if (came != Came::kNext) {
             CheckResume(c);
             if (BiwaLifted* function = Lookup(c.pc)) {
-                const std::uint64_t back = c.x[30];
+                const bool call = came == Came::kCall;
+                const std::uint64_t back = call ? c.x[30] : returns.Innermost();
                 SwitchToLifted(c);
                 function(&c, back);
                 SwitchToInterpreter(c);
                 c.pc = back;
-                branched = true;
+                came = call ? Came::kNext : Came::kBranch;
                 continue;
+            }
+            if (came == Came::kCall) {
+                returns.Call(c.x[30], c.sp);
             }
         }
         if (c.pc % 4 != 0) {
@@ -148,11 +217,11 @@ void Interpret(BiwaCpu& c, std::uint64_t ret) {
         ++stats.steps;
         switch (a64::Step(c, word)) {
             case a64::StepResult::kOk:
-                branched = c.pc != pc + 4;
+                came = c.pc != pc + 4 ? CameBy(word) : Came::kNext;
                 break;
             case a64::StepResult::kSupervisorCall:
                 rt_svc(&c, (word >> 5) & 0xFFFF);
-                branched = true;  // the kernel may have moved pc
+                came = Came::kJump;  // the kernel may have moved pc
                 break;
             case a64::StepResult::kBreakpoint:
                 rt_trap(&c, BIWA_TRAP_BREAKPOINT);
