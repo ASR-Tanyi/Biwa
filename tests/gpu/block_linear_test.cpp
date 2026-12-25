@@ -132,6 +132,10 @@ TEST(BlockLinearTest, TilesRegions) {
             }
         }
     }
+    std::vector<std::byte> back(source.size());
+    ASSERT_TRUE(biwa::gpu::Untile(texture, layout, 0, 0, region, tiled, back));
+    EXPECT_EQ(back, source);
+    EXPECT_FALSE(biwa::gpu::Untile(texture, layout, 0, 0, {.x = 11, .width = 30, .height = 1}, tiled, back));
     EXPECT_FALSE(biwa::gpu::Tile(texture, layout, 0, 0, {.x = 11, .width = 30, .height = 1}, source, tiled));
     EXPECT_FALSE(biwa::gpu::Tile(texture, layout, 1, 0, {.z = 1, .width = 1, .height = 1, .depth = 1}, source, tiled));
 }

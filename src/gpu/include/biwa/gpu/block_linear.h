@@ -74,6 +74,10 @@ struct Region {
     std::uint32_t height = 0;
     std::uint32_t depth = 1;
 };
+// The same for a region: `linear` is its rows, of `region.width * bytes` bytes. False when the
+// region is past the level too.
+bool Untile(const BlockLinear& texture, const Layout& layout, std::uint32_t level, std::uint32_t layer,
+            const Region& region, std::span<const std::byte> tiled, std::span<std::byte> linear);
 // The other way, for a region: from `linear` (its rows of `region.width * bytes` bytes, slice after
 // slice) into the texture's storage. False when the region is past the level, or `tiled` or
 // `linear` too small.

@@ -24,6 +24,7 @@
 #include "biwa/core/error.h"
 #include "biwa/gpu/commands.h"
 #include "biwa/gpu/device.h"
+#include "workers.h"
 
 // Vulkan inside the gpu module: volk's loader, a device's own table of device functions (so that
 // two devices never share one), what a device keeps for textures and pools, and its submissions.
@@ -128,6 +129,7 @@ struct PoolBacking final : Backing {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     std::uint64_t memory_size = 0;  // counted in Core::live
     std::byte* mapped = nullptr;
+    bool reused = false;         // a staging buffer other submissions fill in turn (Impl::free_staging)
     bool imported = false;       // the pool's own memory: `mapped` is its storage, and nothing is copied
     std::uint64_t last_use = 0;  // the last submission that named it
     ~PoolBacking() override;
@@ -215,7 +217,7 @@ struct Pending {
     std::optional<std::uint32_t> timestamps;  // the first of its two queries, where the queue has them
     std::vector<std::shared_ptr<const CommandList>> lists;
     std::vector<WriteBack> write_backs;
-    std::vector<std::shared_ptr<Pool>> staging;   // textures' texels on their way up
+    std::vector<std::unique_ptr<PoolBacking>> staging;  // textures' texels on their way up (Impl::free_staging)
     std::vector<std::shared_ptr<Pool>> versions;  // buffers' bytes as single draws read them (Impl::free_versions)
     // Textures it uses besides its lists' (copies of render targets draws sample, a texture presented)
     std::vector<std::shared_ptr<Texture>> textures;
@@ -288,6 +290,14 @@ struct Device::Impl {
     // then: in pieces of kVersionsSize, used by a submission and free again once it is done.
     static constexpr std::uint64_t kVersionsSize = std::uint64_t{256} * 1024;
     std::vector<std::shared_ptr<Pool>> free_versions;
+    // Buffers for textures' texels on their way up: of kStagingSize, each filled by the textures of
+    // one submission in turn and free again once it is done (kFreeStaging are kept); a texture
+    // larger than that has one of its own.
+    static constexpr std::uint64_t kStagingSize = std::uint64_t{16} * 1024 * 1024;
+    static constexpr std::size_t kFreeStaging = 4;
+    std::vector<std::unique_ptr<PoolBacking>> free_staging;
+    // Threads that untile and decode textures as a submission is recorded.
+    std::unique_ptr<Workers> workers;
     // Copies of render targets that draws sample (TargetCopy), one for each target, kept while their
     // target lasts and draws go on sampling them.
     struct TargetCopy {

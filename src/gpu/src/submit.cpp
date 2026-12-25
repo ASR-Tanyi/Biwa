@@ -374,27 +374,13 @@ std::unique_ptr<PoolBacking> ImportPool(const std::shared_ptr<Core>& core, const
     return backing;
 }
 
-Result<PoolBacking*> BufferOf(const std::shared_ptr<Core>& core, Pool& pool) {
-    if (pool.update_only()) {
-        return Fail(Errc::kUnsupported, "a pool of constants used as anything but a uniform buffer");
-    }
-    if (pool.backing) {
-        auto* backing = dynamic_cast<PoolBacking*>(pool.backing.get());
-        if (backing == nullptr || backing->core != core) {
-            return Fail(Errc::kInternal, "a pool with a buffer of another device");
-        }
-        return backing;
-    }
-    if (std::unique_ptr<PoolBacking> imported = ImportPool(core, pool)) {
-        PoolBacking* const made = imported.get();
-        pool.backing = std::move(imported);
-        return made;
-    }
+// A host-visible buffer of the device's own, mapped.
+Result<std::unique_ptr<PoolBacking>> MakeBuffer(const std::shared_ptr<Core>& core, std::uint64_t size) {
     const VolkDeviceTable& vk = core->vk;
     auto backing = std::make_unique<PoolBacking>();
     backing->core = core;
     const VkBufferCreateInfo buffer_info{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-                                         .size = pool.storage().size(),
+                                         .size = size,
                                          .usage = kPoolBufferUsage,
                                          .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     if (const VkResult result = vk.vkCreateBuffer(core->device, &buffer_info, nullptr, &backing->buffer);
@@ -423,9 +409,32 @@ Result<PoolBacking*> BufferOf(const std::shared_ptr<Core>& core, Pool& pool) {
         return std::unexpected(VulkanError("vkMapMemory", result));
     }
     backing->mapped = static_cast<std::byte*>(mapped);
-    PoolBacking* const made = backing.get();
-    pool.backing = std::move(backing);
-    return made;
+    return backing;
+}
+
+Result<PoolBacking*> BufferOf(const std::shared_ptr<Core>& core, Pool& pool) {
+    if (pool.update_only()) {
+        return Fail(Errc::kUnsupported, "a pool of constants used as anything but a uniform buffer");
+    }
+    if (pool.backing) {
+        auto* backing = dynamic_cast<PoolBacking*>(pool.backing.get());
+        if (backing == nullptr || backing->core != core) {
+            return Fail(Errc::kInternal, "a pool with a buffer of another device");
+        }
+        return backing;
+    }
+    if (std::unique_ptr<PoolBacking> imported = ImportPool(core, pool)) {
+        PoolBacking* const made = imported.get();
+        pool.backing = std::move(imported);
+        return made;
+    }
+    Result<std::unique_ptr<PoolBacking>> made = MakeBuffer(core, pool.storage().size());
+    if (!made) {
+        return std::unexpected(std::move(made).error());
+    }
+    PoolBacking* const buffer = made->get();
+    pool.backing = *std::move(made);
+    return buffer;
 }
 
 // The pools a program's constants are in.
@@ -599,6 +608,7 @@ class Translator {
 
     // Ends the command buffer's work so that the host may read what it wrote.
     void Finish() {
+        HandOut();
         EndRendering(Restart::kTransfer);
         Settle();  // for the submissions after this one
         MemoryBarrier({VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT},
@@ -2354,141 +2364,207 @@ class Translator {
         if (storage.pitch != 0) {
             return UploadLinear(storage, image);
         }
-        const Layout layout = LayoutOf(tiled);
+        const auto layout = std::make_shared<const Layout>(LayoutOf(tiled));
         const std::span<const std::byte> pool = storage.pool ? storage.pool->storage() : std::span<const std::byte>{};
-        if (storage.offset > pool.size() || layout.size > pool.size() - storage.offset) {
+        if (storage.offset > pool.size() || layout->size > pool.size() - storage.offset) {
             return Fail(Errc::kInvalidArgument, std::format("a texture of {:#x} bytes at {:#x} of a pool of {:#x}",
-                                                            layout.size, storage.offset, pool.size()));
+                                                            layout->size, storage.offset, pool.size()));
         }
-        const std::span<const std::byte> bytes = pool.subspan(storage.offset, layout.size);
+        const std::span<const std::byte> bytes = pool.subspan(storage.offset, layout->size);
         const std::optional<std::uint64_t> hash = Changed(bytes, image);
         if (!hash) {
             return {};
         }
-        if (image.decoded) {
-            return UploadDecoded(desc, tiled, layout, bytes, image, *hash);
-        }
-        std::uint64_t total = 0;
-        for (const LevelLayout& level : layout.levels) {
-            total += std::uint64_t{level.columns} * level.rows * level.slices * tiled.bytes * tiled.layers;
-        }
-        auto staging = std::make_shared<Pool>(total);
-        Result<PoolBacking*> buffer = BufferOf(impl_.core, *staging);
-        if (!buffer) {
-            return std::unexpected(std::move(buffer).error());
-        }
-        std::vector<VkBufferImageCopy> regions;
-        std::uint64_t at = 0;
-        for (std::uint32_t layer = 0; layer < tiled.layers; ++layer) {
-            for (std::uint32_t level = 0; level < tiled.levels; ++level) {
-                const LevelLayout& shape = layout.levels[level];
-                const std::uint64_t size = std::uint64_t{shape.columns} * shape.rows * shape.slices * tiled.bytes;
-                const std::span<std::byte> untiled((*buffer)->mapped + at, size);
-                if (!Untile(tiled, layout, level, layer, bytes, untiled)) {
-                    return Fail(Errc::kInternal, "a texture's storage that does not untile");
-                }
-                if (image.red_and_blue_swapped) {
-                    SwapRedAndBlue(untiled);
-                }
-                regions.push_back({.bufferOffset = at,
-                                   .bufferRowLength = shape.columns * tiled.block,
-                                   .bufferImageHeight = shape.rows * BlockDown(tiled),
-                                   .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                                                        .mipLevel = level,
-                                                        .baseArrayLayer = layer,
-                                                        .layerCount = 1},
-                                   .imageExtent = {std::max(desc.width >> level, 1U),
-                                                   std::max(desc.height >> level, 1U), shape.slices}});
-                at += size;
-            }
-        }
-        EndRendering(Restart::kTransfer);
-        Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        vk_.vkCmdCopyBufferToImage(commands_, (*buffer)->buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                   static_cast<std::uint32_t>(regions.size()), regions.data());
-        ++impl_.stats.uploads;
-        impl_.stats.upload_bytes += staging->storage().size();
-        pending_.staging.push_back(std::move(staging));
-        Remember(image);
-        image.uploaded = hash;
-        return {};
-    }
-
-    // An ASTC texture's storage, each level of each layer untiled and decoded to RGBA8 (yuzu's
-    // decoder, third_party/yuzu/UPSTREAM.md) through the staging buffer.
-    Status UploadDecoded(const TextureDesc& desc, const BlockLinear& tiled, const Layout& layout,
-                         std::span<const std::byte> bytes, TextureBacking& image, std::uint64_t hash) {
-        constexpr std::uint64_t kBlockBytes = 16;
-        constexpr std::uint64_t kTexelBytes = 4;
-        // ASTC's 2D block sizes, across x down.
-        constexpr auto kBlocks = std::to_array<std::pair<std::uint32_t, std::uint32_t>>({{4, 4},
-                                                                                         {5, 4},
-                                                                                         {5, 5},
-                                                                                         {6, 5},
-                                                                                         {6, 6},
-                                                                                         {8, 5},
-                                                                                         {8, 6},
-                                                                                         {8, 8},
-                                                                                         {10, 5},
-                                                                                         {10, 6},
-                                                                                         {10, 8},
-                                                                                         {10, 10},
-                                                                                         {12, 10},
-                                                                                         {12, 12}});
         const std::uint32_t across = tiled.block;
         const std::uint32_t down = BlockDown(tiled);
-        if (desc.depth != 0 || tiled.bytes != kBlockBytes || !std::ranges::contains(kBlocks, std::pair{across, down})) {
+        if (image.decoded && (desc.depth != 0 || tiled.bytes != kAstcBlockBytes ||
+                              !std::ranges::contains(kAstcBlocks, std::pair{across, down}))) {
             return Fail(Errc::kUnsupported,
                         std::format("an ASTC texture of {} slices, blocks of {} x {} texels and {} bytes", desc.depth,
                                     across, down, tiled.bytes));
         }
-        const auto extent = [&](std::uint32_t level) {
-            return std::pair{std::max(desc.width >> level, 1U), std::max(desc.height >> level, 1U)};
+        // What a level's texels are in the buffer: its rows of blocks as they are, or rows of RGBA8
+        // texels where they are decoded.
+        struct Rows {
+            std::uint32_t width = 0;
+            std::uint32_t height = 0;
+            std::uint64_t bytes = 0;  // of one
+            std::uint32_t count = 0;  // in each slice
+        };
+        const auto rows_of = [&](std::uint32_t level) {
+            const LevelLayout& shape = layout->levels[level];
+            Rows rows{.width = std::max(desc.width >> level, 1U), .height = std::max(desc.height >> level, 1U)};
+            rows.bytes =
+                image.decoded ? std::uint64_t{rows.width} * kRgba8Bytes : std::uint64_t{shape.columns} * tiled.bytes;
+            rows.count = image.decoded ? rows.height : shape.rows;
+            return rows;
         };
         std::uint64_t total = 0;
         for (std::uint32_t level = 0; level < tiled.levels; ++level) {
-            const auto [width, height] = extent(level);
-            total += std::uint64_t{width} * height * kTexelBytes * tiled.layers;
+            const Rows rows = rows_of(level);
+            total += rows.bytes * rows.count * layout->levels[level].slices * tiled.layers;
         }
-        auto staging = std::make_shared<Pool>(total);
-        Result<PoolBacking*> buffer = BufferOf(impl_.core, *staging);
-        if (!buffer) {
-            return std::unexpected(std::move(buffer).error());
+        Result<Staged> staged = StagingFor(total);
+        if (!staged) {
+            return std::unexpected(std::move(staged).error());
         }
         std::vector<VkBufferImageCopy> regions;
-        std::vector<std::byte> blocks;
         std::uint64_t at = 0;
         for (std::uint32_t layer = 0; layer < tiled.layers; ++layer) {
             for (std::uint32_t level = 0; level < tiled.levels; ++level) {
-                const LevelLayout& shape = layout.levels[level];
-                blocks.assign(std::uint64_t{shape.columns} * shape.rows * kBlockBytes, std::byte{});
-                if (!Untile(tiled, layout, level, layer, bytes, blocks)) {
-                    return Fail(Errc::kInternal, "a texture's storage that does not untile");
+                const LevelLayout& shape = layout->levels[level];
+                const Rows rows = rows_of(level);
+                // Some rows of blocks at a time, for the workers to share a large level.
+                const std::uint64_t block_row = rows.bytes * (image.decoded ? down : 1);
+                const auto most = static_cast<std::uint32_t>(std::max<std::uint64_t>(kPieceBytes / block_row, 1));
+                for (std::uint32_t slice = 0; slice < shape.slices; ++slice) {
+                    for (std::uint32_t row = 0; row < shape.rows; row += most) {
+                        const std::uint32_t taken = std::min(most, shape.rows - row);
+                        Piece piece{.layout = layout,
+                                    .tiled = tiled,
+                                    .level = level,
+                                    .layer = layer,
+                                    .region = {.y = row, .z = slice, .width = shape.columns, .height = taken},
+                                    .from = bytes,
+                                    .red_and_blue_swapped = image.red_and_blue_swapped};
+                        std::uint64_t size = block_row * taken;
+                        if (image.decoded) {
+                            piece.width = rows.width;
+                            piece.height = std::min(taken * down, rows.height - (row * down));
+                            size = rows.bytes * piece.height;
+                        }
+                        piece.to =
+                            staged->bytes.subspan(at + (rows.bytes * rows.count * slice) + (block_row * row), size);
+                        Add(std::move(piece));
+                    }
                 }
-                const auto [width, height] = extent(level);
-                const std::uint64_t size = std::uint64_t{width} * height * kTexelBytes;
-                Tegra::Texture::ASTC::Decompress(
-                    std::span(reinterpret_cast<const std::uint8_t*>(blocks.data()), blocks.size()), width, height, 1,
-                    across, down, std::span(reinterpret_cast<std::uint8_t*>((*buffer)->mapped + at), size));
-                regions.push_back({.bufferOffset = at,
+                regions.push_back({.bufferOffset = staged->offset + at,
+                                   .bufferRowLength = image.decoded ? 0 : shape.columns * tiled.block,
+                                   .bufferImageHeight = image.decoded ? 0 : shape.rows * down,
                                    .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
                                                         .mipLevel = level,
                                                         .baseArrayLayer = layer,
                                                         .layerCount = 1},
-                                   .imageExtent = {width, height, 1}});
-                at += size;
+                                   .imageExtent = {rows.width, rows.height, shape.slices}});
+                at += rows.bytes * rows.count * shape.slices;
             }
         }
+        CopyUp(image, *staged, regions, *hash);
+        return {};
+    }
+
+    // Texels on their way to a texture: untiled, and decoded if they are ASTC (`width` not 0: that
+    // many RGBA8 texels in each of `height` rows; yuzu's decoder, third_party/yuzu/UPSTREAM.md).
+    static constexpr std::uint64_t kAstcBlockBytes = 16;
+    static constexpr std::uint64_t kRgba8Bytes = 4;
+    // ASTC's 2D block sizes, across x down.
+    static constexpr auto kAstcBlocks = std::to_array<std::pair<std::uint32_t, std::uint32_t>>({{4, 4},
+                                                                                                {5, 4},
+                                                                                                {5, 5},
+                                                                                                {6, 5},
+                                                                                                {6, 6},
+                                                                                                {8, 5},
+                                                                                                {8, 6},
+                                                                                                {8, 8},
+                                                                                                {10, 5},
+                                                                                                {10, 6},
+                                                                                                {10, 8},
+                                                                                                {10, 10},
+                                                                                                {12, 10},
+                                                                                                {12, 12}});
+    static constexpr std::uint64_t kPieceBytes = std::uint64_t{256} * 1024;
+    struct Piece {
+        std::shared_ptr<const Layout> layout;
+        BlockLinear tiled;
+        std::uint32_t level = 0;
+        std::uint32_t layer = 0;
+        Region region;
+        std::span<const std::byte> from;  // the texture's whole storage
+        std::span<std::byte> to;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        bool red_and_blue_swapped = false;
+    };
+    static void Move(const Piece& piece) {
+        // Its storage holds the layout and `to` the region, so neither copy can fail.
+        if (piece.width == 0) {
+            static_cast<void>(
+                Untile(piece.tiled, *piece.layout, piece.level, piece.layer, piece.region, piece.from, piece.to));
+            if (piece.red_and_blue_swapped) {
+                SwapRedAndBlue(piece.to);
+            }
+            return;
+        }
+        std::vector<std::byte> blocks(std::uint64_t{piece.region.width} * piece.region.height * kAstcBlockBytes);
+        static_cast<void>(
+            Untile(piece.tiled, *piece.layout, piece.level, piece.layer, piece.region, piece.from, blocks));
+        Tegra::Texture::ASTC::Decompress(std::span(reinterpret_cast<const std::uint8_t*>(blocks.data()), blocks.size()),
+                                         piece.width, piece.height, 1, piece.tiled.block, BlockDown(piece.tiled),
+                                         std::span(reinterpret_cast<std::uint8_t*>(piece.to.data()), piece.to.size()));
+    }
+    // Hands a piece to the workers, small ones together. The game's memory stays as it is until the
+    // submission returns, before which they are done (MoveAll).
+    void Add(Piece piece) {
+        pieces_bytes_ += piece.to.size();
+        pieces_.push_back(std::move(piece));
+        if (pieces_bytes_ >= kPieceBytes) {
+            HandOut();
+        }
+    }
+    void HandOut() {
+        if (!pieces_.empty()) {
+            impl_.workers->Run([pieces = std::exchange(pieces_, {})] { std::ranges::for_each(pieces, Move); });
+            pieces_bytes_ = 0;
+        }
+    }
+
+    // Room in a staging buffer for a texture's texels.
+    struct Staged {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        std::uint64_t offset = 0;
+        std::span<std::byte> bytes;
+    };
+    Result<Staged> StagingFor(std::uint64_t size) {
+        constexpr std::uint64_t kSize = Device::Impl::kStagingSize;
+        constexpr std::uint64_t kAlignment =
+            256;  // a multiple of every format's block, and what devices copy best from
+        const std::uint64_t at = (staging_used_ + kAlignment - 1) / kAlignment * kAlignment;
+        const bool own = size > kSize;
+        if (own || staging_ == nullptr || at + size > kSize) {
+            std::unique_ptr<PoolBacking> made;
+            if (!own && !impl_.free_staging.empty()) {
+                made = std::move(impl_.free_staging.back());
+                impl_.free_staging.pop_back();
+            } else {
+                Result<std::unique_ptr<PoolBacking>> buffer = MakeBuffer(impl_.core, own ? size : kSize);
+                if (!buffer) {
+                    return std::unexpected(std::move(buffer).error());
+                }
+                made = *std::move(buffer);
+            }
+            PoolBacking* const buffer = made.get();
+            buffer->reused = !own;
+            pending_.staging.push_back(std::move(made));
+            if (!own) {
+                staging_ = buffer;
+                staging_used_ = size;
+            }
+            return Staged{.buffer = buffer->buffer, .bytes = std::span(buffer->mapped, size)};
+        }
+        staging_used_ = at + size;
+        return Staged{.buffer = staging_->buffer, .offset = at, .bytes = std::span(staging_->mapped + at, size)};
+    }
+    // Copies a texture's texels from the staging buffer into it.
+    void CopyUp(TextureBacking& image, const Staged& staged, std::span<const VkBufferImageCopy> regions,
+                std::uint64_t hash) {
         EndRendering(Restart::kTransfer);
         Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        vk_.vkCmdCopyBufferToImage(commands_, (*buffer)->buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        vk_.vkCmdCopyBufferToImage(commands_, staged.buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                    static_cast<std::uint32_t>(regions.size()), regions.data());
         ++impl_.stats.uploads;
-        impl_.stats.upload_bytes += staging->storage().size();
-        pending_.staging.push_back(std::move(staging));
+        impl_.stats.upload_bytes += staged.bytes.size();
         Remember(image);
         image.uploaded = hash;
-        return {};
     }
 
     // A linear texture (one level, one layer): its rows of blocks `pitch` bytes apart, copied as they
@@ -2516,29 +2592,20 @@ class Translator {
         if (!hash) {
             return {};
         }
-        auto staging = std::make_shared<Pool>(size);
-        Result<PoolBacking*> buffer = BufferOf(impl_.core, *staging);
-        if (!buffer) {
-            return std::unexpected(std::move(buffer).error());
+        Result<Staged> staged = StagingFor(size);
+        if (!staged) {
+            return std::unexpected(std::move(staged).error());
         }
-        std::memcpy((*buffer)->mapped, bytes.data(), size);
+        std::ranges::copy(bytes, staged->bytes.begin());
         if (image.red_and_blue_swapped) {
-            SwapRedAndBlue(std::span((*buffer)->mapped, size));
+            SwapRedAndBlue(staged->bytes);
         }
-        const VkBufferImageCopy region{.bufferOffset = 0,
+        const VkBufferImageCopy region{.bufferOffset = staged->offset,
                                        .bufferRowLength = storage.pitch / tiled.bytes * tiled.block,
                                        .bufferImageHeight = rows * BlockDown(tiled),
                                        .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
                                        .imageExtent = {tiled.width, tiled.height, 1}};
-        EndRendering(Restart::kTransfer);
-        Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        vk_.vkCmdCopyBufferToImage(commands_, (*buffer)->buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                                   &region);
-        ++impl_.stats.uploads;
-        impl_.stats.upload_bytes += staging->storage().size();
-        pending_.staging.push_back(std::move(staging));
-        Remember(image);
-        image.uploaded = hash;
+        CopyUp(image, *staged, std::span(&region, 1), *hash);
         return {};
     }
 
@@ -2926,6 +2993,10 @@ class Translator {
         std::optional<std::uint64_t> uploaded;
     };
     std::vector<Before> before_;
+    PoolBacking* staging_ = nullptr;  // the submission's staging buffer with room left, and how much is taken
+    std::uint64_t staging_used_ = 0;
+    std::vector<Piece> pieces_;  // not handed out yet
+    std::uint64_t pieces_bytes_ = 0;
     std::set<const TextureBacking*> checked_;  // whose storage this submission has checked (Upload)
 };
 
@@ -2981,6 +3052,11 @@ void Device::Impl::Retire(std::uint64_t completed) {
         for (std::shared_ptr<Pool>& versions : done.versions) {
             if (versions->storage().size() == kVersionsSize) {
                 free_versions.push_back(std::move(versions));
+            }
+        }
+        for (std::unique_ptr<PoolBacking>& staging : done.staging) {
+            if (staging->reused && free_staging.size() < kFreeStaging) {
+                free_staging.push_back(std::move(staging));
             }
         }
         retired = done.number;
@@ -3079,6 +3155,7 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
     const Device::Impl::State before = impl.state;
     std::optional<Translator> translator;
     const auto drop = [&](Error error) -> Result<std::uint64_t> {
+        impl.workers->Finish();  // they write to the submission's buffers
         vk.vkFreeCommandBuffers(device, impl.command_pool, 1, &submission.commands);
         if (translator) {
             translator->Undo();
@@ -3122,7 +3199,10 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
         vk.vkCmdWriteTimestamp2(submission.commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, impl.timestamps,
                                 *submission.timestamps + 1);
     }
-    impl.stats.record_ns += Nanoseconds(std::chrono::steady_clock::now() - recording);
+    const auto recorded = std::chrono::steady_clock::now();
+    impl.stats.record_ns += Nanoseconds(recorded - recording);
+    impl.workers->Finish();
+    impl.stats.upload_wait_ns += Nanoseconds(std::chrono::steady_clock::now() - recorded);
     if (const VkResult result = vk.vkEndCommandBuffer(submission.commands); result != VK_SUCCESS) {
         return drop(VulkanError("vkEndCommandBuffer", result));
     }

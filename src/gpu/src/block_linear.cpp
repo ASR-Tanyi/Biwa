@@ -124,6 +124,11 @@ bool Untile(const BlockLinear& texture, const Layout& layout, std::uint32_t leve
                        tiled, linear);
 }
 
+bool Untile(const BlockLinear& texture, const Layout& layout, std::uint32_t level, std::uint32_t layer,
+            const Region& region, std::span<const std::byte> tiled, std::span<std::byte> linear) {
+    return Copy<false>(texture, layout, level, layer, region, tiled, linear);
+}
+
 bool Tile(const BlockLinear& texture, const Layout& layout, std::uint32_t level, std::uint32_t layer,
           const Region& region, std::span<const std::byte> linear, std::span<std::byte> tiled) {
     return Copy<true>(texture, layout, level, layer, region, linear, tiled);

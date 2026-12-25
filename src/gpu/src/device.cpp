@@ -619,6 +619,7 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     }
     const unsigned threads =
         options.compile_threads != 0 ? options.compile_threads : std::max(std::thread::hardware_concurrency() / 2, 1U);
+    impl->workers = std::make_unique<Workers>(threads);
     core->pipelines = std::make_unique<PipelineStore>(*core, options.cache_dir, DeviceIdentity(best->device), threads);
     if (const std::string problem = core->pipelines->problem(); !problem.empty()) {
         impl->cache_problem += std::format("{}{}", impl->cache_problem.empty() ? "" : "; ", problem);

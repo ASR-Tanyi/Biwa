@@ -550,6 +550,108 @@ TEST_F(TextureTest, SamplesAstcTextures) {
     }
 }
 
+// Textures of many pieces, which threads share: every texel of a plain one with levels and layers and
+// of one larger than a staging buffer, and an ASTC one whose last blocks are cut short, sampled.
+TEST_F(TextureTest, UploadsLargeTextures) {
+    const auto stored = [](const TextureDesc& desc, BlockLinear layout, const auto& block) {
+        const biwa::gpu::Layout levels = biwa::gpu::LayoutOf(layout);
+        const auto pool = std::make_shared<Pool>(levels.size);
+        for (std::uint32_t layer = 0; layer < layout.layers; ++layer) {
+            for (std::uint32_t level = 0; level < layout.levels; ++level) {
+                const biwa::gpu::LevelLayout& shape = levels.levels[level];
+                std::vector<std::byte> linear(std::uint64_t{shape.columns} * shape.rows * layout.bytes);
+                for (std::uint32_t y = 0; y < shape.rows; ++y) {
+                    for (std::uint32_t x = 0; x < shape.columns; ++x) {
+                        const auto bytes = block(x, y, layer + level);
+                        std::memcpy(&linear[((std::uint64_t{y} * shape.columns) + x) * layout.bytes], bytes.data(),
+                                    layout.bytes);
+                    }
+                }
+                EXPECT_TRUE(biwa::gpu::Tile(layout, levels, level, layer,
+                                            {.width = shape.columns, .height = shape.rows}, linear, pool->storage()));
+            }
+        }
+        return std::make_shared<Texture>(desc, biwa::gpu::TextureStorage{.pool = pool, .layout = layout});
+    };
+    const auto texel = [](std::uint32_t x, std::uint32_t y, std::uint32_t z) {
+        const std::uint32_t value = (x * 2654435761U) ^ (y * 40503U) ^ (z << 30);
+        std::array<std::byte, 4> bytes{};
+        std::memcpy(bytes.data(), &value, sizeof value);
+        return bytes;
+    };
+    struct Plain {
+        std::uint32_t width, height, levels, layers;
+    };
+    for (const Plain& each : {Plain{700, 611, 3, 2}, Plain{2200, 2100, 1, 1}}) {
+        const auto texture =
+            stored({.width = each.width, .height = each.height, .levels = each.levels, .layers = each.layers},
+                   {.width = each.width,
+                    .height = each.height,
+                    .levels = each.levels,
+                    .layers = each.layers,
+                    .block_height = 4},
+                   texel);
+        const biwa::Result<std::uint64_t> drawn = Draw(Nearest(texture));
+        ASSERT_TRUE(drawn) << drawn.error();
+        std::vector<biwa::gpu::Command> commands;
+        std::vector<std::shared_ptr<Pool>> read;
+        for (std::uint32_t layer = 0; layer < each.layers; ++layer) {
+            for (std::uint32_t level = 0; level < each.levels; ++level) {
+                const std::uint32_t width = each.width >> level;
+                const std::uint32_t height = each.height >> level;
+                read.push_back(std::make_shared<Pool>(std::uint64_t{width} * height * 4));
+                commands.emplace_back(CopyTextureToBuffer{.texture = texture,
+                                                          .width = width,
+                                                          .height = height,
+                                                          .pool = read.back(),
+                                                          .level = level,
+                                                          .layer = layer});
+            }
+        }
+        const std::vector<std::shared_ptr<const CommandList>> lists = {
+            std::make_shared<const CommandList>(CommandList{.commands = std::move(commands)})};
+        const biwa::Result<std::uint64_t> number = device_->Submit(lists);
+        ASSERT_TRUE(number) << number.error();
+        ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+        for (std::uint32_t i = 0; i < read.size(); ++i) {
+            const std::uint32_t level = i % each.levels;
+            const std::uint32_t width = each.width >> level;
+            std::uint64_t wrong = 0;
+            for (std::uint32_t y = 0; y < each.height >> level; ++y) {
+                for (std::uint32_t x = 0; x < width; ++x) {
+                    const auto expected = texel(x, y, (i / each.levels) + level);
+                    wrong +=
+                        std::memcmp(&read[i]->storage()[((std::uint64_t{y} * width) + x) * 4], expected.data(), 4) != 0;
+                }
+            }
+            EXPECT_EQ(wrong, 0U) << each.width << ", layer " << i / each.levels << ", level " << level;
+        }
+    }
+
+    const auto extent = [](std::uint32_t x, std::uint32_t y, std::uint32_t /*z*/) {
+        std::array<std::uint8_t, 16> bytes{0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  // void extent, LDR
+        bytes[9] = static_cast<std::uint8_t>(x);
+        bytes[8] = bytes[9];
+        bytes[11] = static_cast<std::uint8_t>(y);
+        bytes[10] = bytes[11];
+        bytes[14] = 0xFF;
+        bytes[15] = 0xFF;
+        return bytes;
+    };
+    const auto astc =
+        stored({.width = 1273, .height = 1018, .format = Format::kAstcUnorm},
+               {.width = 1273, .height = 1018, .block = 5, .bytes = 16, .block_height = 4, .block_down = 4}, extent);
+    const biwa::Result<std::uint64_t> number = Draw(Nearest(astc));
+    ASSERT_TRUE(number) << number.error();
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            const std::uint32_t across = ((2 * x) + 1) * 1273 / (2 * kSize) / 5;
+            const std::uint32_t down = ((2 * y) + 1) * 1018 / (2 * kSize) / 4;
+            EXPECT_EQ(Pixel(x, y), 0xFF00'0000U | ((down & 0xFF) << 8) | (across & 0xFF)) << x << ", " << y;
+        }
+    }
+}
+
 // The formats of one, two or four channels: a texture all of one texel, sampled. A channel the format
 // does not have reads 0, and alpha 1; negative values draw 0.
 TEST_F(TextureTest, SamplesNormalizedAndFloatFormats) {

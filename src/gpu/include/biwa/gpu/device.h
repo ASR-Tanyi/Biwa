@@ -183,6 +183,7 @@ class Device {
         std::uint64_t uniforms_unbound = 0;  // read as zeros by a draw or dispatch: none was bound
         std::uint64_t uploads = 0;
         std::uint64_t upload_bytes = 0;
+        std::uint64_t upload_wait_ns = 0;  // recording done, for the threads that untile and decode them
         std::uint64_t hashed_bytes = 0;
         std::uint64_t hash_ns = 0;
         // The bytes of textures sampled that needed no look, being in pools the game's CPU does not
