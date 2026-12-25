@@ -784,7 +784,7 @@ class Translator {
         vk_.vkCmdUpdateBuffer(commands_, (*buffer)->buffer, update.offset, size, update.data.data());
         updated_.push_back({.buffer = (*buffer)->buffer, .begin = update.offset, .end = update.offset + size});
         barrier_owed_ = true;
-        pending_.write_backs.push_back({.pool = update.pool, .offset = update.offset, .size = size});
+        WritesBack({.pool = update.pool, .offset = update.offset, .size = size});
         return {};
     }
 
@@ -1069,10 +1069,10 @@ class Translator {
         // What reaches the game's memory: the rows, not the bytes between them (the game's own).
         const std::uint32_t pieces = pitch == row_bytes ? 1 : copy.height;
         for (std::uint32_t row = 0; row < pieces; ++row) {
-            pending_.write_backs.push_back({.pool = copy.pool,
-                                            .offset = copy.offset + (std::uint64_t{row} * pitch),
-                                            .size = pieces == 1 ? *size : row_bytes,
-                                            .red_and_blue_swapped = (*image)->red_and_blue_swapped});
+            WritesBack({.pool = copy.pool,
+                        .offset = copy.offset + (std::uint64_t{row} * pitch),
+                        .size = pieces == 1 ? *size : row_bytes,
+                        .red_and_blue_swapped = (*image)->red_and_blue_swapped});
         }
         return {};
     }
@@ -1501,7 +1501,7 @@ class Translator {
                 return written;
             }
             if (stored.storage.written && bound) {
-                pending_.write_backs.push_back({.pool = bound->pool, .offset = bound->offset, .size = bound->size});
+                WritesBack({.pool = bound->pool, .offset = bound->offset, .size = bound->size});
                 out.writes_storage = true;
             }
         }
@@ -2122,7 +2122,9 @@ class Translator {
     }
 
     // A texture's storage is checked (hashed) once a submission, however many draws sample it: the
-    // submission is recorded from what the game's memory holds as it submits.
+    // submission is recorded from what the game's memory holds as it submits. In a pool the game's
+    // CPU does not reach it is not checked again once uploaded, unless something wrote to it (a
+    // texture made again, or a pool, is another object, uploaded for itself).
     Status Upload(Texture& texture, TextureBacking& image) {
         const std::optional<TextureStorage>& stored = texture.storage();
         if (image.gpu_written || (image.aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0 || checked_.contains(&image)) {
@@ -2133,6 +2135,10 @@ class Translator {
         }
         const TextureStorage& storage = *stored;
         checked_.insert(&image);
+        if (image.uploaded && storage.pool && storage.pool->Constant(storage.offset, image.storage_size)) {
+            impl_.stats.constant_bytes += image.storage_size;
+            return {};
+        }
         const TextureDesc& desc = texture.desc();
         const BlockLinear& tiled = storage.layout;
         if (tiled.width != desc.width || tiled.height != desc.height || tiled.levels != desc.levels ||
@@ -2150,7 +2156,7 @@ class Translator {
                                                             layout.size, storage.offset, pool.size()));
         }
         const std::span<const std::byte> bytes = pool.subspan(storage.offset, layout.size);
-        const std::optional<std::uint64_t> hash = Changed(storage, bytes, image);
+        const std::optional<std::uint64_t> hash = Changed(bytes, image);
         if (!hash) {
             return {};
         }
@@ -2301,7 +2307,7 @@ class Translator {
                                                             size, storage.offset, pool.size()));
         }
         const std::span<const std::byte> bytes = pool.subspan(storage.offset, size);
-        const std::optional<std::uint64_t> hash = Changed(storage, bytes, image);
+        const std::optional<std::uint64_t> hash = Changed(bytes, image);
         if (!hash) {
             return {};
         }
@@ -2332,31 +2338,24 @@ class Translator {
     }
 
     // The hash of a texture's storage (`bytes`), where it is not that of what was uploaded last.
-    std::optional<std::uint64_t> Changed(const TextureStorage& storage, std::span<const std::byte> bytes,
-                                         TextureBacking& image) {
+    std::optional<std::uint64_t> Changed(std::span<const std::byte> bytes, TextureBacking& image) {
         const auto start = std::chrono::steady_clock::now();
         const std::uint64_t hash = XXH3_64bits(bytes.data(), bytes.size());
-        Device::Stats& stats = impl_.stats;
-        stats.hash_ns += static_cast<std::uint64_t>(
+        impl_.stats.hash_ns += static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
-        stats.hashed_bytes += bytes.size();
-
-        const Pool& pool = *storage.pool;
-        const auto access = static_cast<std::size_t>(pool.cpu_access());
-        const bool flushed = pool.FlushedSince(image.flushes_checked, storage.offset, bytes.size());
-        image.flushes_checked = pool.flushes();
-        stats.hashed_by_access.at(access) += bytes.size();
-        if (image.uploaded && !flushed && pool.cpu_access() != CpuAccess::kUncached) {
-            stats.hashed_unflushed += bytes.size();
-        }
+        impl_.stats.hashed_bytes += bytes.size();
+        image.storage_size = bytes.size();
         if (image.uploaded == hash) {
             return std::nullopt;
         }
-        if (image.uploaded) {
-            ++stats.changed.at(access);
-            stats.changed_flushed.at(access) += flushed ? 1 : 0;
-        }
+        impl_.stats.textures_changed += image.uploaded ? 1 : 0;
         return hash;
+    }
+
+    // What the submission writes to a pool, which reaches the game's memory once it is done.
+    void WritesBack(WriteBack write) {
+        write.pool->Written(write.offset, write.size);
+        pending_.write_backs.push_back(std::move(write));
     }
 
     // A 3D texture is seen only as 3D (no 2D_ARRAY_COMPATIBLE views of its slices yet), and only it.

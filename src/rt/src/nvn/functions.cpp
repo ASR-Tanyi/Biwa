@@ -449,14 +449,10 @@ void SyncFinalize(Nvn& nvn, Address sync) {
 
 // ---- Memory pools: builder settings at 0x8 storage, 0x10 size, 0x18 flags
 
-// NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS (1), CPU_UNCACHED (2) and CPU_CACHED (4), one of which is set.
+// NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS (1), or CPU_UNCACHED (2) or CPU_CACHED (4).
 gpu::CpuAccess CpuAccessOf(std::uint32_t flags) {
     constexpr std::uint32_t kNoAccess = 1;
-    constexpr std::uint32_t kUncached = 2;
-    if ((flags & kNoAccess) != 0) {
-        return gpu::CpuAccess::kNone;
-    }
-    return (flags & kUncached) != 0 ? gpu::CpuAccess::kUncached : gpu::CpuAccess::kCached;
+    return (flags & kNoAccess) != 0 ? gpu::CpuAccess::kNone : gpu::CpuAccess::kReadWrite;
 }
 
 void MemoryPoolBuilderSetStorage(Nvn& /*nvn*/, Address builder, Address memory, std::uint64_t size) {
@@ -498,7 +494,12 @@ std::int32_t MemoryPoolInitialize(Nvn& nvn, Address pool, Address builder) {
 }
 void MemoryPoolFinalize(Nvn& nvn, Address pool) {
     const Lock lock(StateOf(nvn).mutex);
-    StateOf(nvn).Remove(Kind::kMemoryPool, pool, "nvnMemoryPoolFinalize");
+    State& state = StateOf(nvn);
+    // Its memory is the game's again, whatever still names the pool.
+    const std::shared_ptr<gpu::Pool> memory =
+        state.Get<MemoryPool>(Kind::kMemoryPool, pool, "nvnMemoryPoolFinalize").gpu;
+    memory->Written(0, memory->storage().size());
+    state.Remove(Kind::kMemoryPool, pool, "nvnMemoryPoolFinalize");
 }
 Address MemoryPoolMap(Nvn& nvn, Address pool) {
     const Lock lock(StateOf(nvn).mutex);
@@ -563,14 +564,14 @@ std::uint64_t BufferGetSize(Nvn& nvn, Address buffer) {
     return StateOf(nvn).Get<Buffer>(Kind::kBuffer, buffer, "nvnBufferGetSize").size;
 }
 // nvnBufferFlushMappedRange and InvalidateMappedRange carry a range of a CPU-cached pool from the
-// CPU's cache to memory, and the other way: Biwa's storage is coherent, and flushes are only counted
-// (gpu::Pool::Flush).
+// CPU's cache to memory, and the other way: Biwa's storage is coherent, so a flush says only that the
+// game wrote there (gpu::Pool::Written).
 void BufferFlushMappedRange(Nvn& nvn, Address buffer, std::int64_t offset, std::uint64_t size) {
     const Lock lock(StateOf(nvn).mutex);
     State& state = StateOf(nvn);
     const Buffer& flushed = state.Get<Buffer>(Kind::kBuffer, buffer, "nvnBufferFlushMappedRange");
     if (const auto at = state.FindPool(flushed.address + static_cast<std::uint64_t>(offset), size)) {
-        at->pool->Flush(at->offset, size);
+        at->pool->Written(at->offset, size);
     }
 }
 void BufferInvalidateMappedRange(Nvn& nvn, Address buffer, std::int64_t /*offset*/, std::uint64_t /*size*/) {
@@ -2877,6 +2878,14 @@ gpu::Rect RegionRect(const TextureSettings& texture, Address region, std::string
             .width = static_cast<std::uint32_t>(copy.width),
             .height = static_cast<std::uint32_t>(copy.height)};
 }
+// The CPU writes to a texture's storage (gpu::Pool::Written), all of it for a region of it.
+void StorageWritten(const Texture& texture) {
+    if (const auto& storage = texture.gpu->storage(); storage && storage->pool) {
+        storage->pool->Written(storage->offset, storage->pitch != 0
+                                                    ? std::uint64_t{storage->pitch} * storage->layout.height
+                                                    : gpu::LayoutOf(storage->layout).size);
+    }
+}
 // nvnTextureWriteTexels(Strided): the CPU writes a region of texels into a texture's storage,
 // tiled as the GPU reads it (a draw that samples it then uploads it, as its storage changed). The
 // data's rows are `row_stride` bytes apart and its images (a 3D texture's slices, or layers)
@@ -2935,6 +2944,7 @@ void WriteTexels(Nvn& nvn, Address texture, Address view, Address region, Addres
                         sem_host(data + (image * image_step) + (row * row_step)), row_bytes);
         }
     }
+    StorageWritten(target);
     const std::span<std::byte> bytes = storage.pool->storage().subspan(storage.offset);
     if (storage.pitch != 0) {  // a linear texture's rows, a pitch apart (one level, one layer)
         const std::uint64_t start = (std::uint64_t{x} / block * tiled.bytes);
@@ -2971,16 +2981,10 @@ void WriteTexels(Nvn& nvn, Address texture, Address view, Address region, Addres
     }
 }
 // nvnTextureFlushTexels: makes the CPU's writes of a region visible to the GPU; Biwa's storage is
-// seen as soon as it is written (a draw uploads a texture whose storage changed), so the flush, taken
-// as one of all of the texture, is only counted.
+// seen as soon as it is written, so a flush says only that the game wrote there.
 void TextureFlushTexels(Nvn& nvn, Address texture, Address /*view*/, Address /*region*/) {
     const Lock lock(StateOf(nvn).mutex);
-    const Texture& flushed = StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnTextureFlushTexels");
-    if (const auto& storage = flushed.gpu->storage(); storage && storage->pool) {
-        storage->pool->Flush(storage->offset, storage->pitch != 0
-                                                  ? std::uint64_t{storage->pitch} * storage->layout.height
-                                                  : gpu::LayoutOf(storage->layout).size);
-    }
+    StorageWritten(StateOf(nvn).Get<Texture>(Kind::kTexture, texture, "nvnTextureFlushTexels"));
 }
 void TextureWriteTexels(Nvn& nvn, Address texture, Address view, Address region, Address data) {
     WriteTexels(nvn, texture, view, region, data, 0, 0, "nvnTextureWriteTexels");

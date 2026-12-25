@@ -75,7 +75,7 @@ overwrites its stack.
   so GPU addresses are unique (an interval map turns one into pool and offset). A buffer's address
   is its pool's address plus its offset; `nvnBufferMap` and `nvnMemoryPoolMap` give the storage's
   guest address. `nvnBufferFlushMappedRange` and `InvalidateMappedRange` (`buffer, offset, size`),
-  for CPU-cached pools, have nothing to do; flushes are only counted, for `--stats`.
+  for CPU-cached pools, have nothing to do; a flush only says that the game wrote there.
 - A pool's flags say how the CPU reaches it, `CPU_NO_ACCESS` (1), `CPU_UNCACHED` (2) or `CPU_CACHED`
   (4), and how the GPU does, `GPU_NO_ACCESS` (8), `GPU_UNCACHED` (0x10) or `GPU_CACHED` (0x20);
   `SHADER_CODE` (0x40), `COMPRESSIBLE` (0x80) and others follow. A retail game fills a model's or a

@@ -239,39 +239,64 @@ TEST_F(TextureTest, ChecksATexturesStorageOnceASubmission) {
     }
 }
 
-// What the stats tell of a texture's changes: the bytes hashed by the CPU's access to its pool, those
-// not flushed since the last look, and the changes, flushed or not. A flush elsewhere in the pool,
-// or past its end, is none of the texture's.
-TEST_F(TextureTest, CountsChangesTheGameFlushed) {
+// A texture in a pool the game's CPU does not reach is looked at once: as it is uploaded. What
+// writes to its storage after all (the GPU, here; elsewhere in the pool is nothing to it) has it
+// looked at in every submission from then on, and so has a pool the CPU reaches.
+TEST_F(TextureTest, LooksAtConstantStorageOnce) {
     using biwa::gpu::CpuAccess;
     const std::uint64_t bytes = biwa::gpu::LayoutOf(BlockLinear{.width = kSize, .height = kSize, .layers = 1}).size;
-    for (const CpuAccess access : {CpuAccess::kNone, CpuAccess::kUncached, CpuAccess::kCached}) {
-        pool_ = std::make_shared<Pool>(std::span(storage_), access);
-        const std::shared_ptr<Texture> texture = PatternTexture(kSize, kSize, 1);
-        const auto i = static_cast<std::size_t>(access);
-        const auto draw = [&] {
-            const Device::Stats before = device_->stats();
-            const biwa::Result<std::uint64_t> number = Draw(Nearest(texture));
-            EXPECT_TRUE(number) << number.error();
-            const Device::Stats after = device_->stats();
-            EXPECT_EQ(after.hashed_by_access.at(i) - before.hashed_by_access.at(i), bytes);
-            return std::array{after.hashed_unflushed - before.hashed_unflushed,
-                              after.changed.at(i) - before.changed.at(i),
-                              after.changed_flushed.at(i) - before.changed_flushed.at(i)};
-        };
-        using Seen = std::array<std::uint64_t, 3>;
-        const std::uint64_t unflushed = access == CpuAccess::kUncached ? 0 : bytes;
-        EXPECT_EQ(draw(), (Seen{0, 0, 0}));  // the first look
-        EXPECT_EQ(draw(), (Seen{unflushed, 0, 0}));
-        storage_[kTextures] ^= std::byte{1};
-        pool_->Flush(kTextures + bytes + 0x1000, 0x100);
-        pool_->Flush(storage_.size() - 0x100, 0x100000);
-        EXPECT_EQ(draw(), (Seen{unflushed, 1, 0}));
-        storage_[kTextures] ^= std::byte{1};
-        pool_->Flush(kTextures, bytes);
-        EXPECT_EQ(draw(), (Seen{0, 1, 1}));
-        EXPECT_EQ(draw(), (Seen{unflushed, 0, 0}));  // that flush was seen
-    }
+    using Seen = std::array<std::uint64_t, 4>;  // bytes hashed, bytes taken as constant, changes, uploads
+    const auto draw = [&](const std::shared_ptr<Texture>& texture) {
+        const Device::Stats before = device_->stats();
+        const biwa::Result<std::uint64_t> number = Draw(Nearest(texture));
+        EXPECT_TRUE(number) << number.error();
+        const Device::Stats after = device_->stats();
+        return Seen{after.hashed_bytes - before.hashed_bytes, after.constant_bytes - before.constant_bytes,
+                    after.textures_changed - before.textures_changed, after.uploads - before.uploads};
+    };
+    const std::shared_ptr<Texture> reached = PatternTexture(kSize, kSize, 1);
+    EXPECT_EQ(draw(reached), (Seen{bytes, 0, 0, 1}));
+    EXPECT_EQ(draw(reached), (Seen{bytes, 0, 0, 0}));
+    storage_[kTextures] ^= std::byte{1};
+    EXPECT_EQ(draw(reached), (Seen{bytes, 0, 1, 1}));
+
+    pool_ = std::make_shared<Pool>(std::span(storage_), CpuAccess::kNone);
+    const std::shared_ptr<Texture> constant = PatternTexture(kSize, kSize, 1);
+    EXPECT_EQ(draw(constant), (Seen{bytes, 0, 0, 1}));
+    EXPECT_EQ(draw(constant), (Seen{0, bytes, 0, 0}));  // the draws' readback writes elsewhere in the pool
+    // The same storage seen as another texture is uploaded for itself.
+    const std::shared_ptr<Texture> alias = PatternTexture(kSize, kSize, 1);
+    EXPECT_EQ(draw(alias), (Seen{bytes, 0, 0, 1}));
+
+    // The GPU writes its first texel: seen once the write is done.
+    const std::vector<std::byte> white(4, std::byte{0xFF});
+    const std::vector<std::shared_ptr<const CommandList>> lists = {std::make_shared<const CommandList>(
+        CommandList{.commands = {biwa::gpu::UpdateBuffer{.pool = pool_, .offset = kTextures, .data = white}}})};
+    const biwa::Result<std::uint64_t> number = device_->Submit(lists);
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(draw(constant), (Seen{bytes, 0, 1, 1}));
+    EXPECT_EQ(Pixel(0, 0), kWhite);
+    EXPECT_EQ(draw(constant), (Seen{bytes, 0, 0, 0}));
+}
+
+// The pages of a pool that stay as they are.
+TEST(PoolTest, KnowsWhatIsConstant) {
+    using biwa::gpu::CpuAccess;
+    std::vector<std::byte> memory(0x4800);
+    EXPECT_FALSE(Pool(std::span(memory)).Constant(0, 1));
+    Pool pool(std::span(memory), CpuAccess::kNone);
+    EXPECT_TRUE(pool.Constant(0, memory.size()));
+    pool.Written(0x1FFF, 2);
+    EXPECT_TRUE(pool.Constant(0, 0x1000));
+    EXPECT_FALSE(pool.Constant(0xFFF, 2));
+    EXPECT_FALSE(pool.Constant(0x2FFF, 1));
+    EXPECT_TRUE(pool.Constant(0x3000, 0x1800));
+    pool.Written(0x5000, 1);  // past its end
+    pool.Written(0x4700, 0);
+    EXPECT_TRUE(pool.Constant(0x3000, 0x1800));
+    pool.Written(0x4700, 0x10000);  // as far as it goes
+    EXPECT_FALSE(pool.Constant(0x4000, 1));
 }
 
 // A linear (pitch) texture: its rows 96 bytes apart, sampled as they are, and uploaded again when

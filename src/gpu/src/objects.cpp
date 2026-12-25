@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <span>
 #include <type_traits>
 
 #include "biwa/gpu/commands.h"
@@ -12,33 +11,39 @@
 namespace biwa::gpu {
 
 static_assert(std::is_nothrow_move_constructible_v<Command>);
-static_assert(static_cast<std::size_t>(CpuAccess::kCached) + 1 == kCpuAccesses);
 
 namespace {
 
-constexpr std::uint64_t kFlushPage = 0x1000;
-
-// The pages of a pool, given one item each in `pages`, that `size` bytes at `offset` lie in.
-template <typename T>
-std::span<T> Pages(std::span<T> pages, std::uint64_t offset, std::uint64_t size) {
-    const std::uint64_t first = offset / kFlushPage;
-    const std::uint64_t end = (offset + size + kFlushPage - 1) / kFlushPage;
-    return size == 0 || end > pages.size() ? std::span<T>{} : pages.subspan(first, end - first);
-}
+constexpr std::uint64_t kPage = 0x1000;
 
 }  // namespace
 
-void Pool::Flush(std::uint64_t offset, std::uint64_t size) {
-    if (flushed_.empty()) {
-        flushed_.resize((storage_.size() + kFlushPage - 1) / kFlushPage);
+void Pool::Written(std::uint64_t offset, std::uint64_t size) {
+    if (cpu_access_ != CpuAccess::kNone || size == 0 || offset >= storage_.size()) {
+        return;
     }
-    ++flushes_;
-    std::ranges::fill(Pages(std::span(flushed_), offset, size), flushes_);
+    if (written_.empty()) {
+        written_.resize((storage_.size() + kPage - 1) / kPage);
+    }
+    const std::uint64_t last = std::min<std::uint64_t>(size - 1, storage_.size() - 1 - offset) + offset;
+    for (std::uint64_t page = offset / kPage; page <= last / kPage; ++page) {
+        written_[page] = true;
+    }
 }
 
-bool Pool::FlushedSince(std::uint32_t flushes, std::uint64_t offset, std::uint64_t size) const {
-    return std::ranges::any_of(Pages(std::span(flushed_), offset, size),
-                               [&](std::uint32_t last) { return last > flushes; });
+bool Pool::Constant(std::uint64_t offset, std::uint64_t size) const {
+    if (cpu_access_ != CpuAccess::kNone) {
+        return false;
+    }
+    if (written_.empty() || size == 0) {
+        return true;
+    }
+    for (std::uint64_t page = offset / kPage; page <= (offset + size - 1) / kPage; ++page) {
+        if (page >= written_.size() || written_[page]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace biwa::gpu

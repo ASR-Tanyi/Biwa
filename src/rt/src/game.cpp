@@ -234,7 +234,8 @@ class StatsReporter {
                 return static_cast<double>(after - earlier) / frames;
             };
             line += std::format(
-                "; GPU busy {:.0f} ms/s, recording {:.0f} ms/s, hashing textures {:.0f} ms/s ({:.0f} MB/s); a frame: "
+                "; GPU busy {:.0f} ms/s, recording {:.0f} ms/s, hashing textures {:.0f} ms/s ({:.0f} MB/s, "
+                "and {:.0f} MB/s in constant pools not hashed), {} of them changed; a frame: "
                 "{:.0f} draws, {:.0f} dispatches, {:.0f} renderings, {:.0f} barriers, {:.1f} copies of render targets "
                 "({:.1f} of depth, {:.1f} MB), {:.1f} depth targets sampled in place, {:.1f} uploads ({:.1f} MB), "
                 "{:.1f} uniform buffers read with none bound",
@@ -242,7 +243,9 @@ class StatsReporter {
                 per_second(gpu_now.record_ns, gpu_before.record_ns) / 1e6,
                 per_second(gpu_now.hash_ns, gpu_before.hash_ns) / 1e6,
                 per_second(gpu_now.hashed_bytes, gpu_before.hashed_bytes) / 1e6,
-                per_frame(gpu_now.draws, gpu_before.draws), per_frame(gpu_now.dispatches, gpu_before.dispatches),
+                per_second(gpu_now.constant_bytes, gpu_before.constant_bytes) / 1e6,
+                gpu_now.textures_changed - gpu_before.textures_changed, per_frame(gpu_now.draws, gpu_before.draws),
+                per_frame(gpu_now.dispatches, gpu_before.dispatches),
                 per_frame(gpu_now.renderings, gpu_before.renderings), per_frame(gpu_now.barriers, gpu_before.barriers),
                 per_frame(gpu_now.target_copies, gpu_before.target_copies),
                 per_frame(gpu_now.depth_target_copies, gpu_before.depth_target_copies),
@@ -251,22 +254,6 @@ class StatsReporter {
                 per_frame(gpu_now.uploads, gpu_before.uploads),
                 per_frame(gpu_now.upload_bytes, gpu_before.upload_bytes) / 1e6,
                 per_frame(gpu_now.uniforms_unbound, gpu_before.uniforms_unbound));
-            // Whether the game tells of its changes to textures: by how its CPU reaches their pools.
-            const auto hashed = [&](gpu::CpuAccess access) {
-                const auto i = static_cast<std::size_t>(access);
-                return per_second(gpu_now.hashed_by_access.at(i), gpu_before.hashed_by_access.at(i)) / 1e6;
-            };
-            const auto changed = [&](gpu::CpuAccess access) {
-                const auto i = static_cast<std::size_t>(access);
-                return std::format("{} ({} flushed)", gpu_now.changed.at(i) - gpu_before.changed.at(i),
-                                   gpu_now.changed_flushed.at(i) - gpu_before.changed_flushed.at(i));
-            };
-            line += std::format(
-                "; textures hashed in pools its CPU does not reach/uncached/cached: {:.0f}/{:.0f}/{:.0f} MB/s, "
-                "{:.0f} MB/s of them not flushed since; textures it changed there: {}, {}, {}",
-                hashed(gpu::CpuAccess::kNone), hashed(gpu::CpuAccess::kUncached), hashed(gpu::CpuAccess::kCached),
-                per_second(gpu_now.hashed_unflushed, gpu_before.hashed_unflushed) / 1e6, changed(gpu::CpuAccess::kNone),
-                changed(gpu::CpuAccess::kUncached), changed(gpu::CpuAccess::kCached));
             // What the device holds now: growing from line to line in one place is a leak.
             const auto megabytes = [](std::uint64_t bytes) { return static_cast<double>(bytes) / 1e6; };
             line += std::format(

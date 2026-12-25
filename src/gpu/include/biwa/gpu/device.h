@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -173,15 +172,10 @@ class Device {
         std::uint64_t upload_bytes = 0;
         std::uint64_t hashed_bytes = 0;
         std::uint64_t hash_ns = 0;
-        // Of what was hashed, whether the game itself told of the changes: the bytes by how its CPU
-        // reaches their pool (CpuAccess); those of textures uploaded before, in pools its CPU does
-        // not write past its cache, none of which it had flushed since they were last hashed (what
-        // relying on flushes would not hash); and the textures whose storage had changed since it
-        // was uploaded, with those of them the game had flushed.
-        std::array<std::uint64_t, kCpuAccesses> hashed_by_access{};
-        std::uint64_t hashed_unflushed = 0;
-        std::array<std::uint64_t, kCpuAccesses> changed{};
-        std::array<std::uint64_t, kCpuAccesses> changed_flushed{};
+        // The bytes of textures sampled that needed no look, being in pools the game's CPU does not
+        // reach (Pool::Constant), and the textures a look found changed since they were uploaded.
+        std::uint64_t constant_bytes = 0;
+        std::uint64_t textures_changed = 0;
         // What there is now, to see what a long run keeps: textures' images and the memory they take
         // (copies of render targets among them), shaders' views of them, buffers and the memory the
         // device allocated for them, the game's memory used as the device's, the copies of render
