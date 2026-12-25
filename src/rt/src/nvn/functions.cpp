@@ -1560,8 +1560,10 @@ void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t i
             Stop(std::format("{}: {}", kFunction, number.error().message()));
         }
         presenting.submitted = *number;
-        state.vsync = NextVsync(state.vsync, std::chrono::steady_clock::now(), presented_to.present_interval);
+        const auto now = std::chrono::steady_clock::now();
+        state.vsync = NextVsync(state.vsync, now, presented_to.present_interval);
         shown = state.vsync;
+        state.frame_times.Shown(std::max(shown, now));  // when the game goes on: at the vsync, or late
         ++state.presents_by_interval.at(static_cast<std::size_t>(std::clamp(presented_to.present_interval, 0, 3)));
     }
     const auto sleeping = std::chrono::steady_clock::now();

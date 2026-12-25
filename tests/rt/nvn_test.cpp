@@ -2892,6 +2892,33 @@ TEST_F(NvnTest, GivesAWindowsTexturesInTurn) {
     EXPECT_EQ(nvn_->state().gpu, nullptr);
 }
 
+// What --stats says of a window's frames: 98 of 10 ms, one of 20 and a stall.
+TEST(FrameTimesTest, SummarisesTheFramesSinceTheLastLook) {
+    using std::chrono::milliseconds;
+    nvn::FrameTimes frames;
+    std::chrono::steady_clock::time_point at{milliseconds(1000)};
+    frames.Shown(at);
+    EXPECT_EQ(frames.Take().worst, milliseconds(0));  // none has ended yet
+    const auto show = [&](milliseconds after) { frames.Shown(at += after); };
+    show(milliseconds(500));
+    show(milliseconds(20));
+    for (int i = 0; i < 98; ++i) {
+        show(milliseconds(10));
+    }
+    const nvn::FrameTimes::Summary hundred = frames.Take();
+    EXPECT_EQ(hundred.p99, milliseconds(20));  // the 99th of the 100 in order
+    EXPECT_EQ(hundred.worst, milliseconds(500));
+    // More than it keeps: the worst is of them all.
+    show(milliseconds(700));
+    for (std::size_t i = 0; i < nvn::FrameTimes::kKept; ++i) {
+        show(milliseconds(10));
+    }
+    const nvn::FrameTimes::Summary many = frames.Take();
+    EXPECT_EQ(many.p99, milliseconds(10));
+    EXPECT_EQ(many.worst, milliseconds(700));
+    EXPECT_EQ(frames.Take().p99, milliseconds(0));
+}
+
 // Presentations are shown at the console's vsyncs on the host's clock: `interval` vsyncs after the
 // last, at the next vsync when more than a vsync late (counting on from then), or at once for
 // interval 0. The vsyncs are the multiples of the period from the clock's epoch.

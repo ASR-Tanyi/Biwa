@@ -173,11 +173,14 @@ class StatsReporter {
     struct Presents {
         std::array<std::uint64_t, 4> by_interval{};
         std::uint64_t sleep_ns = 0;
+        nvn::FrameTimes::Summary frame_times;  // since the last look
     };
     [[nodiscard]] Presents PresentStats() const {
         nvn::State& state = graphics_.state();
         const std::scoped_lock lock(state.mutex);
-        return {.by_interval = state.presents_by_interval, .sleep_ns = state.present_sleep_ns.load()};
+        return {.by_interval = state.presents_by_interval,
+                .sleep_ns = state.present_sleep_ns.load(),
+                .frame_times = state.frame_times.Take()};
     }
 
     void Report() {
@@ -209,6 +212,13 @@ class StatsReporter {
             if (device_ != nullptr) {
                 line += std::format(", {} samples queued, {} dropped", device_->queued(), dropped_now - dropped_before);
             }
+            // A frame a vsync late now and then, or frames that stall?
+            const auto milliseconds = [](nvn::FrameTimes::Time time) {
+                return std::chrono::duration<double, std::milli>(time).count();
+            };
+            line +=
+                std::format("; frame time: 99% within {:.1f} ms, worst {:.1f} ms",
+                            milliseconds(presents_now.frame_times.p99), milliseconds(presents_now.frame_times.worst));
             // How the game paces itself: the present intervals it asked for (vsyncs a frame), and the
             // time presenting slept for vsync, the frame's spare time.
             line += std::format("; presents at interval 0/1/2/more: {}/{}/{}/{}, sleeping {:.0f} ms/s for vsync",

@@ -25,6 +25,7 @@
 #include "biwa/gpu/device.h"
 #include "biwa/rt/system.h"
 #include "biwa/shader/cache.h"
+#include "frame_times.h"
 
 // The NVN objects the game initialised, and their recorded commands (docs/notes/nvn-abi.md).
 
@@ -278,6 +279,7 @@ class State {
     // and the time they slept until their vsync.
     std::array<std::uint64_t, 4> presents_by_interval{};
     std::atomic<std::uint64_t> present_sleep_ns{0};
+    FrameTimes frame_times;
 
    private:
     template <class T>
