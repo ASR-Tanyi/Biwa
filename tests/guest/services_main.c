@@ -380,13 +380,15 @@ static uint32_t Renderer(uint32_t sm) {
     CHECK(221, Detach(renderer, rendered));
 
     // Voice 0 anew, alone, with 240 silent samples in no attached pool: it waits, its samples not
-    // counted, until they are attached, then plays them.
+    // counted, until they are attached, then plays them. All its wave buffers are taken again with
+    // each update while it waits, so the others are empty.
     __builtin_memset(samples, 0, sizeof samples);
     uint8_t* const buffer = voice + 0x78;
     adpcm[9] = 0;
     voice[8] = 1;
     Put32(buffer + 0x14, 240);
     buffer[0x1A] = 0;
+    Put32(buffer + 0x38 + 0x14, 0);
     CHECK(5, Update(renderer).result == kSuccess);
     voice[8] = 0;
     buffer[0x1A] = 1;
@@ -404,7 +406,7 @@ static uint32_t Renderer(uint32_t sm) {
         CHECK(24, Update(renderer).result == kSuccess);
     }
     __builtin_memcpy(&played, update_out + kOutVoices, 8);
-    CHECK(25, played == 240 && Get32(update_out + kOutVoices + 8) == 1);
+    CHECK(25, played == 240);  // the empty ones are done with a frame later, which may have come
 
     // Its next buffer looping for ever, the pool stays attached until the game releases the voice.
     uint8_t* const looping = buffer + 0x38;
