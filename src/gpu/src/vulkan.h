@@ -83,6 +83,7 @@ struct Core {
         std::atomic<std::uint64_t> buffers = 0;
         std::atomic<std::uint64_t> buffer_bytes = 0;
         std::atomic<std::uint64_t> imported_bytes = 0;
+        std::atomic<std::uint64_t> make_ns = 0;  // the time images and buffers took to make, so far
     };
     Live live;
 
@@ -312,7 +313,9 @@ struct Device::Impl {
     std::uint64_t display_height = 0;
     std::uint64_t last_present = 0;
     std::uint64_t presents = 0;
-    Device::Stats stats;  // all but submissions and presents, kept above
+    Device::Stats stats;          // all but submissions and presents, kept above
+    std::uint64_t submit_ns = 0;  // Device::HostTimes'
+    std::uint64_t retire_ns = 0;
 
     // With a surface: its swapchain, made at the first presentation and again when the window's
     // size or the texture's colour encoding changes, or the surface says it is out of date.

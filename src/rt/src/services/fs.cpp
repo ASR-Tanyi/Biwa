@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "../call_times.h"
 #include "biwa/a64/a64_sem.h"
 #include "biwa/core/file.h"
 #include "biwa/rt/kernel.h"
@@ -147,6 +148,7 @@ class RomfsStorage final : public ServiceObject {
                 if (from + length < from || from + length > file_.Size()) {
                     return ctx.SetResult(kResultOutOfRange);
                 }
+                CallTimes::Get().Read(length);
                 const std::span<std::byte> guest = GuestBytes(buffer);
                 for (std::uint64_t done = 0; done < length; done += kReadPiece) {
                     const std::uint64_t piece = std::min(kReadPiece, length - done);

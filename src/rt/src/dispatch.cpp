@@ -19,6 +19,7 @@
 #include "biwa/rt/coverage.h"
 #include "biwa/rt/host_fp.h"
 #include "biwa/rt/report.h"
+#include "call_times.h"
 
 namespace biwa::rt {
 namespace {
@@ -394,7 +395,11 @@ void rt_svc(BiwaCpu* BIWA_RESTRICT c, uint32_t imm) {
     biwa::rt::RecordSvcStart(*c, imm);
     if (const biwa::rt::SupervisorCall handler = biwa::rt::g_supervisor_call.load(std::memory_order_relaxed)) {
         const biwa::rt::HostFp host(*c);
-        handler(*c, imm);
+        {
+            const char* const name = biwa::rt::SvcName(imm);
+            const biwa::rt::CallTimer timer(name != nullptr ? name : "an SVC without a name");
+            handler(*c, imm);
+        }
         biwa::rt::RecordSvcEnd(*c);
         return;
     }

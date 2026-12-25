@@ -33,6 +33,7 @@
 #include "biwa/shader/cache.h"
 #include "biwa/window/audio.h"
 #include "biwa/window/window.h"
+#include "call_times.h"
 #include "nvn/state.h"
 #include "services/services.h"
 
@@ -148,7 +149,9 @@ class DeviceOutput final : public AudioOutput {
 class StatsReporter {
    public:
     StatsReporter(nvn::Nvn& graphics, const window::AudioDevice* device, std::ostream& err)
-        : graphics_(graphics), device_(device), err_(err), thread_([this] { Report(); }) {}
+        : graphics_(graphics), device_(device), err_(err), thread_([this] { Report(); }) {
+        CallTimes::Get().Start();
+    }
     ~StatsReporter() {
         {
             const std::scoped_lock lock(mutex_);

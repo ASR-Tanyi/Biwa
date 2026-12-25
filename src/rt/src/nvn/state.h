@@ -280,6 +280,7 @@ class State {
     std::array<std::uint64_t, 4> presents_by_interval{};
     std::atomic<std::uint64_t> present_sleep_ns{0};
     FrameTimes frame_times;
+    gpu::Device::HostTimes host_times;  // at the last presentation (SlowFrame)
 
    private:
     template <class T>

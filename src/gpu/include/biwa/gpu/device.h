@@ -208,6 +208,21 @@ class Device {
     };
     [[nodiscard]] Stats stats() const;
 
+    // The host's time in submissions so far, to say where a slow frame's went.
+    struct HostTimes {
+        std::uint64_t record_ns = 0;         // recording them, the next two in it
+        std::uint64_t pipeline_wait_ns = 0;  // waiting for pipelines
+        std::uint64_t make_ns = 0;           // making images and buffers (some before recording)
+        std::uint64_t upload_wait_ns = 0;    // waiting for textures to be untiled and decoded
+        std::uint64_t submit_ns = 0;         // handing them to the driver
+        std::uint64_t retire_ns = 0;         // letting go of what those done used
+        std::uint64_t wait_ns = 0;           // waiting for one before
+        std::uint64_t pipelines = 0;         // made for draws
+        std::uint64_t uploads = 0;
+        std::uint64_t upload_bytes = 0;
+    };
+    [[nodiscard]] HostTimes host_times() const;
+
     // Writes the caches to their files (with a cache folder): done when the device ends, and to be
     // done when the run is about to end otherwise. Safe from any thread.
     void SaveCaches();

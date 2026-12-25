@@ -48,6 +48,25 @@ void SwapRedAndBlue(std::span<std::byte> texels) {
     }
 }
 
+std::uint64_t Nanoseconds(std::chrono::steady_clock::duration duration) {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
+}
+// Adds the time until it goes to `total`.
+template <class T>
+class Timed {
+   public:
+    explicit Timed(T& total) : total_(total) {}
+    ~Timed() { total_ += Nanoseconds(std::chrono::steady_clock::now() - start_); }
+    Timed(const Timed&) = delete;
+    Timed& operator=(const Timed&) = delete;
+    Timed(Timed&&) = delete;
+    Timed& operator=(Timed&&) = delete;
+
+   private:
+    T& total_;
+    std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
+};
+
 constexpr std::uint64_t kLargestUpdate = 65536;  // vkCmdUpdateBuffer's limit
 constexpr int kDeepestCall = 64;
 // What every Vulkan device allows: maxVertexInputAttributeOffset and maxVertexInputBindingStride.
@@ -133,6 +152,7 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
         }
         return backing;
     }
+    const Timed timed(core->live.make_ns);
     const TextureDesc& desc = texture.desc();
     if (desc.width == 0 || desc.height == 0) {
         return Fail(Errc::kInvalidArgument, std::format("a texture of {} x {}", desc.width, desc.height));
@@ -423,6 +443,7 @@ Result<PoolBacking*> BufferOf(const std::shared_ptr<Core>& core, Pool& pool) {
         }
         return backing;
     }
+    const Timed timed(core->live.make_ns);
     if (std::unique_ptr<PoolBacking> imported = ImportPool(core, pool)) {
         PoolBacking* const made = imported.get();
         pool.backing = std::move(imported);
@@ -2561,6 +2582,7 @@ class Translator {
                 made = std::move(impl_.free_staging.back());
                 impl_.free_staging.pop_back();
             } else {
+                const Timed timed(impl_.core->live.make_ns);
                 Result<std::unique_ptr<PoolBacking>> buffer = MakeBuffer(impl_.core, own ? size : kSize);
                 if (!buffer) {
                     return std::unexpected(std::move(buffer).error());
@@ -3051,6 +3073,7 @@ PoolBacking::~PoolBacking() {
 }
 
 void Device::Impl::Retire(std::uint64_t completed) {
+    const Timed timed(retire_ns);
     while (!pending.empty() && pending.front().number <= completed) {
         Pending& done = pending.front();
         for (const WriteBack& write : done.write_backs) {
@@ -3101,10 +3124,6 @@ struct ToSwapchain {
     VkSemaphore acquired = VK_NULL_HANDLE;
     VkSemaphore rendered = VK_NULL_HANDLE;
 };
-
-std::uint64_t Nanoseconds(std::chrono::steady_clock::duration duration) {
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
-}
 
 // Device::Submit under the device's lock, ending with a presentation to the swapchain if any.
 Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shared_ptr<const CommandList>> lists,
@@ -3275,9 +3294,11 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
                                .pCommandBufferInfos = &commands,
                                .signalSemaphoreInfoCount = present != nullptr ? 2U : 1U,
                                .pSignalSemaphoreInfos = signal.data()};
+    const auto submitting = std::chrono::steady_clock::now();
     if (const VkResult result = vk.vkQueueSubmit2(impl.core->queue, 1, &submit, VK_NULL_HANDLE); result != VK_SUCCESS) {
         return drop(VulkanError("vkQueueSubmit2", result));
     }
+    impl.submit_ns += Nanoseconds(std::chrono::steady_clock::now() - submitting);
     impl.submitted = submission.number;
     for (PoolBacking* const buffer : buffers) {
         buffer->last_use = submission.number;
@@ -3458,6 +3479,21 @@ Device::Stats Device::stats() const {
         }
     }
     return stats;
+}
+
+Device::HostTimes Device::host_times() const {
+    const PipelineStore::Stats pipelines = impl_->core->pipelines->stats();
+    const std::scoped_lock lock(impl_->mutex);
+    return {.record_ns = impl_->stats.record_ns,
+            .pipeline_wait_ns = pipelines.wait_ns,
+            .make_ns = impl_->core->live.make_ns,
+            .upload_wait_ns = impl_->stats.upload_wait_ns,
+            .submit_ns = impl_->submit_ns,
+            .retire_ns = impl_->retire_ns,
+            .wait_ns = impl_->stats.wait_ns,
+            .pipelines = pipelines.at_draws,
+            .uploads = impl_->stats.uploads,
+            .upload_bytes = impl_->stats.upload_bytes};
 }
 
 std::uint64_t Device::submitted() const {

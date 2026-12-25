@@ -38,6 +38,7 @@
 #include "biwa/rt/movie.h"
 #include "nvn/adapter.h"
 #include "nvn/functions.h"
+#include "nvn/slow_frame.h"
 #include "nvn/state.h"
 #include "shader/maxwell.h"
 
@@ -2925,6 +2926,34 @@ TEST(FrameTimesTest, SummarisesTheFramesSinceTheLastLook) {
     EXPECT_EQ(many.p99, milliseconds(10));
     EXPECT_EQ(many.worst, milliseconds(700));
     EXPECT_EQ(frames.Take().p99, milliseconds(0));
+}
+
+// What --stats says of one slow frame: the submissions' parts since the one before, and the calls of
+// the thread that presents and of the others, the longest first.
+TEST(SlowFrameTest, SaysWhereTheTimeWent) {
+    using std::chrono::milliseconds;
+    biwa::rt::CallTimes times;
+    times.Add("nvnTextureInitialize", milliseconds(30));
+    times.Add("nvnTextureInitialize", milliseconds(20));
+    times.Add("WaitSynchronization", milliseconds(200));
+    times.Add("GetSystemTick", std::chrono::microseconds(500));
+    std::thread([&] { times.Add("SendSyncRequest", milliseconds(90)); }).join();
+    times.Read(2'500'000);
+    const biwa::gpu::Device::HostTimes before{.record_ns = 1'000'000, .uploads = 3};
+    const biwa::gpu::Device::HostTimes after{.record_ns = 101'000'000,
+                                             .pipeline_wait_ns = 40'000'000,
+                                             .retire_ns = 7'000'000,
+                                             .pipelines = 5,
+                                             .uploads = 13,
+                                             .upload_bytes = 1'500'000};
+    EXPECT_EQ(
+        nvn::SlowFrame(milliseconds(650), milliseconds(50), before, after, times.Take(), std::this_thread::get_id()),
+        "biwa: slow frame: 650 ms; submissions: recording 100 ms (40 of it waiting for pipelines), making images "
+        "and buffers 0, waiting for textures 0, handing over 0, letting go 7, waiting for the GPU 0; 5 pipelines "
+        "made, 10 textures uploaded (1.5 MB); presenting 50 ms; this thread's calls: WaitSynchronization 200 ms "
+        "(1), nvnTextureInitialize 50 ms (2); its own code 350 ms; other threads': SendSyncRequest 90 ms (1); "
+        "2.5 MB read from the RomFS\n");
+    EXPECT_TRUE(times.Take().calls.empty());
 }
 
 // Presentations are shown at the console's vsyncs on the host's clock: `interval` vsyncs after the

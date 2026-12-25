@@ -13,6 +13,7 @@
 #include <bit>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <format>
 #include <iterator>
@@ -26,9 +27,11 @@
 #include <utility>
 #include <vector>
 
+#include "../call_times.h"
 #include "adapter.h"
 #include "biwa/gpu/block_linear.h"
 #include "biwa/shader/translate.h"
+#include "slow_frame.h"
 #include "state.h"
 
 namespace biwa::rt::nvn {
@@ -1544,6 +1547,7 @@ void QueueWaitSync(Nvn& nvn, Address queue, Address sync) {
 // vsync, presented at or not (Kernel::StartVsync).
 void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t index) {
     constexpr std::string_view kFunction = "nvnQueuePresentTexture";
+    const auto called = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point shown;
     {
         const Lock lock(StateOf(nvn).mutex);
@@ -1564,7 +1568,19 @@ void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t i
         const auto now = std::chrono::steady_clock::now();
         state.vsync = NextVsync(state.vsync, now, presented_to.present_interval);
         shown = state.vsync;
-        state.frame_times.Shown(std::max(shown, now));  // when the game goes on: at the vsync, or late
+        // When the game goes on: at the vsync, or late.
+        const FrameTimes::Time took = state.frame_times.Shown(std::max(shown, now));
+        if (CallTimes::Get().on()) {
+            const gpu::Device::HostTimes times = state.Gpu(kFunction).host_times();
+            CallTimes::Taken calls = CallTimes::Get().Take();
+            if (took >= kSlowFrame) {
+                std::fputs(
+                    SlowFrame(took, now - called, state.host_times, times, std::move(calls), std::this_thread::get_id())
+                        .c_str(),
+                    stderr);
+            }
+            state.host_times = times;
+        }
         ++state.presents_by_interval.at(static_cast<std::size_t>(std::clamp(presented_to.present_interval, 0, 3)));
     }
     const auto sleeping = std::chrono::steady_clock::now();
@@ -3701,8 +3717,18 @@ void CommandBufferBindMultisampleState(Nvn& nvn, Address buffer, Address state) 
         .commands.emplace_back(gpu::SetAlphaToCoverage{.enable = flags[0] != 0 && flags[1] != 0});
 }
 
+// What only records commands is not timed (CallTimes), a game calling it tens of thousands of times a
+// frame, nor what ends the frame.
+consteval bool TimesCalls(std::string_view name) {
+    return !name.starts_with("nvnCommandBuffer") && name != "nvnQueuePresentTexture";
+}
 #define BIWA_NVN(name, function) \
-    Function { name, &Adapter<&(function)>::Call }
+    Function { name, TimesCalls(name) ? BIWA_TIMED(name, function) : &Adapter<&(function)>::Call }
+#define BIWA_TIMED(name, function)          \
+    +[](BiwaCpu* c, std::uint64_t ret) {    \
+        const CallTimer timer(name);        \
+        Adapter<&(function)>::Call(c, ret); \
+    }
 
 constexpr auto kFunctions = std::to_array<Function>({
     BIWA_NVN("nvnDeviceBuilderSetDefaults", DeviceBuilderSetDefaults),

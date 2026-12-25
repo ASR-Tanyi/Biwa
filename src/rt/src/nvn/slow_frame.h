@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Biwa contributors
+
+#pragma once
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "../call_times.h"
+#include "biwa/gpu/device.h"
+
+namespace biwa::rt::nvn {
+
+// A frame that took longer than this is told of by itself, with --stats: a stall that a player sees.
+inline constexpr std::chrono::milliseconds kSlowFrame{100};
+
+// Where such a frame's time went: `gpu` between it and the one before, `called` by the guest's
+// threads meanwhile, `presenter` being the one that presents (whose other time is the game's own
+// code). A call's time may hold a submission's.
+inline std::string SlowFrame(std::chrono::steady_clock::duration took, std::chrono::steady_clock::duration presenting,
+                             const gpu::Device::HostTimes& before, const gpu::Device::HostTimes& after,
+                             CallTimes::Taken called, std::thread::id presenter) {
+    const auto ms = [](std::uint64_t ns) { return static_cast<double>(ns) / 1e6; };
+    const auto of = [&](std::uint64_t gpu::Device::HostTimes::* time) { return ms(after.*time - before.*time); };
+    const auto in_ms = [](std::chrono::steady_clock::duration time) {
+        return std::chrono::duration<double, std::milli>(time).count();
+    };
+    using Times = gpu::Device::HostTimes;
+    std::string text = std::format(
+        "biwa: slow frame: {:.0f} ms; submissions: recording {:.0f} ms ({:.0f} of it waiting for pipelines), making "
+        "images and buffers {:.0f}, waiting for textures {:.0f}, handing over {:.0f}, letting go {:.0f}, waiting for "
+        "the GPU {:.0f}; {} pipelines made, {} textures uploaded ({:.1f} MB); presenting {:.0f} ms",
+        in_ms(took), of(&Times::record_ns), of(&Times::pipeline_wait_ns), of(&Times::make_ns),
+        of(&Times::upload_wait_ns), of(&Times::submit_ns), of(&Times::retire_ns), of(&Times::wait_ns),
+        after.pipelines - before.pipelines, after.uploads - before.uploads,
+        static_cast<double>(after.upload_bytes - before.upload_bytes) / 1e6, in_ms(presenting));
+    // The longest calls first, those of a millisecond or more.
+    constexpr std::size_t kMost = 8;
+    std::ranges::sort(called.calls, std::ranges::greater{}, &CallTimes::Call::ns);
+    std::uint64_t in_calls = 0;
+    for (const bool presents : {true, false}) {
+        text += presents ? "; this thread's calls:" : "; other threads':";
+        std::size_t told = 0;
+        for (const CallTimes::Call& call : called.calls) {
+            if ((call.thread == presenter) != presents) {
+                continue;
+            }
+            in_calls += presents ? call.ns : 0;
+            if (call.ns >= 1'000'000 && told < kMost) {
+                text += std::format("{} {} {:.0f} ms ({})", told == 0 ? "" : ",", call.name, ms(call.ns), call.count);
+                ++told;
+            }
+        }
+        if (told == 0) {
+            text += " none long";
+        }
+        if (presents) {
+            text += std::format("; its own code {:.0f} ms", std::max(in_ms(took - presenting) - ms(in_calls), 0.0));
+        }
+    }
+    text += std::format("; {:.1f} MB read from the RomFS\n", static_cast<double>(called.read) / 1e6);
+    return text;
+}
+
+}  // namespace biwa::rt::nvn
