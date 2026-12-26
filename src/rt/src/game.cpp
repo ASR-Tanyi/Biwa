@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "before_exit.h"
+#include "biwa/core/json.h"
 #include "biwa/rt/address_space.h"
 #include "biwa/rt/audio.h"
 #include "biwa/rt/coverage.h"
@@ -59,6 +60,18 @@ std::optional<gpu::PresentMode> PresentModeNamed(std::string_view name) {
         return gpu::PresentMode::kImmediate;
     }
     return std::nullopt;
+}
+
+// The game's name, for its window: from the work folder's manifest (docs/design/03-extract.md).
+std::string GameTitle(const std::filesystem::path& work) {
+    const Result<Json> manifest = ReadJson(work / "manifest.json");
+    if (manifest && manifest->is_object() && manifest->contains("title")) {
+        const Json& title = manifest->at("title");
+        if (title.is_object() && title.contains("name") && title.at("name").is_string()) {
+            return title.at("name").get<std::string>();
+        }
+    }
+    return "Biwa";
 }
 
 // The players' controllers from the window's keyboard, mouse and game controllers, pushed into hid
@@ -435,7 +448,8 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
             err << std::format("biwa: {}; the default key map is used\n", config.error().message());
             config = window::DefaultInputConfig();
         }
-        Result<std::unique_ptr<window::Window>> opened = window::Window::Open({.title = "Biwa", .input = *config});
+        Result<std::unique_ptr<window::Window>> opened =
+            window::Window::Open({.title = GameTitle(work), .input = *config});
         if (opened) {
             shown = std::move(*opened);
         } else {

@@ -28,6 +28,7 @@
 | SDL 2 | The game's window, its Vulkan surface, the keyboard, mouse and game controllers read as the players' controllers, and the audio device (`src/window`); built static with video, events, joysticks and game controllers (XInput, RawInput, Windows.Gaming.Input and HIDAPI's drivers), the software renderer (the key-map editor's) and audio; on Linux, X11 for the window and PulseAudio or ALSA for sound, each loaded when the game starts, so a machine without them runs a game windowless and silent | Zlib |
 | Dear ImGui 1.93.1 | The key-map editor's window (`src/window`), with its SDL 2 and SDL_Renderer 2 backends; built static without its Win32 functions | MIT |
 | nanosvg (pinned commit) | The key-map editor's controller picture, parsed and rasterized (`src/window`); header-only | Zlib |
+| stb_image (pinned commit) | Reads a game's icon, a JPEG, for the game executable's (`biwa build`); header-only, in the `biwa` command only | MIT or public domain |
 | Capstone (AArch64 only) | Disassembly in the `biwa` command (`biwa lift --explain`) and in test failures. The runtime and game executables never link it: their reports give instruction words, which `biwa lift --explain` disassembles | BSD-3-Clause |
 
 Windows itself provides the Vulkan loader (installed with the GPU driver); the window, the keyboard, mouse and game controllers, and audio (WASAPI) are reached through SDL 2.

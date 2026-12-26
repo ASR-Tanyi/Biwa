@@ -33,6 +33,7 @@
 #include "biwa/platform/process.h"
 #include "biwa/rt/coverage.h"
 #include "commands.h"
+#include "icon.h"
 
 namespace biwa::cli {
 namespace {
@@ -190,6 +191,7 @@ struct NinjaInputs {
     fs::path include;
     std::vector<fs::path> lifted;  // relative to <work>/gen
     std::vector<fs::path> hooks;   // absolute
+    bool icon = false;             // <work>/gen/icon.res, linked into the executable
 };
 
 Result<std::string> Ninja(const NinjaInputs& inputs) {
@@ -297,9 +299,9 @@ Result<std::string> Ninja(const NinjaInputs& inputs) {
     }
     return ninja + std::format(
                        "\n\nbuild obj/main.o: hook_c ../gen/main.c\n"
-                       "build {0}: link obj/main.o lifted.a{1}\n"
+                       "build {0}: link obj/main.o lifted.a{2}{1}\n"
                        "default {0}\n",
-                       NinjaPath(inputs.executable), implicit);
+                       NinjaPath(inputs.executable), implicit, inputs.icon ? " ../gen/icon.res" : "");
 }
 
 // The port's hook sources: <port>/hooks/*.c and *.cpp, by name.
@@ -313,6 +315,23 @@ std::vector<fs::path> HookSources(const fs::path& port) {
     }
     std::ranges::sort(files);
     return files;
+}
+
+// The game's icon as `biwa extract` left it: the American English one, else the first by name.
+std::optional<fs::path> IconPath(const fs::path& work) {
+    std::vector<fs::path> icons;
+    std::error_code ec;
+    for (const fs::directory_entry& entry : fs::directory_iterator(work / "control", ec)) {
+        const std::string name = PathText(entry.path().filename());
+        if (name == "icon_AmericanEnglish.jpg") {
+            return entry.path();
+        }
+        if (name.starts_with("icon_") && name.ends_with(".jpg")) {
+            icons.push_back(entry.path());
+        }
+    }
+    const auto first = std::ranges::min_element(icons);
+    return first == icons.end() ? std::nullopt : std::optional(*first);
 }
 
 // Removes the .c files in `dir` that this build did not write, so none is left from an old lift.
@@ -555,6 +574,23 @@ int Build(const Options& options, std::ostream& out, std::ostream& err) {
     if (!ninja.runtime.empty()) {
         if (Result<bool> wrote = WriteIfChanged(gen / "main.c", std::string(kMain)); !wrote) {
             return Report("build", wrote.error(), err);
+        }
+        // A Windows executable's icon is a resource in it: the game's.
+        if (const std::optional<fs::path> icon = IconPath(options.work); icon && &system == &kWindows) {
+            const Result<std::vector<std::byte>> jpeg = ReadFileBytes(*icon);
+            const Result<std::vector<std::byte>> resource =
+                jpeg ? IconResource(*jpeg) : Result<std::vector<std::byte>>(std::unexpected(jpeg.error()));
+            if (!resource) {
+                err << std::format("biwa build: {}: {}; the executable has no icon\n", PathText(*icon),
+                                   resource.error().message());
+            } else if (Result<bool> wrote = WriteIfChanged(
+                           gen / "icon.res",
+                           std::string(reinterpret_cast<const char*>(resource->data()), resource->size()));
+                       !wrote) {
+                return Report("build", wrote.error(), err);
+            } else {
+                ninja.icon = true;
+            }
         }
     }
 

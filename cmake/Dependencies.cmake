@@ -137,6 +137,18 @@ FetchContent_MakeAvailable(nanosvg)
 add_library(biwa_nanosvg INTERFACE)
 target_include_directories(biwa_nanosvg SYSTEM INTERFACE ${nanosvg_SOURCE_DIR}/src)
 
+# stb (2026): stb_image, which reads a game's icon, a JPEG, for the game executable's (src/tools/biwa,
+# which compiles its implementation). Header-only, with no releases, so pinned to a commit.
+FetchContent_Declare(stb
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG 21866938dc8288aec83f31bb02e655a0d3847cd7
+    SOURCE_SUBDIR none
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+FetchContent_MakeAvailable(stb)
+add_library(biwa_stb INTERFACE)
+target_include_directories(biwa_stb SYSTEM INTERFACE ${stb_SOURCE_DIR})
+
 # libopus 1.5.2: Opus decoding for hwopus (src/rt). Built static, the decoder's library only: no
 # programs, tests, installation or the 1.5 deep-learning extensions (DRED, OSCE). Release asset
 # opus-1.5.2.tar.gz.

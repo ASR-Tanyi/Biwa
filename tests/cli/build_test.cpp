@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -246,6 +247,58 @@ TEST_F(BuildTest, BuildsForTheCompilersSystem) {
                        PathText(work_.path())})
                   .code,
               biwa::cli::kExitOk);
+}
+
+// A picture of 16 x 16 pixels, red above and blue below: a JPEG file's bytes.
+constexpr std::string_view kIcon =
+    "ffd8ffe000104a46494600010100000100010000ffdb0043000302020302020303030304030304050805050404050a070706"
+    "080c0a0c0c0b0a0b0b0d0e12100d0e110e0b0b1016101113141515150c0f171816141812141514ffdb004301030404050405"
+    "09050509140d0b0d141414141414141414141414141414141414141414141414141414141414141414141414141414141414"
+    "1414141414141414ffc00011080010001003011100021101031101ffc4001500010100000000000000000000000000000007"
+    "ffc40014100100000000000000000000000000000000ffc40017010101010100000000000000000000000000080709ffc400"
+    "14110100000000000000000000000000000000ffda000c03010002110311003f008a3375aa025ee8ea0701ffd9";
+
+// A Windows executable carries the game's icon, a JPEG `biwa extract` left in control/, as a
+// resource of it: each size's pixels from the bottom up, then the icon they make.
+TEST_F(BuildTest, GivesAWindowsExecutableTheGamesIcon) {
+    const std::vector<std::string> version = {"clang", "-dumpversion"};
+    if (const biwa::Result<int> ran = biwa::platform::RunProgram(version); !ran || *ran != 0) {
+        GTEST_SKIP() << "no clang to ask";
+    }
+    const auto build = [&] {
+        return RunBiwa({"build", "--no-ninja", "--cflags", "--target=x86_64-w64-windows-gnu", "--runtime",
+                        PathText(work_ / "runtime.rsp"), PathText(port_.path()), PathText(work_.path())});
+    };
+    Write(work_ / "runtime.rsp", "\"/lib/one.a\"\n");
+    Write(work_ / "control" / "icon_Japanese.jpg", "not a picture");
+    auto r = build();
+    ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;
+    EXPECT_TRUE(r.err.contains("the icon is not a JPEG picture; the executable has no icon")) << r.err;
+    EXPECT_TRUE(Read(work_ / "build" / "build.ninja").contains("link obj/main.o lifted.a |"));
+
+    const biwa::Result<std::vector<std::uint8_t>> jpeg = biwa::ParseHex(kIcon);
+    ASSERT_TRUE(jpeg);
+    Write(work_ / "control" / "icon_AmericanEnglish.jpg", std::string(jpeg->begin(), jpeg->end()));
+    r = build();
+    ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;
+    EXPECT_EQ(r.err, "");
+    EXPECT_TRUE(Read(work_ / "build" / "build.ninja").contains("link obj/main.o lifted.a ../gen/icon.res |"));
+    const std::string resource = Read(work_ / "gen" / "icon.res");
+    // The file's own header, then the smallest size: 16 x 16, a header of its own and one of the
+    // bitmap's before the pixels.
+    const std::size_t pixels = 32 + 32 + 40;
+    ASSERT_GT(resource.size(), pixels + (std::size_t{16} * 16 * 4));
+    const auto channel = [&](std::size_t row, std::size_t at) {
+        return static_cast<std::uint8_t>(resource[pixels + (row * 16 * 4) + at]);
+    };
+    EXPECT_GT(channel(0, 0), 150);  // blue, at the bottom
+    EXPECT_LT(channel(0, 2), 90);
+    EXPECT_LT(channel(15, 0), 90);
+    EXPECT_GT(channel(15, 2), 150);  // red
+    EXPECT_EQ(channel(15, 3), 0xFF);
+    // Last, the icon: six sizes, the first 16 x 16.
+    const std::string group = resource.substr(resource.size() - 92, 90);
+    EXPECT_EQ(group.substr(0, 8), std::string("\0\0\1\0\6\0\x10\x10", 8));
 }
 
 // biwa build runs Ninja, which compiles the C with the flags of lifted code (they turn wrong C into
