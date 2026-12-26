@@ -4,9 +4,11 @@
 #pragma once
 
 #include <array>
+#include <compare>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -154,11 +156,13 @@ class Device {
         std::uint64_t pipeline_compile_ns = 0;
         std::uint64_t pipeline_wait_ns = 0;
         // Where the time goes: the GPU's time running submissions (from its timestamps, where its
-        // queue has them; for those retired), the host's recording them (waits left out), and what
-        // they did: draws and dispatches, renderings begun, barriers, copies of render targets made
-        // for draws that sample them (and their bytes), textures uploaded (and their bytes), and
-        // the bytes of textures' storage looked at (hashed) to know whether they changed.
+        // queue has them; for those retired; two that overlap count once), the host's recording
+        // them (waits left out), and what they did: draws and dispatches, renderings begun,
+        // barriers, copies of render targets made for draws that sample them (and their bytes),
+        // textures uploaded (and their bytes), and the bytes of textures' storage looked at
+        // (hashed) to know whether they changed.
         std::uint64_t gpu_ns = 0;
+        std::uint64_t image_wait_ns = 0;  // the GPU had nothing to do but wait for the window's next image
         std::uint64_t record_ns = 0;
         std::uint64_t draws = 0;
         std::uint64_t dispatches = 0;
@@ -205,6 +209,9 @@ class Device {
         std::uint64_t held_target_copy_bytes = 0;
         std::uint64_t device_memory_used = 0;
         std::uint64_t device_memory_budget = 0;
+        // Memory allocations there are now, and how many the device allows.
+        std::uint64_t memory_allocations = 0;
+        std::uint64_t most_memory_allocations = 0;
     };
     [[nodiscard]] Stats stats() const;
 
@@ -217,11 +224,54 @@ class Device {
         std::uint64_t submit_ns = 0;         // handing them to the driver
         std::uint64_t retire_ns = 0;         // letting go of what those done used
         std::uint64_t wait_ns = 0;           // waiting for one before
-        std::uint64_t pipelines = 0;         // made for draws
+        std::uint64_t allocate_ns = 0;       // allocating memory (most of it making images and buffers)
+        std::uint64_t allocations = 0;
+        std::uint64_t free_ns = 0;  // and freeing it
+        std::uint64_t frees = 0;
+        std::uint64_t pipelines = 0;  // made for draws
         std::uint64_t uploads = 0;
         std::uint64_t upload_bytes = 0;
     };
     [[nodiscard]] HostTimes host_times() const;
+
+    // The GPU's time by pass (TimePasses): what one kind of pass took, over all those alike.
+    struct Pass {
+        enum class Kind : std::uint8_t {
+            kRendering,   // draws and clears between a vkCmdBeginRendering and its end
+            kCompute,     // dispatches in a row of one program
+            kUpload,      // textures uploaded
+            kUpdate,      // buffers updated
+            kTargetCopy,  // render targets copied for the draws that sample them
+            kCopy,        // the game's copies and clears
+            kPresent,     // to the window
+        };
+        struct Key {
+            Kind kind = Kind::kCopy;
+            std::uint32_t width = 0;  // of what a rendering draws into
+            std::uint32_t height = 0;
+            std::uint32_t samples = 1;
+            std::vector<Format> colors = {};
+            bool depth = false;
+            bool stored = false;        // shaders may store to one of its colour targets, too
+            std::uint32_t program = 0;  // what Pass::programs names it by: a compute pass's, or the first
+                                        // of a rendering of up to kFewDraws draws
+            friend auto operator<=>(const Key&, const Key&) = default;
+        };
+        static constexpr std::uint64_t kFewDraws = 3;
+        Key key;
+        std::uint64_t ns = 0;
+        std::uint64_t passes = 0;
+        std::uint64_t draws = 0;     // or dispatches
+        std::uint64_t vertices = 0;  // the shaders' invocations, where the device counts them
+        std::uint64_t fragments = 0;
+        std::uint64_t compute = 0;
+        std::uint64_t general = 0;  // textures sampled in the general layout, for they may be stored to
+        std::map<std::uint32_t, std::uint64_t> programs = {};  // the draws of each, by its hash's first bytes
+    };
+    // From the next submission on, times each pass. Where the queue has no timestamps, none is.
+    Status TimePasses();
+    // The passes of the submissions done since the last call, the longest first.
+    std::vector<Pass> TakePasses();
 
     // Writes the caches to their files (with a cache folder): done when the device ends, and to be
     // done when the run is about to end otherwise. Safe from any thread.

@@ -1573,11 +1573,13 @@ void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t i
         if (CallTimes::Get().on()) {
             const gpu::Device::HostTimes times = state.Gpu(kFunction).host_times();
             CallTimes::Taken calls = CallTimes::Get().Take();
+            const auto presenting_took = std::max(shown, now) - called;
+            state.frame_parts.Add(took, presenting_took, calls, std::this_thread::get_id());
             if (took >= kSlowFrame) {
-                std::fputs(
-                    SlowFrame(took, now - called, state.host_times, times, std::move(calls), std::this_thread::get_id())
-                        .c_str(),
-                    stderr);
+                std::fputs(SlowFrame(took, presenting_took, state.host_times, times, std::move(calls),
+                                     std::this_thread::get_id())
+                               .c_str(),
+                           stderr);
             }
             state.host_times = times;
         }

@@ -84,8 +84,15 @@ struct Core {
         std::atomic<std::uint64_t> buffer_bytes = 0;
         std::atomic<std::uint64_t> imported_bytes = 0;
         std::atomic<std::uint64_t> make_ns = 0;  // the time images and buffers took to make, so far
+        // Memory allocated and freed so far, and the time that took.
+        std::atomic<std::uint64_t> allocations = 0;
+        std::atomic<std::uint64_t> allocate_ns = 0;
+        std::atomic<std::uint64_t> frees = 0;
+        std::atomic<std::uint64_t> free_ns = 0;
     };
     Live live;
+    std::uint32_t most_allocations = 0;  // that the device allows at once (maxMemoryAllocationCount)
+    bool statistics = false;             // counts shaders' invocations (pipelineStatisticsQuery)
 
     Core() = default;
     ~Core();
@@ -96,7 +103,10 @@ struct Core {
 
     // Memory of a type `type_bits` allows with `required`, `preferred` too where there is one.
     Result<VkDeviceMemory> Allocate(const VkMemoryRequirements& requirements, VkMemoryPropertyFlags required,
-                                    VkMemoryPropertyFlags preferred) const;
+                                    VkMemoryPropertyFlags preferred);
+    // vkAllocateMemory and vkFreeMemory, counted and timed (Live).
+    VkResult Allocate(const VkMemoryAllocateInfo& info, VkDeviceMemory& allocated);
+    void Free(VkDeviceMemory allocated);
 };
 
 // A texture's image on the device, and the layout the commands submitted so far leave it in.
@@ -213,7 +223,12 @@ struct WriteBack {
 struct Pending {
     std::uint64_t number = 0;
     VkCommandBuffer commands = VK_NULL_HANDLE;
-    std::optional<std::uint32_t> timestamps;  // the first of its two queries, where the queue has them
+    std::optional<std::uint32_t> timestamps;  // the first of its queries, where the queue has them
+    bool presents = false;                    // ends with a presentation to the window
+    // Its passes in order where they are timed (Device::TimePasses), each with one sample yet, and
+    // the first of their queries.
+    std::vector<Device::Pass> passes;
+    std::uint32_t first_pass = 0;
     std::vector<std::shared_ptr<const CommandList>> lists;
     std::vector<WriteBack> write_backs;
     std::vector<std::unique_ptr<PoolBacking>> staging;  // textures' texels on their way up (Impl::free_staging)
@@ -229,9 +244,11 @@ struct Device::Impl {
     std::mutex mutex;  // guards everything below, and the backings of what submissions name
     VkCommandPool command_pool = VK_NULL_HANDLE;
     VkSemaphore timeline = VK_NULL_HANDLE;  // signalled with each submission's number
-    // Timestamps at each submission's start and end, two queries for each of kTimestampSlots
-    // submissions in turn (none where the queue has no timestamps), and nanoseconds a tick.
+    // Timestamps at each submission's start and end, and where one that presents has the window's
+    // image: kTimestamps queries for each of kTimestampSlots submissions in turn (none where the
+    // queue has no timestamps), and nanoseconds a tick.
     static constexpr std::uint32_t kTimestampSlots = 16;
+    static constexpr std::uint32_t kTimestamps = 3;
     // The submissions that may run at once: a game submits a frame and presents it, and then records
     // the next frame while both run, so four keep the device a frame behind without making the
     // next frame wait for the last.
@@ -239,6 +256,15 @@ struct Device::Impl {
     static_assert(kTimestampSlots > kInFlight);
     VkQueryPool timestamps = VK_NULL_HANDLE;
     double timestamp_period = 0.0;
+    std::uint64_t last_tick = 0;  // the end of the last submission retired
+    // Device::TimePasses: a timestamp at the end of each pass, and its shaders' invocations, for up
+    // to kMostPasses of a submission (its last takes in any more), and what those done add up to.
+    static constexpr std::uint32_t kMostPasses = 256;
+    VkQueryPool pass_ends = VK_NULL_HANDLE;
+    VkQueryPool pass_statistics = VK_NULL_HANDLE;  // none where the device does not count them
+    std::map<Device::Pass::Key, Device::Pass> passes;
+    void AddPasses(Pending& done, std::uint64_t start);
+    [[nodiscard]] std::uint64_t ToNanoseconds(std::uint64_t ticks) const;
     std::uint64_t submitted = 0;
     std::uint64_t retired = 0;  // the last submission whose writes were copied back
     std::deque<Pending> pending;

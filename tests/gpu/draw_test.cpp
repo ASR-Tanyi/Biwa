@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -255,6 +256,43 @@ TEST_F(DrawTest, MakesTheNewPipelinesOfASubmissionTogether) {
         EXPECT_EQ(Texel(4, 0), kBlueTexel);
         commands.insert(commands.begin(), biwa::gpu::SetDepthClamp{.clamp = false});
     }
+}
+
+// The GPU's time by pass, with what each drew: renderings by what they draw into, and a small one by
+// its program too.
+TEST_F(DrawTest, TimesPasses) {
+    using Pass = Device::Pass;
+    ASSERT_TRUE(device_->TimePasses());
+    const biwa::Result<std::uint64_t> none = Submit({});
+    ASSERT_TRUE(none) << none.error();
+    std::vector<biwa::gpu::Command> commands = Triangle(SetScissor{.width = kSize, .height = kSize});
+    commands.insert(commands.end() - 1, 3, Draw{.first = 0, .count = 3});
+    for (int i = 0; i < 2; ++i) {  // the first submission is recorded twice, its pipeline missing at first
+        const biwa::Result<std::uint64_t> number = Submit(commands);
+        ASSERT_TRUE(number) << number.error();
+        ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    }
+    const std::vector<Pass> passes = device_->TakePasses();
+    const auto of = [&](Pass::Kind kind) {
+        return std::ranges::find(passes, kind, [](const Pass& pass) { return pass.key.kind; });
+    };
+    const auto rendering = of(Pass::Kind::kRendering);
+    ASSERT_NE(rendering, passes.end());
+    EXPECT_EQ(rendering->key.width, kSize);
+    EXPECT_EQ(rendering->key.height, kSize);
+    EXPECT_EQ(rendering->key.colors, std::vector{texture_->desc().format});
+    EXPECT_EQ(rendering->key.program, 0U);  // of more than a few draws
+    EXPECT_EQ(rendering->passes, 2U);
+    EXPECT_EQ(rendering->draws, 8U);
+    EXPECT_EQ(rendering->vertices, 24U);
+    EXPECT_GT(rendering->fragments, 0U);
+    EXPECT_GT(rendering->ns, 0U);
+    ASSERT_EQ(rendering->programs.size(), 1U);
+    EXPECT_EQ(rendering->programs.begin()->second, 8U);
+    const auto copy = of(Pass::Kind::kCopy);
+    ASSERT_NE(copy, passes.end());
+    EXPECT_EQ(copy->draws, 0U);
+    EXPECT_TRUE(device_->TakePasses().empty());
 }
 
 // A pool of constants: draws read it as the last update before each left it, and it has no buffer

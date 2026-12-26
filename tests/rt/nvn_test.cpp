@@ -38,6 +38,7 @@
 #include "biwa/rt/movie.h"
 #include "nvn/adapter.h"
 #include "nvn/functions.h"
+#include "nvn/gpu_passes.h"
 #include "nvn/slow_frame.h"
 #include "nvn/state.h"
 #include "shader/maxwell.h"
@@ -2943,17 +2944,67 @@ TEST(SlowFrameTest, SaysWhereTheTimeWent) {
     const biwa::gpu::Device::HostTimes after{.record_ns = 101'000'000,
                                              .pipeline_wait_ns = 40'000'000,
                                              .retire_ns = 7'000'000,
+                                             .allocate_ns = 3'000'000,
+                                             .allocations = 9,
                                              .pipelines = 5,
                                              .uploads = 13,
                                              .upload_bytes = 1'500'000};
     EXPECT_EQ(
         nvn::SlowFrame(milliseconds(650), milliseconds(50), before, after, times.Take(), std::this_thread::get_id()),
         "biwa: slow frame: 650 ms; submissions: recording 100 ms (40 of it waiting for pipelines), making images "
-        "and buffers 0, waiting for textures 0, handing over 0, letting go 7, waiting for the GPU 0; 5 pipelines "
-        "made, 10 textures uploaded (1.5 MB); presenting 50 ms; this thread's calls: WaitSynchronization 200 ms "
+        "and buffers 0, waiting for textures 0, handing over 0, letting go 7, waiting for the GPU 0; "
+        "9 memory allocations 3 ms, 0 freed 0 ms; 5 pipelines made, 10 textures uploaded (1.5 MB); presenting 50 ms; "
+        "this thread's calls: WaitSynchronization 200 ms "
         "(1), nvnTextureInitialize 50 ms (2); its own code 350 ms; other threads': SendSyncRequest 90 ms (1); "
         "2.5 MB read from the RomFS\n");
     EXPECT_TRUE(times.Take().calls.empty());
+}
+
+// What it says of the thread that presents, over the frames since the last look.
+TEST(SlowFrameTest, AddsUpTheFramesParts) {
+    using std::chrono::milliseconds;
+    biwa::rt::CallTimes times;
+    times.Add("nvnQueueSubmitCommands", milliseconds(4));
+    times.Add("WaitProcessWideKeyAtomic", milliseconds(6));
+    times.Add("SendSyncRequest", milliseconds(2));
+    std::thread([&] { times.Add("SendSyncRequest", milliseconds(90)); }).join();
+    nvn::FrameParts parts;
+    parts.Add(milliseconds(20), milliseconds(5), times.Take(), std::this_thread::get_id());
+    parts.Add(milliseconds(16), milliseconds(3), times.Take(), std::this_thread::get_id());
+    EXPECT_EQ(parts.Text(2),
+              "; a frame of the thread that presents, in ms: its own code 8.0, NVN 2.0, waiting for threads 3.0, "
+              "other SVCs 1.0, presenting 4.0");
+}
+
+// The GPU's time by pass, a frame of the two that made them.
+TEST(GpuPassesTest, NamesTheLongest) {
+    using Pass = biwa::gpu::Device::Pass;
+    const std::vector<Pass> passes = {
+        {.key = {.kind = Pass::Kind::kRendering,
+                 .width = 100,
+                 .height = 50,
+                 .colors = {biwa::gpu::Format::kR11G11B10Float, biwa::gpu::Format::kRgba8Unorm},
+                 .depth = true,
+                 .stored = true},
+         .ns = 8'000'000,
+         .passes = 2,
+         .draws = 20,
+         .vertices = 6000,
+         .fragments = 20'000,
+         .general = 2,
+         .programs = {{0xAB, 14}, {0x12345678, 6}}},
+        {.key = {.kind = Pass::Kind::kCompute, .program = 7},
+         .ns = 1'000'000,
+         .passes = 2,
+         .draws = 4,
+         .compute = 2'000'000,
+         .programs = {{7, 4}}},
+        {.key = {.kind = Pass::Kind::kPresent}, .ns = 500'000, .passes = 2}};
+    EXPECT_EQ(nvn::GpuPasses(passes, 2),
+              "biwa: gpu passes: 4.75 ms a frame; 4.00 ms: 1.0 x 100x50 R11G11B10F RGBA8 depth (stored to elsewhere), "
+              "10.0 draws, 0.003M vertices, 0.01M fragments (2.0 a texel), 1.0 textures in the general layout, shaders "
+              "000000ab (7.0) 12345678 (3.0); 0.50 ms: 1.0 x compute, 2.0 dispatches, 1.00M invocations, shaders "
+              "00000007; 0.25 ms: to the window");
 }
 
 // Presentations are shown at the console's vsyncs on the host's clock: `interval` vsyncs after the

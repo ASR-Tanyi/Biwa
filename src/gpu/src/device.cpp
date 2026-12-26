@@ -30,6 +30,7 @@
 #include "biwa/core/record_file.h"
 #include "biwa/core/version.h"
 #include "pipelines.h"
+#include "timed.h"
 #include "vulkan.h"
 
 namespace biwa::gpu {
@@ -73,6 +74,7 @@ struct Candidate {
     bool indirect_instance = false;  // drawIndirectFirstInstance
     bool logic_ops = false;          // logicOp
     bool independent_blend = false;  // independentBlend
+    bool statistics = false;         // pipelineStatisticsQuery
     // What translated shaders that read storage buffers ask for (docs/design/07-shaders.md):
     bool variable_pointers = false;  // variablePointersStorageBuffer
     bool vertex_storage = false;     // vertexPipelineStoresAndAtomics
@@ -139,6 +141,7 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device, VkSurface
     candidate.indirect_instance = features.features.drawIndirectFirstInstance == VK_TRUE;
     candidate.logic_ops = features.features.logicOp == VK_TRUE;
     candidate.independent_blend = features.features.independentBlend == VK_TRUE;
+    candidate.statistics = features.features.pipelineStatisticsQuery == VK_TRUE;
     candidate.variable_pointers = features11.variablePointersStorageBuffer == VK_TRUE;
     candidate.vertex_storage = features.features.vertexPipelineStoresAndAtomics == VK_TRUE;
     candidate.fragment_storage = features.features.fragmentStoresAndAtomics == VK_TRUE;
@@ -281,8 +284,22 @@ Core::~Core() {
     }
 }
 
+VkResult Core::Allocate(const VkMemoryAllocateInfo& info, VkDeviceMemory& allocated) {
+    const Timed timed(live.allocate_ns);
+    ++live.allocations;
+    return vk.vkAllocateMemory(device, &info, nullptr, &allocated);
+}
+
+void Core::Free(VkDeviceMemory allocated) {
+    if (allocated != VK_NULL_HANDLE) {
+        const Timed timed(live.free_ns);
+        ++live.frees;
+        vk.vkFreeMemory(device, allocated, nullptr);
+    }
+}
+
 Result<VkDeviceMemory> Core::Allocate(const VkMemoryRequirements& requirements, VkMemoryPropertyFlags required,
-                                      VkMemoryPropertyFlags preferred) const {
+                                      VkMemoryPropertyFlags preferred) {
     std::optional<std::uint32_t> chosen;
     for (std::uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
         const VkMemoryPropertyFlags flags = memory.memoryTypes[i].propertyFlags;
@@ -305,7 +322,7 @@ Result<VkDeviceMemory> Core::Allocate(const VkMemoryRequirements& requirements, 
                                     .allocationSize = requirements.size,
                                     .memoryTypeIndex = *chosen};
     VkDeviceMemory allocated = VK_NULL_HANDLE;
-    if (const VkResult result = vk.vkAllocateMemory(device, &info, nullptr, &allocated); result != VK_SUCCESS) {
+    if (const VkResult result = Allocate(info, allocated); result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkAllocateMemory", result));
     }
     return allocated;
@@ -329,6 +346,8 @@ Device::Impl::~Impl() {
     }
     if (timestamps != VK_NULL_HANDLE) {
         vk.vkDestroyQueryPool(core->device, timestamps, nullptr);
+        vk.vkDestroyQueryPool(core->device, pass_ends, nullptr);
+        vk.vkDestroyQueryPool(core->device, pass_statistics, nullptr);
     }
     DropSwapchain();
 }
@@ -530,6 +549,7 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
                      .depthBiasClamp = best->depth_bias_clamp ? VK_TRUE : VK_FALSE,
                      .samplerAnisotropy = best->anisotropy ? VK_TRUE : VK_FALSE,
                      .textureCompressionBC = best->bc ? VK_TRUE : VK_FALSE,
+                     .pipelineStatisticsQuery = best->statistics ? VK_TRUE : VK_FALSE,
                      .vertexPipelineStoresAndAtomics = best->vertex_storage ? VK_TRUE : VK_FALSE,
                      .fragmentStoresAndAtomics = best->fragment_storage ? VK_TRUE : VK_FALSE,
                      .shaderImageGatherExtended = VK_TRUE,
@@ -571,6 +591,8 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     core->indirect_instance = best->indirect_instance;
     core->logic_ops = best->logic_ops;
     core->independent_blend = best->independent_blend;
+    core->statistics = best->statistics;
+    core->most_allocations = best->properties.limits.maxMemoryAllocationCount;
     core->float_controls = best->float_controls;
     core->memory_budget = best->memory_budget;
     core->host_import_alignment = options.import_pools ? best->host_import_alignment : 0;
@@ -608,7 +630,7 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
             best->properties.limits.timestampPeriod > 0.0F) {
             const VkQueryPoolCreateInfo query_info{.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
                                                    .queryType = VK_QUERY_TYPE_TIMESTAMP,
-                                                   .queryCount = 2 * Impl::kTimestampSlots};
+                                                   .queryCount = Impl::kTimestamps * Impl::kTimestampSlots};
             if (core->vk.vkCreateQueryPool(core->device, &query_info, nullptr, &impl->timestamps) == VK_SUCCESS) {
                 impl->timestamp_period = best->properties.limits.timestampPeriod;
             }

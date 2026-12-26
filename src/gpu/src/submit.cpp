@@ -30,6 +30,7 @@
 
 #include "biwa/gpu/device.h"
 #include "pipelines.h"
+#include "timed.h"
 #include "video_core/textures/astc.h"
 #include "vulkan.h"
 
@@ -47,25 +48,6 @@ void SwapRedAndBlue(std::span<std::byte> texels) {
         std::memcpy(&texels[i], &texel, sizeof texel);
     }
 }
-
-std::uint64_t Nanoseconds(std::chrono::steady_clock::duration duration) {
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
-}
-// Adds the time until it goes to `total`.
-template <class T>
-class Timed {
-   public:
-    explicit Timed(T& total) : total_(total) {}
-    ~Timed() { total_ += Nanoseconds(std::chrono::steady_clock::now() - start_); }
-    Timed(const Timed&) = delete;
-    Timed& operator=(const Timed&) = delete;
-    Timed(Timed&&) = delete;
-    Timed& operator=(Timed&&) = delete;
-
-   private:
-    T& total_;
-    std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
-};
 
 constexpr std::uint64_t kLargestUpdate = 65536;  // vkCmdUpdateBuffer's limit
 constexpr int kDeepestCall = 64;
@@ -382,7 +364,7 @@ std::unique_ptr<PoolBacking> ImportPool(const std::shared_ptr<Core>& core, const
                                         .pNext = &import,
                                         .allocationSize = storage.size(),
                                         .memoryTypeIndex = *type};
-    if (vk.vkAllocateMemory(core->device, &allocate, nullptr, &backing->memory) != VK_SUCCESS ||
+    if (core->Allocate(allocate, backing->memory) != VK_SUCCESS ||
         vk.vkBindBufferMemory(core->device, backing->buffer, backing->memory, 0) != VK_SUCCESS) {
         return nullptr;
     }
@@ -596,6 +578,7 @@ class Translator {
             return std::unexpected(std::move(image).error());
         }
         EndRendering(Restart::kTransfer);
+        Mark({.kind = Pass::Kind::kPresent});
         Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         const VkImageSubresourceRange range{.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1};
         const auto barrier = [&](VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access, VkImageLayout from,
@@ -624,6 +607,10 @@ class Translator {
         barrier(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
                 VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        if (pending_.timestamps) {  // cleared, so the image was there
+            vk_.vkCmdWriteTimestamp2(commands_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, impl_.timestamps,
+                                     *pending_.timestamps + 2);
+        }
         const Placement placement = Letterbox(desc.width, desc.height, extent.width, extent.height);
         const auto width = static_cast<std::int32_t>(desc.width);
         const auto height = static_cast<std::int32_t>(desc.height);
@@ -655,6 +642,7 @@ class Translator {
         Settle();  // for the submissions after this one
         MemoryBarrier({VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT},
                       {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT});
+        EndPass();
     }
 
    private:
@@ -859,6 +847,7 @@ class Translator {
         const auto overlaps = [&](const Updated& earlier) {
             return earlier.buffer == buffer && offset < earlier.end && earlier.begin < offset + data.size();
         };
+        Mark({.kind = Pass::Kind::kUpdate});
         if (updated_.empty() || std::ranges::any_of(updated_, overlaps)) {
             barrier_owed_ = true;
             Settle();
@@ -1004,6 +993,7 @@ class Translator {
             return std::unexpected(std::move(image).error());
         }
         EndRendering(Restart::kTransfer);
+        Mark({.kind = Pass::Kind::kCopy});
         Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         Written(**image);
         VkClearColorValue color{};
@@ -1056,6 +1046,7 @@ class Translator {
             return std::unexpected(std::move(destination).error());
         }
         EndRendering(Restart::kTransfer);
+        Mark({.kind = Pass::Kind::kCopy});
         Transition(**source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         Transition(**destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         Written(**destination);
@@ -1111,6 +1102,7 @@ class Translator {
             return std::unexpected(std::move(destination).error());
         }
         EndRendering(Restart::kTransfer);
+        Mark({.kind = Pass::Kind::kCopy});
         if (from.format != Format::kDepth24Stencil8) {
             Transition(**source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             Transition(**destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -1175,6 +1167,7 @@ class Translator {
             return std::unexpected(std::move(destination).error());
         }
         EndRendering(Restart::kTransfer);
+        Mark({.kind = Pass::Kind::kCopy});
         Transition(**source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         Transition(**destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         Written(**destination);
@@ -1256,6 +1249,7 @@ class Translator {
             return std::unexpected(std::move(buffer).error());
         }
         EndRendering(Restart::kTransfer);
+        Mark({.kind = Pass::Kind::kCopy});
         barrier_owed_ = true;  // the pool's earlier reads and writes come before
         Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         // Bottom up: a region for each row, the last row first.
@@ -1311,6 +1305,7 @@ class Translator {
             return uploaded;
         }
         EndRendering(Restart::kTransfer);
+        Mark({.kind = Pass::Kind::kCopy});
         barrier_owed_ = true;  // the pool's earlier writes come before
         Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         Written(**image);
@@ -1385,6 +1380,8 @@ class Translator {
         if (Status prepared = Prepare(**program, false, descriptors); !prepared) {
             return prepared;
         }
+        const std::uint32_t name = NameOf(**program);
+        Mark({.kind = Pass::Kind::kCompute, .program = name});
         vk_.vkCmdBindPipeline(commands_, VK_PIPELINE_BIND_POINT_COMPUTE, (*program)->compute_pipeline);
         if (!descriptors.writes.empty()) {
             vk_.vkCmdPushDescriptorSetKHR(commands_, VK_PIPELINE_BIND_POINT_COMPUTE, (*program)->layout, 0,
@@ -1394,6 +1391,7 @@ class Translator {
         Settle();
         vk_.vkCmdDispatch(commands_, dispatch.x, dispatch.y, dispatch.z);
         ++impl_.stats.dispatches;
+        Drawn(name);
         StorageWritten();
         return {};
     }
@@ -1647,6 +1645,7 @@ class Translator {
         std::vector<VkDescriptorImageInfo> images;
         std::vector<VkWriteDescriptorSet> writes;
         bool writes_storage = false;
+        std::uint64_t general = 0;  // textures sampled in the general layout (Pass)
         // The depth target's layout for the draw: what it samples of it in place is only read there.
         VkImageLayout depth_target = VK_IMAGE_LAYOUT_UNDEFINED;
     };
@@ -1859,6 +1858,7 @@ class Translator {
                 return uploaded;
             }
             const VkImageLayout layout = in_place ? out.depth_target : ShaderLayout(**image);
+            out.general += layout == VK_IMAGE_LAYOUT_GENERAL ? 1 : 0;
             if (!in_place && (*image)->layout != layout) {  // the target gets its as rendering begins
                 EndRendering(Restart::kLayout);
                 Transition(**image, layout);
@@ -2014,6 +2014,7 @@ class Translator {
             return std::unexpected(std::move(uploaded).error());
         }
         EndRendering(Restart::kTargetCopy);
+        Mark({.kind = Pass::Kind::kTargetCopy});
         Transition(**source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         Transition(**destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         Written(**destination);
@@ -2285,6 +2286,7 @@ class Translator {
         if (!pipeline) {
             return std::unexpected(pipeline.error());
         }
+        Drawn(NameOf(**program), descriptors.general);
         vk_.vkCmdBindPipeline(commands_, VK_PIPELINE_BIND_POINT_GRAPHICS, *pipeline);
         const VkViewport viewport{.x = static_cast<float>(state.viewport->x),
                                   .y = static_cast<float>(state.viewport->y),
@@ -2373,6 +2375,7 @@ class Translator {
         }
         if ((*image)->layout == VK_IMAGE_LAYOUT_UNDEFINED) {
             EndRendering(Restart::kTransfer);
+            Mark({.kind = Pass::Kind::kCopy});
             Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             const VkClearDepthStencilValue value{};
             const VkImageSubresourceRange range{
@@ -2605,6 +2608,7 @@ class Translator {
     // Copies a texture's texels from the staging buffer into it.
     void CopyUp(TextureBacking& image, const Uploads::Upload& upload) {
         EndRendering(Restart::kTransfer);
+        Mark({.kind = Pass::Kind::kUpload});
         Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         vk_.vkCmdCopyBufferToImage(commands_, upload.staged.buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                    static_cast<std::uint32_t>(upload.regions.size()), upload.regions.data());
@@ -2832,6 +2836,17 @@ class Translator {
             return Fail(Errc::kUnsupported, "render targets of different samples a texel");
         }
         samples_ = first.samples;
+        if (impl_.pass_ends != VK_NULL_HANDLE) {
+            Pass::Key key{
+                .kind = Pass::Kind::kRendering, .samples = first.samples, .depth = impl_.state.depth_target != nullptr};
+            key.width = first.width;
+            key.height = first.height;
+            for (const std::shared_ptr<Texture>& target : impl_.state.targets) {
+                key.colors.push_back(target->desc().format);
+                key.stored = key.stored || target->desc().storage;
+            }
+            Mark(std::move(key));
+        }
         Settle();
         std::vector<VkRenderingAttachmentInfo> attachments;
         extent_ = {std::numeric_limits<std::uint32_t>::max(), std::numeric_limits<std::uint32_t>::max()};
@@ -2898,6 +2913,57 @@ class Translator {
         last_targets_ = impl_.state.targets;
         last_depth_target_ = impl_.state.depth_target;
         return {};
+    }
+
+    // The passes (Device::TimePasses): one goes on until another kind of work begins, outside
+    // rendering, and each rendering is one. It ends where all its commands are done, so the time a
+    // barrier waits for the pass before is that one's.
+    using Pass = Device::Pass;
+    void Mark(Pass::Key key) {
+        if (impl_.pass_ends == VK_NULL_HANDLE) {
+            return;
+        }
+        std::vector<Pass>& passes = pending_.passes;
+        if (!passes.empty() && ((key == passes.back().key && key.kind != Pass::Kind::kRendering) ||
+                                passes.size() == Device::Impl::kMostPasses)) {
+            return;
+        }
+        EndPass();
+        passes.push_back({.key = std::move(key), .passes = 1});
+        if (impl_.pass_statistics != VK_NULL_HANDLE) {
+            vk_.vkCmdBeginQuery(commands_, impl_.pass_statistics, LastPass(), 0);
+        }
+    }
+    [[nodiscard]] std::uint32_t LastPass() const {
+        return pending_.first_pass + static_cast<std::uint32_t>(pending_.passes.size()) - 1;
+    }
+    void EndPass() {
+        if (pending_.passes.empty()) {
+            return;
+        }
+        if (impl_.pass_statistics != VK_NULL_HANDLE) {
+            vk_.vkCmdEndQuery(commands_, impl_.pass_statistics, LastPass());
+        }
+        vk_.vkCmdWriteTimestamp2(commands_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, impl_.pass_ends, LastPass());
+    }
+    // A program's name in Device::Pass: its hash's first bytes.
+    static std::uint32_t NameOf(const ProgramBacking& program) {
+        std::uint32_t name = 0;
+        for (const std::byte byte : std::as_bytes(std::span(program.shape->hash)).first(sizeof name)) {
+            name = (name << 8) | std::to_integer<std::uint32_t>(byte);
+        }
+        return name;
+    }
+    void Drawn(std::uint32_t program, std::uint64_t general = 0) {
+        if (!pending_.passes.empty()) {
+            Pass& pass = pending_.passes.back();
+            if (pass.draws == 0) {
+                pass.key.program = program;
+            }
+            ++pass.draws;
+            ++pass.programs[program];
+            pass.general += general;
+        }
     }
 
     void EndRendering(Restart why) {
@@ -3060,7 +3126,7 @@ TextureBacking::~TextureBacking() {
     }
     core->vk.vkDestroyImageView(core->device, view, nullptr);
     core->vk.vkDestroyImage(core->device, image, nullptr);
-    core->vk.vkFreeMemory(core->device, memory, nullptr);
+    core->Free(memory);
 }
 
 PoolBacking::~PoolBacking() {
@@ -3069,7 +3135,53 @@ PoolBacking::~PoolBacking() {
         (imported ? core->live.imported_bytes : core->live.buffer_bytes) -= memory_size;
     }
     core->vk.vkDestroyBuffer(core->device, buffer, nullptr);
-    core->vk.vkFreeMemory(core->device, memory, nullptr);  // unmaps it
+    core->Free(memory);  // unmaps it
+}
+
+std::uint64_t Device::Impl::ToNanoseconds(std::uint64_t ticks) const {
+    return static_cast<std::uint64_t>(static_cast<double>(ticks) * timestamp_period);
+}
+
+void Device::Impl::AddPasses(Pending& done, std::uint64_t start) {
+    const auto count = static_cast<std::uint32_t>(done.passes.size());
+    if (count == 0) {
+        return;
+    }
+    std::vector<std::uint64_t> ends(count);
+    // In the order of TimePasses' bits.
+    struct Invocations {
+        std::uint64_t vertices = 0;
+        std::uint64_t fragments = 0;
+        std::uint64_t compute = 0;
+    };
+    std::vector<Invocations> invocations(count);
+    if (core->vk.vkGetQueryPoolResults(core->device, pass_ends, done.first_pass, count, count * sizeof(std::uint64_t),
+                                       ends.data(), sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS ||
+        (pass_statistics != VK_NULL_HANDLE &&
+         core->vk.vkGetQueryPoolResults(core->device, pass_statistics, done.first_pass, count,
+                                        count * sizeof(Invocations), invocations.data(), sizeof(Invocations),
+                                        VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)) {
+        return;
+    }
+    for (std::uint32_t i = 0; i < count; ++i) {
+        Pass& pass = done.passes[i];
+        if (pass.key.kind == Pass::Kind::kRendering && pass.draws > Pass::kFewDraws) {
+            pass.key.program = 0;
+        }
+        const std::uint64_t end = std::max(ends[i], start);
+        Pass& total = passes.try_emplace(pass.key, Pass{.key = pass.key}).first->second;
+        total.ns += ToNanoseconds(end - start);
+        start = end;
+        total.passes += pass.passes;
+        total.draws += pass.draws;
+        total.general += pass.general;
+        total.vertices += invocations[i].vertices;
+        total.fragments += invocations[i].fragments;
+        total.compute += invocations[i].compute;
+        for (const auto& [program, draws] : pass.programs) {
+            total.programs[program] += draws;
+        }
+    }
 }
 
 void Device::Impl::Retire(std::uint64_t completed) {
@@ -3088,12 +3200,19 @@ void Device::Impl::Retire(std::uint64_t completed) {
             }
         }
         if (done.timestamps) {
-            std::array<std::uint64_t, 2> ticks{};
-            if (core->vk.vkGetQueryPoolResults(core->device, timestamps, *done.timestamps, 2, sizeof ticks,
-                                               ticks.data(), sizeof(std::uint64_t),
+            std::array<std::uint64_t, kTimestamps> ticks{};
+            if (core->vk.vkGetQueryPoolResults(core->device, timestamps, *done.timestamps, done.presents ? 3 : 2,
+                                               sizeof ticks, ticks.data(), sizeof(std::uint64_t),
                                                VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
                 ticks[1] >= ticks[0]) {
-                stats.gpu_ns += static_cast<std::uint64_t>(static_cast<double>(ticks[1] - ticks[0]) * timestamp_period);
+                // One that begins while the one before still runs is counted from that one's end, and
+                // one that presents from when it has the window's image, which it may wait for.
+                const std::uint64_t start = std::min(std::max(ticks[0], last_tick), ticks[1]);
+                const std::uint64_t ready = done.presents ? std::clamp(ticks[2], start, ticks[1]) : start;
+                last_tick = ticks[1];
+                stats.gpu_ns += ToNanoseconds(ticks[1] - ready);
+                stats.image_wait_ns += ToNanoseconds(ready - start);
+                AddPasses(done, ready);
             }
         }
         core->vk.vkFreeCommandBuffers(core->device, command_pool, 1, &done.commands);
@@ -3187,7 +3306,8 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
     }
     impl.stats.pool_copy_ns += Nanoseconds(std::chrono::steady_clock::now() - copying);
 
-    Pending submission{.number = impl.submitted + 1, .lists = {lists.begin(), lists.end()}};
+    Pending submission{
+        .number = impl.submitted + 1, .presents = present != nullptr, .lists = {lists.begin(), lists.end()}};
     const Device::Impl::State before = impl.state;
     const Device::Stats counted = impl.stats;
     Uploads uploads;
@@ -3227,10 +3347,18 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
             return drop(VulkanError("vkBeginCommandBuffer", result));
         }
         if (impl.timestamps != VK_NULL_HANDLE) {
-            submission.timestamps = static_cast<std::uint32_t>((submission.number % Device::Impl::kTimestampSlots) * 2);
-            vk.vkCmdResetQueryPool(submission.commands, impl.timestamps, *submission.timestamps, 2);
+            const auto slot = static_cast<std::uint32_t>(submission.number % Device::Impl::kTimestampSlots);
+            submission.timestamps = slot * Device::Impl::kTimestamps;
+            vk.vkCmdResetQueryPool(submission.commands, impl.timestamps, *submission.timestamps,
+                                   Device::Impl::kTimestamps);
             vk.vkCmdWriteTimestamp2(submission.commands, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, impl.timestamps,
                                     *submission.timestamps);
+            submission.first_pass = slot * Device::Impl::kMostPasses;
+            for (VkQueryPool pool : {impl.pass_ends, impl.pass_statistics}) {
+                if (pool != VK_NULL_HANDLE) {
+                    vk.vkCmdResetQueryPool(submission.commands, pool, submission.first_pass, Device::Impl::kMostPasses);
+                }
+            }
         }
         translator.emplace(impl, submission.commands, submission, uploads);
         for (const std::shared_ptr<const CommandList>& list : lists) {
@@ -3261,6 +3389,7 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
         impl.stats.textures_changed = first.textures_changed;
         submission.write_backs.clear();
         submission.textures.clear();
+        submission.passes.clear();
     }
     if (submission.timestamps) {
         vk.vkCmdWriteTimestamp2(submission.commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, impl.timestamps,
@@ -3459,6 +3588,8 @@ Device::Stats Device::stats() const {
     stats.buffers = core.live.buffers;
     stats.buffer_bytes = core.live.buffer_bytes;
     stats.imported_bytes = core.live.imported_bytes;
+    stats.memory_allocations = core.live.allocations - core.live.frees;
+    stats.most_memory_allocations = core.most_allocations;
     stats.held_target_copies = impl_->target_copies.size();
     for (const auto& [target, entry] : impl_->target_copies) {
         if (entry.copy && entry.copy->backing) {
@@ -3481,6 +3612,52 @@ Device::Stats Device::stats() const {
     return stats;
 }
 
+Status Device::TimePasses() {
+    const std::scoped_lock lock(impl_->mutex);
+    if (impl_->timestamps == VK_NULL_HANDLE || impl_->pass_ends != VK_NULL_HANDLE) {
+        return {};
+    }
+    const VkQueryPoolCreateInfo ends{.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+                                     .queryType = VK_QUERY_TYPE_TIMESTAMP,
+                                     .queryCount = Impl::kTimestampSlots * Impl::kMostPasses};
+    if (const VkResult result =
+            impl_->core->vk.vkCreateQueryPool(impl_->core->device, &ends, nullptr, &impl_->pass_ends);
+        result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkCreateQueryPool", result));
+    }
+    if (!impl_->core->statistics) {
+        return {};
+    }
+    const VkQueryPoolCreateInfo statistics{
+        .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+        .queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS,
+        .queryCount = Impl::kTimestampSlots * Impl::kMostPasses,
+        .pipelineStatistics = VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT |
+                              VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT |
+                              VK_QUERY_PIPELINE_STATISTIC_COMPUTE_SHADER_INVOCATIONS_BIT};
+    if (const VkResult result =
+            impl_->core->vk.vkCreateQueryPool(impl_->core->device, &statistics, nullptr, &impl_->pass_statistics);
+        result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkCreateQueryPool", result));
+    }
+    return {};
+}
+
+std::vector<Device::Pass> Device::TakePasses() {
+    std::map<Pass::Key, Pass> taken;
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        taken = std::exchange(impl_->passes, {});
+    }
+    std::vector<Pass> passes;
+    passes.reserve(taken.size());
+    for (auto& [key, pass] : taken) {
+        passes.push_back(std::move(pass));
+    }
+    std::ranges::sort(passes, std::ranges::greater{}, &Pass::ns);
+    return passes;
+}
+
 Device::HostTimes Device::host_times() const {
     const PipelineStore::Stats pipelines = impl_->core->pipelines->stats();
     const std::scoped_lock lock(impl_->mutex);
@@ -3491,6 +3668,10 @@ Device::HostTimes Device::host_times() const {
             .submit_ns = impl_->submit_ns,
             .retire_ns = impl_->retire_ns,
             .wait_ns = impl_->stats.wait_ns,
+            .allocate_ns = impl_->core->live.allocate_ns,
+            .allocations = impl_->core->live.allocations,
+            .free_ns = impl_->core->live.free_ns,
+            .frees = impl_->core->live.frees,
             .pipelines = pipelines.at_draws,
             .uploads = impl_->stats.uploads,
             .upload_bytes = impl_->stats.upload_bytes};

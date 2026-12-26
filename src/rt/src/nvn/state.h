@@ -26,6 +26,7 @@
 #include "biwa/rt/system.h"
 #include "biwa/shader/cache.h"
 #include "frame_times.h"
+#include "slow_frame.h"
 
 // The NVN objects the game initialised, and their recorded commands (docs/notes/nvn-abi.md).
 
@@ -281,6 +282,7 @@ class State {
     std::atomic<std::uint64_t> present_sleep_ns{0};
     FrameTimes frame_times;
     gpu::Device::HostTimes host_times;  // at the last presentation (SlowFrame)
+    FrameParts frame_parts;             // since --stats last looked
 
    private:
     template <class T>

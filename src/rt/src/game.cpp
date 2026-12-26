@@ -34,6 +34,7 @@
 #include "biwa/window/audio.h"
 #include "biwa/window/window.h"
 #include "call_times.h"
+#include "nvn/gpu_passes.h"
 #include "nvn/state.h"
 #include "services/services.h"
 
@@ -173,17 +174,31 @@ class StatsReporter {
         const std::scoped_lock lock(state.mutex);
         return state.gpu ? state.gpu->stats() : gpu::Device::Stats{};
     }
+    // The passes since the last look: none the first time, from when they are timed.
+    [[nodiscard]] std::vector<gpu::Device::Pass> GpuPasses() const {
+        nvn::State& state = graphics_.state();
+        const std::scoped_lock lock(state.mutex);
+        if (!state.gpu) {
+            return {};
+        }
+        if (const Status timed = state.gpu->TimePasses(); !timed) {
+            err_ << "biwa: " << timed.error().message() << '\n';
+        }
+        return state.gpu->TakePasses();
+    }
     struct Presents {
         std::array<std::uint64_t, 4> by_interval{};
         std::uint64_t sleep_ns = 0;
         nvn::FrameTimes::Summary frame_times;  // since the last look
+        nvn::FrameParts frame_parts;
     };
     [[nodiscard]] Presents PresentStats() const {
         nvn::State& state = graphics_.state();
         const std::scoped_lock lock(state.mutex);
         return {.by_interval = state.presents_by_interval,
                 .sleep_ns = state.present_sleep_ns.load(),
-                .frame_times = state.frame_times.Take()};
+                .frame_times = state.frame_times.Take(),
+                .frame_parts = std::exchange(state.frame_parts, {})};
     }
 
     void Report() {
@@ -236,13 +251,16 @@ class StatsReporter {
             const auto per_frame = [&](std::uint64_t after, std::uint64_t earlier) {
                 return static_cast<double>(after - earlier) / frames;
             };
+            line += presents_now.frame_parts.Text(frames);
             line += std::format(
-                "; GPU busy {:.0f} ms/s, recording {:.0f} ms/s, hashing textures {:.0f} ms/s ({:.0f} MB/s, "
-                "and {:.0f} MB/s in constant pools not hashed), {} of them changed; a frame: "
+                "; GPU busy {:.0f} ms/s (and {:.0f} waiting for the window's image), recording {:.0f} ms/s, hashing "
+                "textures {:.0f} ms/s ({:.0f} MB/s, and {:.0f} MB/s in constant pools not hashed), {} of them changed; "
+                "a frame: "
                 "{:.0f} draws, {:.0f} dispatches, {:.0f} renderings, {:.0f} barriers, {:.1f} copies of render targets "
                 "({:.1f} of depth, {:.1f} MB), {:.1f} depth targets sampled in place, {:.1f} uploads ({:.1f} MB), "
                 "{:.1f} uniform buffers read with none bound",
                 per_second(gpu_now.gpu_ns, gpu_before.gpu_ns) / 1e6,
+                per_second(gpu_now.image_wait_ns, gpu_before.image_wait_ns) / 1e6,
                 per_second(gpu_now.record_ns, gpu_before.record_ns) / 1e6,
                 per_second(gpu_now.hash_ns, gpu_before.hash_ns) / 1e6,
                 per_second(gpu_now.hashed_bytes, gpu_before.hashed_bytes) / 1e6,
@@ -278,6 +296,8 @@ class StatsReporter {
                 gpu_now.textures, megabytes(gpu_now.texture_bytes), gpu_now.texture_views, gpu_now.held_target_copies,
                 megabytes(gpu_now.held_target_copy_bytes), gpu_now.buffers, megabytes(gpu_now.buffer_bytes),
                 megabytes(gpu_now.imported_bytes));
+            line += std::format(", {} allocations of {} the device allows", gpu_now.memory_allocations,
+                                gpu_now.most_memory_allocations);
             if (gpu_now.device_memory_budget != 0) {
                 line += std::format(", {:.0f} of {:.0f} MB used", megabytes(gpu_now.device_memory_used),
                                     megabytes(gpu_now.device_memory_budget));
@@ -294,6 +314,11 @@ class StatsReporter {
                 gpu_now.pipelines_at_draws, static_cast<double>(gpu_now.pipeline_compile_ns) / 1e6,
                 static_cast<double>(gpu_now.pipeline_wait_ns) / 1e6);
             line += '\n';
+            // By pass where the GPU takes half of a frame at the console's 60 a second or more.
+            const std::vector<gpu::Device::Pass> passes = GpuPasses();
+            if (!passes.empty() && per_frame(gpu_now.gpu_ns, gpu_before.gpu_ns) >= 8e6) {
+                line += nvn::GpuPasses(passes, frames) + '\n';
+            }
             err_ << line << std::flush;
             gpu_before = gpu_now;
             presents_before = presents_now;
