@@ -850,6 +850,12 @@ int main(void) {
     // Both system clocks were set moments ago on the steady clock, which counts with the counter.
     CHECK(96, steady_seconds - Load64(at + 0x68) <= 60 && steady_seconds - Load64(at + 0xA8 + 8) <= 60);
     CHECK(97, ((const volatile uint8_t*)at)[0xCC + 1] == 0);  // automatic correction off
+    // Newer SDKs read the steady clock from its adjustment instead (none here): on the same source,
+    // or a system clock would read 0, 1970.
+    CHECK(98, counters[0xD0 / 4] == 1 && Load64(at + 0x110 + 0x28) == source[0] &&
+                  Load64(at + 0x110 + 0x30) == source[1]);
+    CHECK(99, Load64(at + 0x110 + 8) == 0 && Load64(at + 0x110 + 0x18) == Load64(at + 0x20) &&
+                  Load64(at + 0x110 + 0x20) == Load64(at + 0x20));
 
     // The memory stays mapped when its handle closes; another handle names the same memory.
     CHECK(100, CloseHandle(clocks) == kSuccess && counters[0] == 1 && Query(at).state == kStateShared);

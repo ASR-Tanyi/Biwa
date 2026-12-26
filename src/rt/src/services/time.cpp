@@ -36,6 +36,7 @@ constexpr std::size_t kSteadyClockOffset = 0x00;
 constexpr std::size_t kUserClockOffset = 0x38;
 constexpr std::size_t kNetworkClockOffset = 0x80;
 constexpr std::size_t kAutomaticCorrectionOffset = 0xC8;
+constexpr std::size_t kAdjustmentOffset = 0xD0;
 
 struct ClockSourceId {  // which steady clock a time point counts on: random, never all zeros
     std::array<std::uint8_t, 16> bytes{};
@@ -52,7 +53,19 @@ struct SystemClockContext {
     std::int64_t offset;  // POSIX seconds at the steady clock's second 0
     SteadyClockTimePoint timestamp;
 };
-static_assert(sizeof(SteadyClockContext) == 0x18 && sizeof(SystemClockContext) == 0x20);
+// How far the steady clock is ahead of the system counter's time (ns), moving from `from` to `to` at a
+// rate since `start`. Newer SDKs read the steady clock from it, not from its context: a system
+// clock counted on another source than this one's reads POSIX second 0.
+struct SteadyClockAdjustment {
+    std::int64_t start;
+    std::int64_t rate;  // over 2^shift; 0: not moving
+    std::int64_t shift;
+    std::int64_t from;
+    std::int64_t to;
+    ClockSourceId source;
+};
+static_assert(sizeof(SteadyClockContext) == 0x18 && sizeof(SystemClockContext) == 0x20 &&
+              sizeof(SteadyClockAdjustment) == 0x38);
 
 // Writes `value` as the time service does: into the copy the incremented counter selects, then
 // the counter. `padding` lies between the counter and the copies.
@@ -85,6 +98,8 @@ std::shared_ptr<SharedMemory> MakeTimeMemory() {
     WriteObject(memory->bytes, kUserClockOffset, 4, clock);
     WriteObject(memory->bytes, kNetworkClockOffset, 4, clock);  // as if synchronized: the host keeps time
     WriteObject(memory->bytes, kAutomaticCorrectionOffset, 0, std::uint8_t{0});
+    WriteObject(memory->bytes, kAdjustmentOffset, 4,
+                SteadyClockAdjustment{.start = 0, .rate = 0, .shift = 0, .from = 0, .to = 0, .source = source});
     return memory;
 }
 
