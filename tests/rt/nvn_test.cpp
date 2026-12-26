@@ -2952,7 +2952,8 @@ TEST(SlowFrameTest, SaysWhereTheTimeWent) {
     EXPECT_EQ(
         nvn::SlowFrame(milliseconds(650), milliseconds(50), before, after, times.Take(), std::this_thread::get_id()),
         "biwa: slow frame: 650 ms; submissions: recording 100 ms (40 of it waiting for pipelines), making images "
-        "and buffers 0, waiting for textures 0, handing over 0, letting go 7, waiting for the GPU 0; "
+        "and buffers 0 (creating images 0, binding them 0), waiting for textures 0, handing over 0, letting go 7, "
+        "waiting for the GPU 0; "
         "9 memory allocations 3 ms, 0 freed 0 ms; 5 pipelines made, 10 textures uploaded (1.5 MB); presenting 50 ms; "
         "this thread's calls: WaitSynchronization 200 ms "
         "(1), nvnTextureInitialize 50 ms (2); its own code 350 ms; other threads': SendSyncRequest 90 ms (1); "

@@ -220,6 +220,8 @@ class Device {
         std::uint64_t record_ns = 0;         // recording them, the next two in it
         std::uint64_t pipeline_wait_ns = 0;  // waiting for pipelines
         std::uint64_t make_ns = 0;           // making images and buffers (some before recording)
+        std::uint64_t create_ns = 0;         // of that, vkCreateImage
+        std::uint64_t bind_ns = 0;           // and binding images to their memory
         std::uint64_t upload_wait_ns = 0;    // waiting for textures to be untiled and decoded
         std::uint64_t submit_ns = 0;         // handing them to the driver
         std::uint64_t retire_ns = 0;         // letting go of what those done used

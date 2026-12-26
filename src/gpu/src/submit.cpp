@@ -250,13 +250,16 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
                                     desc.samples, static_cast<int>(desc.format)));
         }
     }
-    if (const VkResult result = vk.vkCreateImage(core->device, &image_info, nullptr, &backing->image);
-        result != VK_SUCCESS) {
-        return std::unexpected(VulkanError("vkCreateImage", result));
-    }
     VkMemoryRequirements requirements{};
-    vk.vkGetImageMemoryRequirements(core->device, backing->image, &requirements);
-    Result<VkDeviceMemory> memory = core->Allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+    {
+        const Timed creating(core->live.create_ns);
+        if (const VkResult result = vk.vkCreateImage(core->device, &image_info, nullptr, &backing->image);
+            result != VK_SUCCESS) {
+            return std::unexpected(VulkanError("vkCreateImage", result));
+        }
+        vk.vkGetImageMemoryRequirements(core->device, backing->image, &requirements);
+    }
+    Result<VmaAllocation> memory = core->Allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
     if (!memory) {
         return std::unexpected(std::move(memory).error());
     }
@@ -264,9 +267,12 @@ Result<TextureBacking*> ImageOf(const std::shared_ptr<Core>& core, Texture& text
     backing->memory_size = requirements.size;
     ++core->live.textures;
     core->live.texture_bytes += backing->memory_size;
-    if (const VkResult result = vk.vkBindImageMemory(core->device, backing->image, backing->memory, 0);
-        result != VK_SUCCESS) {
-        return std::unexpected(VulkanError("vkBindImageMemory", result));
+    {
+        const Timed binding(core->live.bind_ns);
+        if (const VkResult result = vmaBindImageMemory(core->allocator, backing->memory, backing->image);
+            result != VK_SUCCESS) {
+            return std::unexpected(VulkanError("vkBindImageMemory", result));
+        }
     }
     // The view a render target is drawn to through: level 0 of layer 0 (a 3D texture is not drawn to, and has none).
     if (volume) {
@@ -364,8 +370,8 @@ std::unique_ptr<PoolBacking> ImportPool(const std::shared_ptr<Core>& core, const
                                         .pNext = &import,
                                         .allocationSize = storage.size(),
                                         .memoryTypeIndex = *type};
-    if (core->Allocate(allocate, backing->memory) != VK_SUCCESS ||
-        vk.vkBindBufferMemory(core->device, backing->buffer, backing->memory, 0) != VK_SUCCESS) {
+    if (core->Allocate(allocate, backing->host) != VK_SUCCESS ||
+        vk.vkBindBufferMemory(core->device, backing->buffer, backing->host, 0) != VK_SUCCESS) {
         return nullptr;
     }
     backing->mapped = storage.data();
@@ -393,7 +399,7 @@ Result<std::unique_ptr<PoolBacking>> MakeBuffer(const std::shared_ptr<Core>& cor
     }
     VkMemoryRequirements requirements{};
     vk.vkGetBufferMemoryRequirements(core->device, backing->buffer, &requirements);
-    Result<VkDeviceMemory> memory =
+    Result<VmaAllocation> memory =
         local ? core->Allocate(requirements, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
               : core->Allocate(requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                                VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
@@ -404,19 +410,15 @@ Result<std::unique_ptr<PoolBacking>> MakeBuffer(const std::shared_ptr<Core>& cor
     backing->memory_size = requirements.size;
     ++core->live.buffers;
     core->live.buffer_bytes += backing->memory_size;
-    if (const VkResult result = vk.vkBindBufferMemory(core->device, backing->buffer, backing->memory, 0);
+    if (const VkResult result = vmaBindBufferMemory(core->allocator, backing->memory, backing->buffer);
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkBindBufferMemory", result));
     }
-    if (local) {
-        return backing;
+    if (!local) {
+        VmaAllocationInfo info{};
+        vmaGetAllocationInfo(core->allocator, backing->memory, &info);
+        backing->mapped = static_cast<std::byte*>(info.pMappedData);
     }
-    void* mapped = nullptr;
-    if (const VkResult result = vk.vkMapMemory(core->device, backing->memory, 0, VK_WHOLE_SIZE, 0, &mapped);
-        result != VK_SUCCESS) {
-        return std::unexpected(VulkanError("vkMapMemory", result));
-    }
-    backing->mapped = static_cast<std::byte*>(mapped);
     return backing;
 }
 
@@ -3316,7 +3318,8 @@ PoolBacking::~PoolBacking() {
         (imported ? core->live.imported_bytes : core->live.buffer_bytes) -= memory_size;
     }
     core->vk.vkDestroyBuffer(core->device, buffer, nullptr);
-    core->Free(memory);  // unmaps it
+    core->Free(memory);
+    core->Free(host);
 }
 
 std::uint64_t Device::Impl::ToNanoseconds(std::uint64_t ticks) const {
@@ -3847,6 +3850,8 @@ Device::HostTimes Device::host_times() const {
     return {.record_ns = impl_->stats.record_ns,
             .pipeline_wait_ns = pipelines.wait_ns,
             .make_ns = impl_->core->live.make_ns,
+            .create_ns = impl_->core->live.create_ns,
+            .bind_ns = impl_->core->live.bind_ns,
             .upload_wait_ns = impl_->stats.upload_wait_ns,
             .submit_ns = impl_->submit_ns,
             .retire_ns = impl_->retire_ns,

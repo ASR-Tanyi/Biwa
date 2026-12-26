@@ -3,7 +3,7 @@
 ## Policy
 
 - Biwa uses well-established projects only, and keeps their number small.
-- Every dependency is pinned (release tag or commit plus SHA-256) in `cmake/Dependencies.cmake`, or in `third_party/<name>/UPSTREAM.md` for ported code. A project that publishes no release files (Vulkan-Headers, volk, xxHash) is cloned with git at its release tag, and configure checks that the commit it gets is the pinned one.
+- Every dependency is pinned (release tag or commit plus SHA-256) in `cmake/Dependencies.cmake`, or in `third_party/<name>/UPSTREAM.md` for ported code. A project that publishes no release files (Vulkan-Headers, volk, Vulkan Memory Allocator, xxHash) is cloned with git at its release tag, and configure checks that the commit it gets is the pinned one.
 - Licences must be compatible with Biwa's GPL-3.0.
 - Reading a project to learn how something behaves is not use. Code is copied only from the projects listed under "Ported code".
 
@@ -17,7 +17,7 @@
 | Vulkan-Headers | Vulkan API (the Vulkan SDK's release tags) | Apache-2.0 / MIT |
 | volk | Loading Vulkan entry points from the driver at run time, each device with its own table | MIT |
 | xxHash 0.8.3 | XXH3, which hashes textures' storage to see whether it changed (`src/gpu`); header-only | BSD-2-Clause |
-| Vulkan Memory Allocator | Vulkan memory management, once Biwa allocates more than a few images and buffers | MIT |
+| Vulkan Memory Allocator 3.3.0 | The device's memory for images and buffers, in blocks they share (`src/gpu`); header-only | MIT |
 | SPIRV-Headers | SPIR-V definitions (needed by sirit) | MIT-style (Khronos) |
 | sirit | SPIR-V emitter used by yuzu's shader recompiler | BSD-3-Clause |
 | fmt | Formatting inside the ported shader recompiler, and logging | MIT |

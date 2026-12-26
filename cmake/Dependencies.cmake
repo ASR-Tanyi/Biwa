@@ -205,6 +205,22 @@ add_library(biwa_volk STATIC ${volk_SOURCE_DIR}/volk.c)
 target_include_directories(biwa_volk SYSTEM PUBLIC ${volk_SOURCE_DIR})
 target_link_libraries(biwa_volk PUBLIC biwa_vulkan_headers ${CMAKE_DL_LIBS})
 
+# Vulkan Memory Allocator 3.3.0: images and buffers share blocks of the device's memory (src/gpu,
+# which compiles its implementation). Header-only; it publishes no release files.
+FetchContent_Declare(vma
+    GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
+    GIT_TAG v3.3.0
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR none
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+FetchContent_MakeAvailable(vma)
+biwa_check_commit(vma 1d8f600fd424278486eade7ed3e877c99f0846b1)
+add_library(biwa_vma INTERFACE)
+target_include_directories(biwa_vma SYSTEM INTERFACE ${vma_SOURCE_DIR}/include)
+target_compile_definitions(biwa_vma INTERFACE VMA_STATIC_VULKAN_FUNCTIONS=0 VMA_DYNAMIC_VULKAN_FUNCTIONS=1)
+target_link_libraries(biwa_vma INTERFACE biwa_vulkan_headers)
+
 # xxHash 0.8.3: XXH3, which src/gpu hashes textures' storage with to see whether it changed.
 # Header-only as used (XXH_INLINE_ALL), its vectors those the build's flags allow. It publishes no
 # release files.

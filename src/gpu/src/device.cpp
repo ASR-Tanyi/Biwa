@@ -273,6 +273,7 @@ Core::~Core() {
     for (const auto& [desc, sampler] : samplers) {
         vk.vkDestroySampler(device, sampler, nullptr);
     }
+    vmaDestroyAllocator(allocator);  // nothing for none
     if (device != VK_NULL_HANDLE) {
         vk.vkDestroyDevice(device, nullptr);
     }
@@ -282,6 +283,56 @@ Core::~Core() {
     if (instance != VK_NULL_HANDLE) {
         vkDestroyInstance(instance, nullptr);
     }
+}
+
+namespace {
+
+// The most a frame that needs a new block waits for: smaller than the allocator's own 256 MB. (The
+// first blocks are smaller still.)
+constexpr VkDeviceSize kMemoryBlock = VkDeviceSize{64} * 1024 * 1024;
+
+}  // namespace
+
+Status Core::MakeAllocator() {
+    const VmaVulkanFunctions functions{.vkGetInstanceProcAddr = vkGetInstanceProcAddr,
+                                       .vkGetDeviceProcAddr = vkGetDeviceProcAddr};
+    const VmaDeviceMemoryCallbacks counted{.pfnAllocate = [](VmaAllocator, std::uint32_t, VkDeviceMemory, VkDeviceSize,
+                                                             void* live) { ++static_cast<Live*>(live)->allocations; },
+                                           .pfnFree = [](VmaAllocator, std::uint32_t, VkDeviceMemory, VkDeviceSize,
+                                                         void* live) { ++static_cast<Live*>(live)->frees; },
+                                           .pUserData = &live};
+    const VmaAllocatorCreateInfo info{.physicalDevice = physical,
+                                      .device = device,
+                                      .preferredLargeHeapBlockSize = kMemoryBlock,
+                                      .pDeviceMemoryCallbacks = &counted,
+                                      .pVulkanFunctions = &functions,
+                                      .instance = instance,
+                                      .vulkanApiVersion = VK_API_VERSION_1_3};
+    if (const VkResult result = vmaCreateAllocator(&info, &allocator); result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vmaCreateAllocator", result));
+    }
+    return {};
+}
+
+Result<VmaAllocation> Core::Allocate(const VkMemoryRequirements& requirements, VkMemoryPropertyFlags required,
+                                     VkMemoryPropertyFlags preferred) {
+    const Timed timed(live.allocate_ns);
+    const bool mapped = (required & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+    const VmaAllocationCreateInfo info{.flags = mapped ? VMA_ALLOCATION_CREATE_MAPPED_BIT : 0U,
+                                       .requiredFlags = required,
+                                       .preferredFlags = preferred};
+    VmaAllocation allocation = VK_NULL_HANDLE;
+    if (const VkResult result = vmaAllocateMemory(allocator, &requirements, &info, &allocation, nullptr);
+        result != VK_SUCCESS) {
+        return std::unexpected(VulkanError(
+            std::format("memory of {:#x} bytes with properties {:#x}", requirements.size, required), result));
+    }
+    return allocation;
+}
+
+void Core::Free(VmaAllocation allocation) {
+    const Timed timed(live.free_ns);
+    vmaFreeMemory(allocator, allocation);  // nothing for none
 }
 
 VkResult Core::Allocate(const VkMemoryAllocateInfo& info, VkDeviceMemory& allocated) {
@@ -296,36 +347,6 @@ void Core::Free(VkDeviceMemory allocated) {
         ++live.frees;
         vk.vkFreeMemory(device, allocated, nullptr);
     }
-}
-
-Result<VkDeviceMemory> Core::Allocate(const VkMemoryRequirements& requirements, VkMemoryPropertyFlags required,
-                                      VkMemoryPropertyFlags preferred) {
-    std::optional<std::uint32_t> chosen;
-    for (std::uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
-        const VkMemoryPropertyFlags flags = memory.memoryTypes[i].propertyFlags;
-        if ((requirements.memoryTypeBits & (1U << i)) == 0 || (flags & required) != required) {
-            continue;
-        }
-        if ((flags & preferred) == preferred) {
-            chosen = i;
-            break;
-        }
-        if (!chosen) {
-            chosen = i;
-        }
-    }
-    if (!chosen) {
-        return Fail(Errc::kIo,
-                    std::format("no memory type for {:#x} bytes with properties {:#x}", requirements.size, required));
-    }
-    const VkMemoryAllocateInfo info{.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-                                    .allocationSize = requirements.size,
-                                    .memoryTypeIndex = *chosen};
-    VkDeviceMemory allocated = VK_NULL_HANDLE;
-    if (const VkResult result = Allocate(info, allocated); result != VK_SUCCESS) {
-        return std::unexpected(VulkanError("vkAllocateMemory", result));
-    }
-    return allocated;
 }
 
 Device::Impl::~Impl() {
@@ -580,6 +601,7 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     core->queue_family = best->queue_family;
     core->vk.vkGetDeviceQueue(core->device, core->queue_family, 0, &core->queue);
     vkGetPhysicalDeviceMemoryProperties(core->physical, &core->memory);
+    BIWA_RETURN_IF_ERROR(core->MakeAllocator());
     core->uniform_alignment = best->properties.limits.minUniformBufferOffsetAlignment;
     core->storage_alignment = best->properties.limits.minStorageBufferOffsetAlignment;
     core->bc = best->bc;

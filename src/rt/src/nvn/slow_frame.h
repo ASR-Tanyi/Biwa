@@ -71,14 +71,16 @@ inline std::string SlowFrame(std::chrono::steady_clock::duration took, std::chro
     using Times = gpu::Device::HostTimes;
     std::string text = std::format(
         "biwa: slow frame: {:.0f} ms; submissions: recording {:.0f} ms ({:.0f} of it waiting for pipelines), making "
-        "images and buffers {:.0f}, waiting for textures {:.0f}, handing over {:.0f}, letting go {:.0f}, waiting for "
+        "images and buffers {:.0f} (creating images {:.0f}, binding them {:.0f}), waiting for textures {:.0f}, handing "
+        "over {:.0f}, letting go {:.0f}, waiting for "
         "the GPU {:.0f}; {} memory allocations {:.0f} ms, {} freed {:.0f} ms; {} pipelines made, {} textures uploaded "
         "({:.1f} MB); presenting {:.0f} ms",
-        in_ms(took), of(&Times::record_ns), of(&Times::pipeline_wait_ns), of(&Times::make_ns),
-        of(&Times::upload_wait_ns), of(&Times::submit_ns), of(&Times::retire_ns), of(&Times::wait_ns),
-        after.allocations - before.allocations, of(&Times::allocate_ns), after.frees - before.frees,
-        of(&Times::free_ns), after.pipelines - before.pipelines, after.uploads - before.uploads,
-        static_cast<double>(after.upload_bytes - before.upload_bytes) / 1e6, in_ms(presenting));
+        in_ms(took), of(&Times::record_ns), of(&Times::pipeline_wait_ns), of(&Times::make_ns), of(&Times::create_ns),
+        of(&Times::bind_ns), of(&Times::upload_wait_ns), of(&Times::submit_ns), of(&Times::retire_ns),
+        of(&Times::wait_ns), after.allocations - before.allocations, of(&Times::allocate_ns),
+        after.frees - before.frees, of(&Times::free_ns), after.pipelines - before.pipelines,
+        after.uploads - before.uploads, static_cast<double>(after.upload_bytes - before.upload_bytes) / 1e6,
+        in_ms(presenting));
     // The longest calls first, those of a millisecond or more.
     constexpr std::size_t kMost = 8;
     std::ranges::sort(called.calls, std::ranges::greater{}, &CallTimes::Call::ns);

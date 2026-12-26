@@ -1213,6 +1213,20 @@ TEST_F(TextureTest, CountsWhatItHolds) {
     EXPECT_TRUE(after.device_memory_budget != 0 || after.device_memory_used == 0);
 }
 
+// Textures share the driver's allocations of memory: a scene's hundreds take a few.
+TEST_F(TextureTest, SharesMemoryBetweenTextures) {
+    ASSERT_TRUE(Draw(Nearest(target_)));
+    const Device::Stats before = device_->stats();
+    std::vector<std::shared_ptr<Texture>> textures;
+    for (int i = 0; i < 40; ++i) {
+        textures.push_back(PatternTexture(kSize, kSize, 1));
+        ASSERT_TRUE(Draw(Nearest(textures.back())));
+    }
+    const Device::Stats with = device_->stats();
+    EXPECT_EQ(with.textures, before.textures + textures.size());
+    EXPECT_LE(with.memory_allocations, before.memory_allocations + 2);
+}
+
 // Whether a sample compares is the shader's: a plain sample through a sampler that compares reads
 // the depth as a plain one does; a comparison through a sampler that does not compares with
 // LESS_OR_EQUAL, and through a view of the stencil compares with the depth. A comparison of a

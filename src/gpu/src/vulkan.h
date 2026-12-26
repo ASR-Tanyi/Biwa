@@ -4,6 +4,8 @@
 #pragma once
 
 #include <volk.h>
+// After volk's Vulkan.
+#include <vk_mem_alloc.h>
 
 #include <array>
 #include <atomic>
@@ -51,6 +53,7 @@ struct Core {
     std::uint32_t queue_family = 0;
     VkQueue queue = VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory{};
+    VmaAllocator allocator = VK_NULL_HANDLE;
     VkDeviceSize uniform_alignment = 256;  // minUniformBufferOffsetAlignment
     VkDeviceSize storage_alignment = 256;  // minStorageBufferOffsetAlignment
     // Depth-stencil textures' format: D24S8 where the device renders to it, else D32FS8 (every
@@ -83,8 +86,13 @@ struct Core {
         std::atomic<std::uint64_t> buffers = 0;
         std::atomic<std::uint64_t> buffer_bytes = 0;
         std::atomic<std::uint64_t> imported_bytes = 0;
-        std::atomic<std::uint64_t> make_ns = 0;  // the time images and buffers took to make, so far
-        // Memory allocated and freed so far, and the time that took.
+        // The time images and buffers took to make, so far, and that of vkCreateImage and
+        // vkBindImageMemory of it.
+        std::atomic<std::uint64_t> make_ns = 0;
+        std::atomic<std::uint64_t> create_ns = 0;
+        std::atomic<std::uint64_t> bind_ns = 0;
+        // Memory allocated of the driver (the blocks images and buffers share) and freed so far, and
+        // the time that took with the finding of room in them.
         std::atomic<std::uint64_t> allocations = 0;
         std::atomic<std::uint64_t> allocate_ns = 0;
         std::atomic<std::uint64_t> frees = 0;
@@ -101,10 +109,16 @@ struct Core {
     Core(Core&&) = delete;
     Core& operator=(Core&&) = delete;
 
-    // Memory of a type `type_bits` allows with `required`, `preferred` too where there is one.
-    Result<VkDeviceMemory> Allocate(const VkMemoryRequirements& requirements, VkMemoryPropertyFlags required,
-                                    VkMemoryPropertyFlags preferred);
-    // vkAllocateMemory and vkFreeMemory, counted and timed (Live).
+    // The allocator, once there is a device.
+    Status MakeAllocator();
+    // Memory of a type the requirements allow with `required`, `preferred` too where there is one: a
+    // piece of a block shared with others (an allocation of the driver's takes a millisecond or
+    // more, and a scene that loads makes hundreds of textures in a frame), mapped where `required`
+    // has it visible to the host. Counted and timed (Live).
+    Result<VmaAllocation> Allocate(const VkMemoryRequirements& requirements, VkMemoryPropertyFlags required,
+                                   VkMemoryPropertyFlags preferred);
+    void Free(VmaAllocation allocation);
+    // vkAllocateMemory and vkFreeMemory, for memory of a kind the allocator does not make.
     VkResult Allocate(const VkMemoryAllocateInfo& info, VkDeviceMemory& allocated);
     void Free(VkDeviceMemory allocated);
 };
@@ -113,7 +127,7 @@ struct Core {
 struct TextureBacking final : Backing {
     std::shared_ptr<Core> core;
     VkImage image = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VmaAllocation memory = VK_NULL_HANDLE;
     std::uint64_t memory_size = 0;  // counted in Core::live
     VkImageView view = VK_NULL_HANDLE;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -137,8 +151,9 @@ struct TextureBacking final : Backing {
 struct PoolBacking final : Backing {
     std::shared_ptr<Core> core;
     VkBuffer buffer = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    std::uint64_t memory_size = 0;  // counted in Core::live
+    VmaAllocation memory = VK_NULL_HANDLE;  // a buffer of the device's own
+    VkDeviceMemory host = VK_NULL_HANDLE;   // the pool's memory imported
+    std::uint64_t memory_size = 0;          // counted in Core::live
     std::byte* mapped = nullptr;
     bool reused = false;         // a staging buffer other submissions fill in turn (Impl::free_staging)
     bool imported = false;       // the pool's own memory: `mapped` is its storage, and nothing is copied
