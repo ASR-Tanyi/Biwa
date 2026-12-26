@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -171,6 +172,58 @@ TEST_F(ComputeTest, DrawsWithArgumentsADispatchWrote) {
     EXPECT_EQ(past.error().message(),
               "an indirect draw of indices of 4 bytes at 0x0 of a pool of 0x2000, its arguments at 0x1ff0 of a pool "
               "of 0x2000");
+}
+
+// A dispatch of many workgroups works on copies of its buffers in the device's memory: what it
+// writes is in the pool at the end, the draws after it read it (as a colour: the first word of the
+// buffer, red, copied over the second), and an update of the buffer is seen by the draws and the
+// dispatches after that.
+TEST_F(ComputeTest, WorksOnCopiesOfBuffersInALargeDispatch) {
+    constexpr std::uint64_t kReadback = 0x1C00;
+    constexpr std::uint32_t kSize = 8;
+    constexpr std::uint64_t kUniforms = 0x400;
+    constexpr std::uint64_t kStored = 0x800;
+    const auto target = std::make_shared<biwa::gpu::Texture>(biwa::gpu::TextureDesc{.width = kSize, .height = kSize});
+    const std::array<float, 4> red = {1.0F, 0.0F, 0.0F, 1.0F};
+    std::memcpy(storage_.data() + kStorage, red.data(), sizeof red);
+    const std::array<float, 1> dimmer = {0.5F};
+    const auto half = std::as_bytes(std::span(dimmer));
+    std::vector<biwa::gpu::Command> commands = {
+        BindProgram{.program = program_},
+        BindUniformBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kDriver, .size = kUniforms},
+        BindStorageBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kStorage, .size = kStored},
+        biwa::gpu::SetRenderTargets{.colors = {target}},
+        BindProgram{
+            .program = std::make_shared<Program>(biwa::gpu::Shader::kCornerTriangle, biwa::gpu::Shader::kUniformColor)},
+        BindUniformBuffer{.stage = Stage::kFragment, .index = 0, .pool = pool_, .offset = kStorage, .size = 16},
+        biwa::gpu::SetViewport{.width = kSize, .height = kSize},
+        biwa::gpu::SetScissor{.width = kSize, .height = kSize}};
+    const auto draw = [&](std::uint64_t readback) {
+        commands.emplace_back(biwa::gpu::Draw{.first = 0, .count = 3});
+        commands.emplace_back(biwa::gpu::CopyTextureToBuffer{
+            .texture = target, .width = 1, .height = 1, .pool = pool_, .offset = readback});
+    };
+    commands.emplace_back(Dispatch{.x = 8, .y = 8});
+    draw(kReadback);
+    commands.emplace_back(
+        biwa::gpu::UpdateBuffer{.pool = pool_, .offset = kStorage, .data = {half.begin(), half.end()}});
+    draw(kReadback + 4);
+    commands.emplace_back(Dispatch{.x = 64});
+    draw(kReadback + 8);
+    ASSERT_TRUE(device_->TimePasses());
+    const biwa::Result<std::uint64_t> number = Submit(std::move(commands));
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Word(kReadback), 0xFF00'FFFFU);      // red and green: 1, 1
+    EXPECT_EQ(Word(kReadback + 4), 0xFF00'FF80U);  // 0.5, 1
+    EXPECT_EQ(Word(kReadback + 8), 0xFF00'8080U);  // 0.5, 0.5
+    EXPECT_EQ(Word(kStorage + 4), std::bit_cast<std::uint32_t>(0.5F));
+    std::uint64_t copied = 0;
+    for (const Device::Pass& pass : device_->TakePasses()) {
+        copied += pass.copied;
+    }
+    // The uniform buffer once, the storage buffer there and back for each dispatch.
+    EXPECT_EQ(copied, kUniforms + (4 * kStored));
 }
 
 // The storage buffer in a pool of its own, which only the binding names: its bytes reach the GPU.

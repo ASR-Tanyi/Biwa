@@ -232,7 +232,8 @@ struct Pending {
     std::vector<std::shared_ptr<const CommandList>> lists;
     std::vector<WriteBack> write_backs;
     std::vector<std::unique_ptr<PoolBacking>> staging;  // textures' texels on their way up (Impl::free_staging)
-    std::vector<std::shared_ptr<Pool>> versions;  // buffers' bytes as single draws read them (Impl::free_versions)
+    std::vector<std::shared_ptr<Pool>> versions;       // buffers' bytes as single draws read them (Impl::free_versions)
+    std::vector<std::unique_ptr<PoolBacking>> locals;  // copies dispatches work on (Impl::free_locals)
     // Textures it uses besides its lists' (copies of render targets draws sample, a texture presented)
     std::vector<std::shared_ptr<Texture>> textures;
 };
@@ -315,6 +316,11 @@ struct Device::Impl {
     // then: in pieces of kVersionsSize, used by a submission and free again once it is done.
     static constexpr std::uint64_t kVersionsSize = std::uint64_t{256} * 1024;
     std::vector<std::shared_ptr<Pool>> free_versions;
+    // Buffers in the device's own memory for the copies that dispatches work on (submit.cpp, Localize),
+    // of kLocalsSize, which is the most copied of one buffer: used by a submission and free again
+    // once it is done.
+    static constexpr std::uint64_t kLocalsSize = std::uint64_t{4} * 1024 * 1024;
+    std::vector<std::unique_ptr<PoolBacking>> free_locals;
     // Buffers for textures' texels on their way up: of kStagingSize, each filled by the textures of
     // one submission in turn and free again once it is done (kFreeStaging are kept); a texture
     // larger than that has one of its own.

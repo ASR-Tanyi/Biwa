@@ -75,6 +75,9 @@ inline std::string GpuPasses(std::span<const gpu::Device::Pass> passes, double f
             case Pass::Kind::kCompute:
                 text += std::format("{:.1f} x compute, {:.1f} dispatches, {:.2f}M invocations", times, draws,
                                     millions(pass.compute));
+                if (pass.copied != 0) {
+                    text += std::format(", {:.2f} MB of buffers copied", millions(pass.copied));
+                }
                 break;
             case Pass::Kind::kUpload:
                 text += std::format("{:.1f} x textures uploaded", times);

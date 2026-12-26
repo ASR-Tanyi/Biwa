@@ -376,8 +376,10 @@ std::unique_ptr<PoolBacking> ImportPool(const std::shared_ptr<Core>& core, const
     return backing;
 }
 
-// A host-visible buffer of the device's own, mapped.
-Result<std::unique_ptr<PoolBacking>> MakeBuffer(const std::shared_ptr<Core>& core, std::uint64_t size) {
+// A buffer of the device's own: host-visible and mapped, or in its own memory (`local`), which the
+// host does not reach.
+Result<std::unique_ptr<PoolBacking>> MakeBuffer(const std::shared_ptr<Core>& core, std::uint64_t size,
+                                                bool local = false) {
     const VolkDeviceTable& vk = core->vk;
     auto backing = std::make_unique<PoolBacking>();
     backing->core = core;
@@ -392,8 +394,9 @@ Result<std::unique_ptr<PoolBacking>> MakeBuffer(const std::shared_ptr<Core>& cor
     VkMemoryRequirements requirements{};
     vk.vkGetBufferMemoryRequirements(core->device, backing->buffer, &requirements);
     Result<VkDeviceMemory> memory =
-        core->Allocate(requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                       VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        local ? core->Allocate(requirements, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+              : core->Allocate(requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                               VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     if (!memory) {
         return std::unexpected(std::move(memory).error());
     }
@@ -404,6 +407,9 @@ Result<std::unique_ptr<PoolBacking>> MakeBuffer(const std::shared_ptr<Core>& cor
     if (const VkResult result = vk.vkBindBufferMemory(core->device, backing->buffer, backing->memory, 0);
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkBindBufferMemory", result));
+    }
+    if (local) {
+        return backing;
     }
     void* mapped = nullptr;
     if (const VkResult result = vk.vkMapMemory(core->device, backing->memory, 0, VK_WHOLE_SIZE, 0, &mapped);
@@ -956,10 +962,125 @@ class Translator {
                     .where = {.buffer = (*buffer)->buffer, .offset = at, .range = size}};
     }
 
+    // The pools' memory is the host's, which a GPU with memory of its own reaches over its bus: a
+    // dispatch of many workgroups that each read the same lights, or count into one buffer, waits for
+    // it. Such a dispatch works on copies in the device's memory, made before it, of the ranges of a
+    // KiB or more that it reads and writes, and what it wrote is copied back to the pool after it, so
+    // that the pool always has the bytes. Until something else writes there, what reads those bytes
+    // next in the submission (the draws a culling's lists are for) reads the copy.
+    static constexpr std::uint64_t kLeastLocal = 1024;
+    static constexpr std::uint64_t kManyWorkgroups = 32;  // fewer read little: copying is the slower
+    struct Local {
+        const Pool* pool = nullptr;
+        VkBuffer buffer = VK_NULL_HANDLE;  // the pool's
+        std::uint64_t offset = 0;          // in it
+        std::uint64_t size = 0;
+        VkDescriptorBufferInfo copy{};
+        bool written = false;
+    };
+    using Range = std::tuple<const Pool*, std::uint64_t, std::uint64_t>;  // its offset and size
+    static bool Overlap(const Range& a, const Range& b) {
+        const auto& [a_pool, a_offset, a_size] = a;
+        const auto& [b_pool, b_offset, b_size] = b;
+        return a_pool == b_pool && a_offset < b_offset + b_size && b_offset < a_offset + a_size;
+    }
+    // Something else writes to the range: copies of its bytes no longer hold them.
+    void ForgetLocals(const Range& range) {
+        std::erase_if(locals_, [&](const auto& local) { return Overlap(local.first, range); });
+    }
+    // The copy that holds a range's bytes, if one does.
+    [[nodiscard]] std::optional<VkDescriptorBufferInfo> LocalCopy(const Range& range) const {
+        const auto& [pool, offset, size] = range;
+        for (auto at = locals_.lower_bound({pool, 0, 0}); at != locals_.end(); ++at) {
+            const auto& [of, begin, length] = at->first;
+            if (of != pool || begin > offset) {
+                break;
+            }
+            if (offset + size <= begin + length) {
+                return VkDescriptorBufferInfo{
+                    .buffer = at->second.buffer, .offset = at->second.offset + (offset - begin), .range = size};
+            }
+        }
+        return std::nullopt;
+    }
+    // Room for `size` bytes in the device's memory, for this submission (Impl::free_locals).
+    Result<VkDescriptorBufferInfo> RoomForLocal(std::uint64_t size) {
+        constexpr std::uint64_t kSize = Device::Impl::kLocalsSize;
+        const std::uint64_t alignment = std::max(impl_.core->uniform_alignment, impl_.core->storage_alignment);
+        std::uint64_t at = (locals_used_ + alignment - 1) / alignment * alignment;
+        if (pending_.locals.empty() || at + size > kSize) {
+            if (impl_.free_locals.empty()) {
+                Result<std::unique_ptr<PoolBacking>> made = MakeBuffer(impl_.core, kSize, true);
+                if (!made) {
+                    return std::unexpected(std::move(made).error());
+                }
+                pending_.locals.push_back(*std::move(made));
+            } else {
+                pending_.locals.push_back(std::move(impl_.free_locals.back()));
+                impl_.free_locals.pop_back();
+            }
+            at = 0;
+        }
+        locals_used_ = at + size;
+        return VkDescriptorBufferInfo{.buffer = pending_.locals.back()->buffer, .offset = at, .range = size};
+    }
+    // What a dispatch reads or writes a range through: a copy, for those it is worth one (above).
+    Result<VkDescriptorBufferInfo> Localize(Pool& pool, std::uint64_t offset, std::uint64_t size, bool written,
+                                            std::vector<Local>& locals) {
+        const auto same = std::ranges::find_if(locals, [&](const Local& local) {
+            return local.pool == &pool && local.offset == offset && local.size == size;
+        });
+        if (same != locals.end()) {
+            same->written = same->written || written;
+            return same->copy;
+        }
+        if (const std::optional<VkDescriptorBufferInfo> copy = LocalCopy({&pool, offset, size}); copy && !written) {
+            return *copy;
+        }
+        Result<PoolBacking*> buffer = BufferOf(impl_.core, pool);
+        if (!buffer) {
+            return std::unexpected(std::move(buffer).error());
+        }
+        const Result<VkDescriptorBufferInfo> copy = RoomForLocal(size);
+        if (copy) {
+            locals.push_back({.pool = &pool,
+                              .buffer = (*buffer)->buffer,
+                              .offset = offset,
+                              .size = size,
+                              .copy = *copy,
+                              .written = written});
+        }
+        return copy;
+    }
+    // Copies the dispatch's ranges to the device's memory (`back`: what it wrote, from there).
+    void CopyLocals(const std::vector<Local>& locals, bool back) {
+        bool any = false;
+        for (const Local& local : locals) {
+            if (back && !local.written) {
+                continue;
+            }
+            if (!any) {
+                barrier_owed_ = true;  // what was written there is seen
+                Settle();
+                any = true;
+            }
+            const VkBufferCopy region{.srcOffset = back ? local.copy.offset : local.offset,
+                                      .dstOffset = back ? local.offset : local.copy.offset,
+                                      .size = local.size};
+            vk_.vkCmdCopyBuffer(commands_, back ? local.copy.buffer : local.buffer,
+                                back ? local.buffer : local.copy.buffer, 1, &region);
+            if (!pending_.passes.empty()) {
+                pending_.passes.back().copied += local.size;
+            }
+        }
+        barrier_owed_ = barrier_owed_ || any;
+    }
+
     // Where a draw or dispatch reads `size` bytes at `offset` of a pool as a uniform buffer, or a
     // storage buffer it does not write: the pool's buffer; or, where that does not hold them yet, a
     // copy made for it (shared by those that read the same bytes): of a pool of constants, and of a
-    // range that held updates give all of. One that they give some of is updated first.
+    // range that held updates give all of. One that they give some of is updated first. Or the copy
+    // a dispatch worked on, which has the pool's bytes.
     Result<VkDescriptorBufferInfo> ReadBuffer(Pool& pool, std::uint64_t offset, std::uint64_t size) {
         const bool held = !pool.update_only() && HeldIn(pool, offset, size);
         if (pool.update_only() || held) {
@@ -980,6 +1101,12 @@ class Translator {
             }
             EndRendering(Restart::kUpdate);
         }
+        if (const std::optional<VkDescriptorBufferInfo> copy = LocalCopy({&pool, offset, size})) {
+            return *copy;
+        }
+        return BufferInPlace(pool, offset, size);
+    }
+    Result<VkDescriptorBufferInfo> BufferInPlace(Pool& pool, std::uint64_t offset, std::uint64_t size) {
         Result<PoolBacking*> buffer = BufferOf(impl_.core, pool);
         if (!buffer) {
             return std::unexpected(std::move(buffer).error());
@@ -1377,11 +1504,14 @@ class Translator {
         }
         EndRendering(Restart::kDispatch);
         Descriptors descriptors;
+        const std::uint64_t workgroups = std::uint64_t{dispatch.x} * dispatch.y * dispatch.z;
+        descriptors.localized = workgroups >= kManyWorkgroups && !Aliased(**program);
         if (Status prepared = Prepare(**program, false, descriptors); !prepared) {
             return prepared;
         }
         const std::uint32_t name = NameOf(**program);
         Mark({.kind = Pass::Kind::kCompute, .program = name});
+        CopyLocals(descriptors.locals, false);
         vk_.vkCmdBindPipeline(commands_, VK_PIPELINE_BIND_POINT_COMPUTE, (*program)->compute_pipeline);
         if (!descriptors.writes.empty()) {
             vk_.vkCmdPushDescriptorSetKHR(commands_, VK_PIPELINE_BIND_POINT_COMPUTE, (*program)->layout, 0,
@@ -1393,6 +1523,10 @@ class Translator {
         ++impl_.stats.dispatches;
         Drawn(name);
         StorageWritten();
+        CopyLocals(descriptors.locals, true);
+        for (const Local& local : descriptors.locals) {
+            locals_.insert_or_assign({local.pool, local.offset, local.size}, local.copy);
+        }
         return {};
     }
 
@@ -1645,22 +1779,64 @@ class Translator {
         std::vector<VkDescriptorImageInfo> images;
         std::vector<VkWriteDescriptorSet> writes;
         bool writes_storage = false;
+        bool localized = false;     // a dispatch that works on copies of the ranges it is given
+        std::vector<Local> locals;  // those
         std::uint64_t general = 0;  // textures sampled in the general layout (Pass)
         // The depth target's layout for the draw: what it samples of it in place is only read there.
         VkImageLayout depth_target = VK_IMAGE_LAYOUT_UNDEFINED;
     };
+    // Whether a program's buffers name bytes that one of them writes and another names too, as other
+    // than the same range: a copy of each would not hold what the other writes.
+    bool Aliased(const ProgramBacking& program) {
+        const Device::Impl::State& state = impl_.state;
+        std::vector<std::pair<Range, bool>> ranges;
+        for (const ProgramBacking::Uniform& uniform : program.uniforms) {
+            if (const auto& bound = state.uniforms.at(static_cast<std::uint32_t>(uniform.stage)).at(uniform.index)) {
+                ranges.emplace_back(Range(bound->pool.get(), bound->offset, bound->size), false);
+            }
+        }
+        for (const ProgramBacking::Stored& stored : program.storage) {
+            const auto stage = static_cast<std::uint32_t>(stored.stage);
+            if (stored.storage.uniform) {
+                if (const auto& bound = state.uniforms.at(stage).at(stored.storage.index)) {
+                    ranges.emplace_back(Range(bound->pool.get(), bound->offset, bound->size), stored.storage.written);
+                }
+            } else if (const auto& bound = state.storage.at(stage).at(stored.storage.index)) {
+                ranges.emplace_back(Range(bound->pool.get(), bound->offset, bound->size), stored.storage.written);
+            }
+        }
+        for (const auto& [written, writes] : ranges) {
+            if (writes && std::ranges::any_of(ranges, [&](const auto& other) {
+                    return other.first != written && Overlap(other.first, written);
+                })) {
+                return true;
+            }
+        }
+        return false;
+    }
     Status Prepare(ProgramBacking& program, bool graphics, Descriptors& out) {
         const Device::Impl::State& state = impl_.state;
         std::vector<VkDescriptorBufferInfo>& buffers = out.buffers;
         std::vector<VkWriteDescriptorSet>& writes = out.writes;
         buffers.reserve(program.uniforms.size() + program.constants.size() + program.storage.size());
+        for (const ProgramBacking::Stored& stored : program.storage) {
+            const auto stage = static_cast<std::uint32_t>(stored.stage);
+            if (const auto& bound = state.storage.at(stage).at(stored.storage.index);
+                bound && stored.storage.written && !stored.storage.uniform) {
+                ForgetLocals({bound->pool.get(), bound->offset, bound->size});
+            }
+        }
         const auto write = [&](Pool& pool, std::uint64_t offset, std::uint64_t size, std::uint32_t binding,
                                VkDescriptorType type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                                bool written = false) -> Status {
             if (written) {
                 ReadInPlace(pool, offset, size);
             }
-            Result<VkDescriptorBufferInfo> buffer = ReadBuffer(pool, offset, size);
+            const bool localized =
+                out.localized && !pool.update_only() && size >= kLeastLocal && size <= Device::Impl::kLocalsSize;
+            Result<VkDescriptorBufferInfo> buffer = localized ? Localize(pool, offset, size, written, out.locals)
+                                                    : written ? BufferInPlace(pool, offset, size)
+                                                              : ReadBuffer(pool, offset, size);
             if (!buffer) {
                 return std::unexpected(std::move(buffer).error());
             }
@@ -2678,6 +2854,7 @@ class Translator {
     // What the submission writes to a pool, which reaches the game's memory once it is done.
     void WritesBack(WriteBack write) {
         write.pool->Written(write.offset, write.size);
+        ForgetLocals({write.pool.get(), write.offset, write.size});
         pending_.write_backs.push_back(std::move(write));
     }
 
@@ -3091,6 +3268,10 @@ class Translator {
     // bytes there; and how much of the last of the submission's `versions` is taken.
     std::map<std::tuple<const Pool*, std::uint64_t, std::uint64_t>, VkDescriptorBufferInfo> versions_;
     std::uint64_t versions_used_ = 0;
+    // The copies dispatches worked on (Localize), while they hold the bytes there; and how much of
+    // the last of the submission's `locals` is taken.
+    std::map<Range, VkDescriptorBufferInfo> locals_;
+    std::uint64_t locals_used_ = 0;
     struct Overwritten {  // bytes of a pool of constants before this command buffer
         std::shared_ptr<Pool> pool;
         std::uint64_t offset = 0;
@@ -3175,6 +3356,7 @@ void Device::Impl::AddPasses(Pending& done, std::uint64_t start) {
         total.passes += pass.passes;
         total.draws += pass.draws;
         total.general += pass.general;
+        total.copied += pass.copied;
         total.vertices += invocations[i].vertices;
         total.fragments += invocations[i].fragments;
         total.compute += invocations[i].compute;
@@ -3221,6 +3403,7 @@ void Device::Impl::Retire(std::uint64_t completed) {
                 free_versions.push_back(std::move(versions));
             }
         }
+        std::ranges::move(done.locals, std::back_inserter(free_locals));
         for (std::unique_ptr<PoolBacking>& staging : done.staging) {
             if (staging->reused && free_staging.size() < kFreeStaging) {
                 free_staging.push_back(std::move(staging));
