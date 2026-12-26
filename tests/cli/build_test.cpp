@@ -164,7 +164,7 @@ TEST_F(BuildTest, WritesTheCAndTheNinjaFile) {
 // runtime's start in gen/main.c, lifted.a and the runtime. The hooks get full debug info, lifted
 // code line tables only with --debug-lifted.
 TEST_F(BuildTest, LinksTheGameExecutable) {
-    Write(work_ / "runtime.rsp", "-lsomething\n\"/lib/one.a\"\n\"/lib/two.a\"\n");
+    Write(work_ / "runtime.rsp", "-lsomething\n\"/lib/one.a\"\n\"two.a\"\n");
     const auto r = RunBiwa({"build", "--no-ninja", "--runtime", PathText(work_ / "runtime.rsp"), "--debug-lifted",
                             PathText(port_.path()), PathText(work_.path())});
     ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;
@@ -175,14 +175,15 @@ TEST_F(BuildTest, LinksTheGameExecutable) {
                     .contains("int main(int argc, char** argv) { return biwa_run_game(argc, argv, &(const "
                               "BiwaGame)BIWA_GAME); }\n"));
     const std::string ninja = Read(work_ / "build" / "build.ninja");
-    // The link file's path as Ninja's file takes it: forward slashes, and `$` before `$`, ` `, `:`.
-    const std::u8string generic = (work_ / "runtime.rsp").generic_u8string();
-    const std::string rsp(generic.begin(), generic.end());
-    std::string rsp_input;
-    for (const char ch : rsp) {
-        rsp_input += std::string(ch == '$' || ch == ' ' || ch == ':' ? "$" : "") + ch;
+    // The runtime's link line for Ninja's folder: a library with no folder is beside the link file.
+    const std::u8string generic = (work_ / "two.a").generic_u8string();
+    const std::string two(generic.begin(), generic.end());
+    EXPECT_EQ(Read(work_ / "build" / "runtime.rsp"), "-lsomething\n\"/lib/one.a\"\n\"" + two + "\"\n");
+    // In Ninja's file, `$` before `$`, ` ` and `:`.
+    std::string two_input;
+    for (const char ch : two) {
+        two_input += std::string(ch == '$' || ch == ' ' || ch == ':' ? "$" : "") + ch;
     }
-    EXPECT_TRUE(ninja.contains("runtime = @\"" + rsp + "\"\n")) << ninja;
     // Given from where biwa runs, it is the same file to Ninja, which runs in <work>/build.
     {
         const fs::path cwd = fs::current_path();
@@ -193,12 +194,12 @@ TEST_F(BuildTest, LinksTheGameExecutable) {
         ASSERT_EQ(relative.code, biwa::cli::kExitOk) << relative.err;
         EXPECT_EQ(Read(work_ / "build" / "build.ninja"), ninja);
     }
-    EXPECT_TRUE(ninja.contains("  command = $cxx $link_flags -o $out @$out.rsp $runtime\n")) << ninja;
+    EXPECT_TRUE(ninja.contains("  command = $cxx $link_flags -o $out @$out.rsp @runtime.rsp\n")) << ninja;
     EXPECT_TRUE(
         ninja.contains("build obj/main.o: hook_c ../gen/main.c\n"
                        "build 0100000000010000" +
-                       std::string(kExe) + ": link obj/main.o lifted.a | " + rsp_input +
-                       " /lib/one.a /lib/two.a\n"
+                       std::string(kExe) + ": link obj/main.o lifted.a | runtime.rsp /lib/one.a " + two_input +
+                       "\n"
                        "default 0100000000010000" +
                        std::string(kExe) + "\n"))
         << ninja;

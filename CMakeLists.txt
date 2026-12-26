@@ -35,6 +35,7 @@ add_subdirectory(third_party/yuzu)
 add_subdirectory(third_party/libvpx)
 
 add_subdirectory(src)
+include(BiwaPackage)
 
 if(BIWA_BUILD_TESTS)
     if(CMAKE_CROSSCOMPILING AND NOT CMAKE_HOST_WIN32 AND NOT BIWA_WINE)

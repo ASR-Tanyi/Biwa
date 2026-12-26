@@ -8,7 +8,14 @@ Status: early. `biwa extract`, `info` and `romfs` work; the A64 decoder, instruc
 
 ## Download
 
-The [`dev` pre-release](https://github.com/ASR-Tanyi/Biwa/releases/tag/dev) always holds the latest build of `main` that passed CI: `biwa-dev-windows-x64.tar.zst` and `biwa-dev-linux-x64.tar.zst`, each with `biwa`, the test programs and the commit they were built from. Unpack with a `tar` that reads zstd (`tar --zstd -xf <file>`).
+The [`dev` pre-release](https://github.com/ASR-Tanyi/Biwa/releases/tag/dev) always holds the latest build of `main` that passed CI: `biwa-dev-windows-x64.tar.zst` and `biwa-dev-linux-x64.tar.zst`, each with `biwa` (in `bin/`), the headers and the runtime it builds games with, and the commit they were built from. Unpack it anywhere with a `tar` that reads zstd (`tar --zstd -xf <file>`).
+
+`biwa build` also needs the compiler the runtime was built with, and [Ninja](https://github.com/ninja-build/ninja/releases): on Windows [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261117) 20261117 (`ucrt-x86_64`), on Linux Clang 18 with libc++, each on `PATH` (or named with `--cc`, `--cxx`, `--ar` and `--ninja`):
+
+```
+bin/biwa extract -k <prod.keys> -o <work> <nsp or xci>...
+bin/biwa build <port> <work>
+```
 
 ## Building
 

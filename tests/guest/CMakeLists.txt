@@ -281,3 +281,14 @@ biwa_guest_game(stops MAIN stops_main.c
     STOPS lent no_access read_only break svc info thread panic port service command shared_twice transferred
           in_object shared_write nvn_unimplemented nvn_uninitialized vi_transact
           vi_binder)
+
+# What the `dev` pre-release packs builds a game by itself. (Not under Wine, where biwa cannot start
+# the host's Clang and Ninja, nor again for the sanitizers' libraries.)
+if(NOT CMAKE_CROSSCOMPILING_EMULATOR AND NOT BIWA_SANITIZE)
+    add_test(NAME package
+        COMMAND ${CMAKE_COMMAND} -DBUILD=${CMAKE_BINARY_DIR} -DSOURCE=${PROJECT_SOURCE_DIR}
+                -DOUT=${CMAKE_BINARY_DIR}/tests/package -DPORT=${CMAKE_CURRENT_BINARY_DIR}/boot/port
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/boot/work -DCC=${CMAKE_C_COMPILER} -DCXX=${CMAKE_CXX_COMPILER}
+                -DAR=${CMAKE_AR} -DNINJA=${CMAKE_MAKE_PROGRAM} -DSUFFIX=${CMAKE_EXECUTABLE_SUFFIX}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/../package.cmake)
+endif()

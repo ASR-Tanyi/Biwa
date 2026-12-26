@@ -39,7 +39,8 @@ if(WIN32)
 endif()
 
 # The runtime as a game executable links it (biwa build --runtime): this build's link flags and the
-# runtime's libraries in link order, one per line, for Clang's @file.
+# runtime's libraries in link order, one per line; the libraries by name, in the file's own folder, so
+# that the folder can be anywhere (biwa build writes the line for Clang's @file).
 set(BIWA_RUNTIME_RSP ${CMAKE_BINARY_DIR}/lib/biwa-runtime.rsp CACHE INTERNAL "")
 separate_arguments(biwa_runtime_flags NATIVE_COMMAND "${CMAKE_EXE_LINKER_FLAGS}")
 list(APPEND biwa_runtime_flags ${biwa_window_link_options})
@@ -50,12 +51,15 @@ set(biwa_runtime_lines "")
 foreach(flag IN LISTS biwa_runtime_flags)
     string(APPEND biwa_runtime_lines "${flag}\n")
 endforeach()
+set(biwa_runtime_libraries "")
 foreach(library biwa_rt opus biwa_vpx biwa_gpu biwa_yuzu_astc biwa_shader biwa_yuzu_shader biwa_sirit fmt boost_container
                 biwa_volk biwa_window biwa_imgui SDL2-static biwa_platform biwa_a64 biwa_core MbedTLS::mbedcrypto everest p256m)
     if(TARGET ${library})
-        string(APPEND biwa_runtime_lines "\"$<TARGET_LINKER_FILE:${library}>\"\n")
+        string(APPEND biwa_runtime_lines "\"$<TARGET_LINKER_FILE_NAME:${library}>\"\n")
+        list(APPEND biwa_runtime_libraries ${library})
     endif()
 endforeach()
+set(BIWA_RUNTIME_LIBRARIES ${biwa_runtime_libraries} CACHE INTERNAL "")
 # SDL's system libraries (user32, gdi32, ... on Windows; m and -pthread elsewhere), as its target
 # names them.
 get_target_property(biwa_sdl_libraries SDL2-static INTERFACE_LINK_LIBRARIES)

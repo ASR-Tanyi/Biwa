@@ -4,6 +4,7 @@
 #include "biwa/platform/process.h"
 
 #include <cerrno>
+#include <filesystem>
 #include <format>
 #include <system_error>
 #include <vector>
@@ -45,6 +46,30 @@ std::string WindowsCommandLine(std::span<const std::string> args) {
         line += '"';
     }
     return line;
+}
+
+Result<std::filesystem::path> ExecutablePath() {
+#ifdef _WIN32
+    std::wstring name(MAX_PATH, L'\0');
+    while (true) {
+        const DWORD size = GetModuleFileNameW(nullptr, name.data(), static_cast<DWORD>(name.size()));
+        if (size == 0) {
+            return Failf(Errc::kIo, "GetModuleFileName: error {}", GetLastError());
+        }
+        if (size < name.size()) {
+            name.resize(size);
+            return std::filesystem::path(name);
+        }
+        name.resize(name.size() * 2);  // cut short
+    }
+#else
+    std::error_code ec;
+    std::filesystem::path path = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (ec) {
+        return Failf(Errc::kIo, "/proc/self/exe: {}", ec.message());
+    }
+    return path;
+#endif
 }
 
 Result<int> RunProgram(std::span<const std::string> args) {

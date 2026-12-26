@@ -7,11 +7,19 @@ biwa_add_module(cli LAYER 5
     DEPS core nx platform lift window rt)
 target_link_libraries(biwa_cli PRIVATE capstone_static)  # disassembly in `biwa lift --explain`
 target_link_libraries(biwa_cli PRIVATE biwa_stb)         # a game's icon, a JPEG, in `biwa build`
-# Where `biwa build` points the compiler for the C headers lifted code includes (until the runtime
-# and its headers ship beside the biwa command).
-target_compile_definitions(biwa_cli PRIVATE BIWA_A64_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/src/a64/include")
-# The runtime a game executable links, from this build (src/rt/CMakeLists.txt).
-target_compile_definitions(biwa_cli PRIVATE BIWA_RUNTIME_RSP="${BIWA_RUNTIME_RSP}")
+# The C headers lifted code and ports' hooks include, where `biwa build` looks for them: in include/
+# beside the folder biwa is in, as the runtime is in lib/ (src/rt/CMakeLists.txt).
+set(biwa_lifted_headers "")
+foreach(header a64_fast.h a64_sem.h cpu.h lifted.h)
+    set(copy ${CMAKE_BINARY_DIR}/include/biwa/a64/${header})
+    add_custom_command(OUTPUT ${copy}
+        COMMAND ${CMAKE_COMMAND} -E copy ${PROJECT_SOURCE_DIR}/src/a64/include/biwa/a64/${header} ${copy}
+        DEPENDS ${PROJECT_SOURCE_DIR}/src/a64/include/biwa/a64/${header}
+        VERBATIM)
+    list(APPEND biwa_lifted_headers ${copy})
+endforeach()
+add_custom_target(biwa_lifted_headers ALL DEPENDS ${biwa_lifted_headers})
+add_dependencies(biwa_cli biwa_lifted_headers)
 
 add_executable(biwa src/main.cpp)
 target_link_libraries(biwa PRIVATE biwa::cli)

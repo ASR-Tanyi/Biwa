@@ -46,12 +46,15 @@ jobs:
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Build and test
         run: cmake --workflow --preset ${{ matrix.preset }}
-      - name: Keep the binaries
+      - name: Package
+        if: matrix.preset == 'linux-release'
+        run: cmake --install build/linux-release --component biwa --prefix stage
+      - name: Keep the package
         if: matrix.preset == 'linux-release'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: linux-x64
-          path: build/linux-release/bin/
+          path: stage/
           if-no-files-found: error
 
   windows:
@@ -75,11 +78,13 @@ jobs:
           echo "BIWA_LLVM_MINGW=C:/tools/${name}" >> "$GITHUB_ENV"
       - name: Build and test
         run: cmake --workflow --preset win-release
-      - name: Keep the binaries
+      - name: Package
+        run: cmake --install build/win-release --component biwa --prefix stage
+      - name: Keep the package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: windows-x64
-          path: build/win-release/bin/
+          path: stage/
           if-no-files-found: error
 
   lint:
@@ -118,9 +123,8 @@ jobs:
             dir=biwa-dev-${os}-x64
             mkdir -p "pkg/${dir}"
             cp -r "dist/${os}-x64/." "pkg/${dir}/"
-            cp LICENSE README.md "pkg/${dir}/"
             echo "${GITHUB_SHA}" > "pkg/${dir}/COMMIT"
-            if [ "${os}" = linux ]; then chmod +x "pkg/${dir}/biwa" "pkg/${dir}/"*_test; fi
+            if [ "${os}" = linux ]; then chmod +x "pkg/${dir}/bin/biwa"; fi
             tar -C pkg --zstd -cf "${dir}.tar.zst" "${dir}"
           done
           ls -l biwa-dev-*.tar.zst
@@ -131,4 +135,4 @@ jobs:
           gh release delete dev --cleanup-tag --yes || true
           gh release create dev biwa-dev-windows-x64.tar.zst biwa-dev-linux-x64.tar.zst \
             --prerelease --target "${GITHUB_SHA}" --title "dev (${GITHUB_SHA::12})" \
-            --notes "Latest build of main at ${GITHUB_SHA}: biwa and the test programs, for Windows x64 (llvm-mingw, PDBs included) and Linux x64 (glibc, libc++ linked statically). Replaced on every push to main."
+            --notes "Latest build of main at ${GITHUB_SHA}: biwa, and the headers and runtime it builds games with, for Windows x64 (llvm-mingw ${{ env.LLVM_MINGW_VERSION }}) and Linux x64 (Clang 18 with libc++). Replaced on every push to main."

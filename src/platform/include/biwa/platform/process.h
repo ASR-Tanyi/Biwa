@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <filesystem>
 #include <span>
 #include <string>
 
@@ -18,6 +19,9 @@ namespace biwa::platform {
 // standard output and error. Errc::kIo when it cannot be started, Errc::kInvalidArgument for no
 // arguments.
 Result<int> RunProgram(std::span<const std::string> args);
+
+// The running program's file.
+Result<std::filesystem::path> ExecutablePath();
 
 // The Windows command line whose arguments, split as the C runtime and CommandLineToArgvW split
 // them, are `args`.
