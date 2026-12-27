@@ -67,8 +67,8 @@ FetchContent_MakeAvailable(capstone)
 # runtime reads as the players' controllers, the key-map editor's window, and the audio device
 # (src/window). Built static, with only what that needs: video, events, the Vulkan surface, the
 # software renderer (the editor's), joysticks with SDL's game controller mappings (XInput, RawInput,
-# Windows.Gaming.Input and HIDAPI's drivers on Windows; the virtual joystick tests use) and audio; no
-# haptics. Audio on Windows through WASAPI (WinMM as SDL's fallback). On Linux, besides the offscreen
+# Windows.Gaming.Input and HIDAPI's drivers on Windows; the virtual joystick tests use), the host's
+# languages and audio; no haptics (controllers rumble without). Audio on Windows through WASAPI (WinMM as SDL's fallback). On Linux, besides the offscreen
 # and dummy drivers tests use: X11 for the window (Wayland desktops run it through XWayland), and
 # PulseAudio (which PipeWire desktops serve too) or ALSA for sound, each loaded when the game starts
 # (SDL's *_SHARED defaults), so a machine without them still runs Biwa, windowless and silent.
@@ -83,7 +83,7 @@ set(SDL_TEST OFF CACHE BOOL "" FORCE)
 set(SDL2_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
 set(SDL2_DISABLE_SDL2MAIN ON CACHE BOOL "" FORCE)
 set(SDL_WERROR OFF CACHE BOOL "" FORCE)
-foreach(subsystem HAPTIC POWER SENSOR LOCALE MISC)
+foreach(subsystem HAPTIC POWER SENSOR MISC)
     set(SDL_${subsystem} OFF CACHE BOOL "" FORCE)
 endforeach()
 set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
@@ -91,7 +91,7 @@ set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
 set(SDL_DIRECTX OFF CACHE BOOL "" FORCE)
 set(SDL_RENDER_D3D OFF CACHE BOOL "" FORCE)
 set(SDL_VULKAN ON CACHE BOOL "" FORCE)
-foreach(subsystem RENDER JOYSTICK HIDAPI HIDAPI_JOYSTICK VIRTUAL_JOYSTICK)
+foreach(subsystem LOCALE RENDER JOYSTICK HIDAPI HIDAPI_JOYSTICK VIRTUAL_JOYSTICK)
     set(SDL_${subsystem} ON CACHE BOOL "" FORCE)
 endforeach()
 set(SDL_HIDAPI_LIBUSB OFF CACHE BOOL "" FORCE)

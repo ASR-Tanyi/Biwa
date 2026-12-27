@@ -4,7 +4,7 @@
 # The game's window on the host, the keyboard, mouse and game controllers as the players' controllers,
 # their key map and its editor, and the audio device (SDL 2; docs/design/08-audio-input-media.md).
 biwa_add_module(window LAYER 2
-    SOURCES src/audio.cpp src/editor.cpp src/gamepads.cpp src/input.cpp src/window.cpp
+    SOURCES src/audio.cpp src/editor.cpp src/gamepads.cpp src/host.cpp src/input.cpp src/window.cpp
     DEPS core
     LIBS SDL2::SDL2-static biwa_imgui)
 

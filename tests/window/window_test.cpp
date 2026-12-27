@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "biwa/window/audio.h"
+#include "biwa/window/host.h"
 
 namespace {
 
@@ -68,6 +69,26 @@ TEST(WindowTest, OpensReportsItsSizeAndCloses) {
     EXPECT_TRUE(WaitFor([&] { return (*window)->closed(); }));
     window->reset();
     SDL_DelEventWatch(watch, &titled);
+}
+
+// The languages the host's user prefers, as SDL gives them.
+TEST(HostTest, NamesThePreferredLanguages) {
+    SDL_SetHint(SDL_HINT_PREFERRED_LOCALES, "zh_Hans_CN,en_US,ja");
+    const std::vector<biwa::window::Locale> locales = biwa::window::PreferredLocales();
+    ASSERT_EQ(locales.size(), 3U);
+    EXPECT_EQ(locales[0].language, "zh");
+    EXPECT_EQ(locales[0].country, "CN");
+    EXPECT_EQ(locales[1].country, "US");
+    EXPECT_EQ(locales[2].language, "ja");
+    EXPECT_EQ(locales[2].country, "");
+    // Without the hint, the host's own (SDL built without them gives none, on every host).
+    SDL_SetHint(SDL_HINT_PREFERRED_LOCALES, nullptr);
+#ifndef _WIN32
+    SDL_setenv("LANG", "de_AT.UTF-8", 1);
+    ASSERT_FALSE(biwa::window::PreferredLocales().empty());
+    EXPECT_EQ(biwa::window::PreferredLocales()[0].language, "de");
+#endif
+    EXPECT_FALSE(biwa::window::PreferredLocales().empty());
 }
 
 // Game controllers on SDL's virtual joystick driver: each player on "auto" takes the next one

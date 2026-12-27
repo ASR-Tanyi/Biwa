@@ -298,8 +298,8 @@ class ApplicationFunctions final : public ServiceObject {
                 ctx.OutObject(std::make_shared<Storage>(PreselectedUser()));
                 return;
             }
-            case 21:  // GetDesiredLanguage -> LanguageCode: the system's, which the NACP lists (not read yet)
-                ctx.Out(0, LanguageCode(kLanguageCode));
+            case 21:  // GetDesiredLanguage -> LanguageCode: of those the game has, the nearest to the system's
+                ctx.Out(0, LanguageCode(ctx.kernel().system().game_language));
                 return;
             case 40:  // NotifyRunning -> bool: the startup logo is finished, and the application became running
                 ctx.Out(0, std::uint8_t{1});

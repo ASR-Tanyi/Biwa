@@ -3,10 +3,11 @@
 
 // pl:u, the shared fonts (docs/design/05-runtime-os.md, "Shared fonts"): the console's system fonts,
 // in a shared memory an application maps read-only, each where the service says with its size.
-// Biwa ships none of the console's fonts: every font type is a stand-in, an open-source TrueType font
-// the runtime carries (src/embedded.h), laid out as the console lays out its decoded fonts. A font
-// the types share is in the memory once.
+// Biwa ships none of the console's fonts: a font type is the user's own font for it (fonts.h), or a
+// stand-in, an open-source TrueType font the runtime carries (src/embedded.h), laid out as the console
+// lays out its decoded fonts. A font the types share is in the memory once.
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -20,28 +21,27 @@
 #include <vector>
 
 #include "biwa/rt/kernel.h"
+#include "biwa/rt/system.h"
 #include "embedded.h"
+#include "fonts.h"
 #include "services.h"
 
 namespace biwa::rt::services {
 namespace {
 
-constexpr std::size_t kFontMemorySize = 0x1100000;
-// SharedFontType: Standard (Japan, US and Europe), Chinese Simplified, Extended Chinese Simplified,
-// Chinese Traditional, Korean, Nintendo Extended (the controllers' buttons, in the private use area).
-constexpr std::uint32_t kFontTypes = 6;
 constexpr std::uint32_t kLoaded = 1;  // LoadState: Loading 0, Loaded 1
 // Before each font: a decoded BFTTF's header, the marker the SDK's font engine takes the TrueType
 // font after as it is (its encoded fonts start with another), then the font's size XOR the BFTTF
 // key, each big-endian. The service gives the font's offset, after the header.
 constexpr std::uint32_t kDecodedMarker = 0x7F9A0218;
 constexpr std::uint32_t kBfttfKey = 0x49621806;
-constexpr std::size_t kHeaderSize = 8;
 
-// Each font type's font: where Biwa takes it from. A stand-in for all of them, for now.
-std::array<std::span<const std::byte>, kFontTypes> FontSources() {
+// Each font type's font: the user's, or the stand-in.
+std::array<std::span<const std::byte>, kFontTypes> FontSources(const SystemState& system) {
     std::array<std::span<const std::byte>, kFontTypes> sources{};
-    sources.fill(embedded::StandardFont());
+    std::ranges::transform(system.fonts, sources.begin(), [](const auto& font) {
+        return font != nullptr ? std::span<const std::byte>(*font) : embedded::StandardFont();
+    });
     return sources;
 }
 
@@ -52,8 +52,8 @@ struct FontRegion {
 
 // Where each font type's font is in the memory: one after another, each after its header, each
 // font once.
-std::array<FontRegion, kFontTypes> FontRegions() {
-    const auto sources = FontSources();
+std::array<FontRegion, kFontTypes> FontRegions(const SystemState& system) {
+    const auto sources = FontSources(system);
     std::array<FontRegion, kFontTypes> regions{};
     std::size_t next = 0;
     for (std::uint32_t type = 0; type < kFontTypes; ++type) {
@@ -65,9 +65,9 @@ std::array<FontRegion, kFontTypes> FontRegions() {
             }
         }
         if (!placed) {
-            regions.at(type) = {.offset = static_cast<std::uint32_t>(next + kHeaderSize),
+            regions.at(type) = {.offset = static_cast<std::uint32_t>(next + kFontHeaderSize),
                                 .size = static_cast<std::uint32_t>(sources.at(type).size())};
-            next += kHeaderSize + ((sources.at(type).size() + 3) & ~std::size_t{3});
+            next += kFontHeaderSize + ((sources.at(type).size() + 3) & ~std::size_t{3});
         }
     }
     if (next > kFontMemorySize) {
@@ -90,12 +90,12 @@ std::shared_ptr<SharedMemory> FontMemory(Kernel& kernel) {
     if (system.font_memory == nullptr) {
         auto memory = std::make_shared<SharedMemory>(kFontMemorySize, kPermissionRead);
         const std::span<std::byte> bytes(memory->bytes);
-        const auto sources = FontSources();
-        const auto regions = FontRegions();
+        const auto sources = FontSources(system);
+        const auto regions = FontRegions(system);
         for (std::uint32_t type = 0; type < kFontTypes; ++type) {
             const FontRegion& region = regions.at(type);
-            PutBigEndian(bytes, region.offset - kHeaderSize, kDecodedMarker);
-            PutBigEndian(bytes, region.offset - kHeaderSize + 4, region.size ^ kBfttfKey);
+            PutBigEndian(bytes, region.offset - kFontHeaderSize, kDecodedMarker);
+            PutBigEndian(bytes, region.offset - kFontHeaderSize + 4, region.size ^ kBfttfKey);
             std::memcpy(bytes.data() + region.offset, sources.at(type).data(), region.size);
         }
         system.font_memory = std::move(memory);
@@ -128,31 +128,32 @@ class SharedFontManager final : public ServiceObject {
                 ctx.Out(0, kLoaded);
                 return;
             case 2:  // GetSize(u32 type) -> u32
-                ctx.Out(0, FontRegions().at(FontType(ctx)).size);
+                ctx.Out(0, FontRegions(ctx.kernel().system()).at(FontType(ctx)).size);
                 return;
             case 3:  // GetSharedMemoryAddressOffset(u32 type) -> u32
-                ctx.Out(0, FontRegions().at(FontType(ctx)).offset);
+                ctx.Out(0, FontRegions(ctx.kernel().system()).at(FontType(ctx)).offset);
                 return;
             case 4:  // GetSharedMemoryNativeHandle -> a copied handle of the shared memory
                 ctx.OutCopyHandle(FontMemory(ctx.kernel()));
                 return;
             case 5: {  // GetSharedFontInOrderOfPriority(u64 LanguageCode), three out buffers (types, offsets,
-                // sizes, u32 each) -> u8 loaded, u32 count. Standard first, then by type, whatever the
-                // language: the stand-ins are the same font. A buffer gets as many as it holds.
-                const auto regions = FontRegions();
-                std::array<std::uint32_t, kFontTypes> types{};
+                // sizes, u32 each) -> u8 loaded, u32 count. A buffer gets as many as it holds.
+                std::array<char, 9> code{};  // ends in a zero
+                const auto given = ctx.In<std::uint64_t>(0);
+                std::memcpy(code.data(), &given, sizeof given);
+                const auto regions = FontRegions(ctx.kernel().system());
+                const std::array<std::uint32_t, kFontTypes> types = FontPriority(code.data());
                 std::array<std::uint32_t, kFontTypes> offsets{};
                 std::array<std::uint32_t, kFontTypes> sizes{};
-                for (std::uint32_t type = 0; type < kFontTypes; ++type) {
-                    types.at(type) = type;
-                    offsets.at(type) = regions.at(type).offset;
-                    sizes.at(type) = regions.at(type).size;
+                for (std::size_t i = 0; i < kFontTypes; ++i) {
+                    offsets.at(i) = regions.at(types.at(i)).offset;
+                    sizes.at(i) = regions.at(types.at(i)).size;
                 }
                 IpcContext::Write(ctx.Receive(0), std::as_bytes(std::span(types)));
                 IpcContext::Write(ctx.Receive(1), std::as_bytes(std::span(offsets)));
                 IpcContext::Write(ctx.Receive(2), std::as_bytes(std::span(sizes)));
                 ctx.Out(0, std::uint8_t{1});
-                ctx.Out(4, kFontTypes);
+                ctx.Out(4, static_cast<std::uint32_t>(kFontTypes));
                 return;
             }
             default:

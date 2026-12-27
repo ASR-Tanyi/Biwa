@@ -191,8 +191,7 @@ void BindKeyboardMouseDefaults(Player& player);
 Status ApplyInputConfig(const Json& json, InputConfig& base);
 Json InputConfigJson(const InputConfig& config, std::span<const std::size_t> players = {});
 
-// The global file: %APPDATA%\Biwa\input.json on Windows, $XDG_CONFIG_HOME/biwa/input.json (or
-// ~/.config/biwa/input.json) elsewhere; none when the environment names no such folder.
+// The global file: input.json in GlobalConfigFolder (host.h), if there is one.
 std::optional<std::filesystem::path> GlobalInputConfigPath();
 // The defaults, then the global file and the game's (each when it exists). Errc::kCorrupt names the
 // file that is wrong.

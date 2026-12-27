@@ -71,7 +71,7 @@ The movies' audio format is found by the same trace.
 | Input | SDL's keyboard and mouse (relative mouse mode while the window has the mouse) and its game controllers |
 | Audio | SDL 2's audio device (WASAPI) |
 | Crash handling | Vectored exception handler: guest data aborts and host crashes become reports ([09](09-testing-and-debugging.md)) |
-| Config | `biwa.json` beside the executable: controllers, key mapping, window, audio device, language, user name |
+| Config | `input.json` for the key map (above) and `settings.json` for the console's settings ([05](05-runtime-os.md)), each for all games in the user's folder and for one in its work folder |
 
 The `null` platform (no window, no audio device, scripted input) runs the same runtime in tests.
 

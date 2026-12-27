@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "biwa/core/file.h"
+#include "biwa/window/host.h"
 
 namespace biwa::window {
 
@@ -146,8 +147,6 @@ bool IsGuid(std::string_view text) {
                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
            });
 }
-
-std::filesystem::path PathFromUtf8(std::string_view text) { return {std::u8string(text.begin(), text.end())}; }
 
 std::string PathText(const std::filesystem::path& path) {
     const std::u8string text = path.u8string();
@@ -473,19 +472,8 @@ Json InputConfigJson(const InputConfig& config, std::span<const std::size_t> pla
 }
 
 std::optional<std::filesystem::path> GlobalInputConfigPath() {
-#ifdef _WIN32
-    if (const char* appdata = SDL_getenv("APPDATA"); appdata != nullptr && *appdata != '\0') {
-        return PathFromUtf8(appdata) / "Biwa" / "input.json";
-    }
-#else
-    if (const char* config = SDL_getenv("XDG_CONFIG_HOME"); config != nullptr && *config != '\0') {
-        return PathFromUtf8(config) / "biwa" / "input.json";
-    }
-    if (const char* home = SDL_getenv("HOME"); home != nullptr && *home != '\0') {
-        return PathFromUtf8(home) / ".config" / "biwa" / "input.json";
-    }
-#endif
-    return std::nullopt;
+    const std::optional<std::filesystem::path> folder = GlobalConfigFolder();
+    return folder ? std::optional(*folder / "input.json") : std::nullopt;
 }
 
 Result<InputConfig> ReadInputConfig(const std::filesystem::path& path, const InputConfig& base) {

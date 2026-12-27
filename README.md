@@ -17,6 +17,34 @@ bin/biwa extract -k <prod.keys> -o <work> <nsp or xci>...
 bin/biwa build <port> <work>
 ```
 
+## Playing
+
+A game is one executable, run with its work folder: `<work>/build/<title ID> <work>`. F1 opens the key-map editor (the keyboard, the mouse and up to eight game controllers), F11 switches to full screen.
+
+### Settings
+
+What you would set on the console is in `settings.json`: for all games in `%APPDATA%\Biwa` (Linux: `~/.config/biwa`), and for one game in its work folder, which goes first.
+
+```json
+{"version": 1, "language": "auto", "mode": "docked", "fonts": "D:/fonts"}
+```
+
+| Setting | Values | Option of the game |
+|---|---|---|
+| `language` | `auto`: your system's, if the game has it, else the nearest it has. Or `ja`, `en-US`, `en-GB`, `fr`, `fr-CA`, `es`, `es-419`, `de`, `it`, `nl`, `pt`, `pt-BR`, `ru`, `ko`, `zh-Hans`, `zh-Hant` | `--language <code>` |
+| `mode` | `docked`, or `handheld`, for which games draw at a lower resolution | `--docked`, `--handheld` |
+| `fonts` | A folder with your own fonts (below) | `--fonts <folder>` |
+
+The time and the time zone are your system's.
+
+### Fonts
+
+Games write some text in the console's own fonts, which Biwa does not have. The font in their place has no Chinese, Japanese or Korean characters: such text shows as boxes until you give a font for it. Put it, with one of these names and `.ttf`, `.otf` or `.bfttf`, in the folder `fonts` beside the `settings.json` for all games, or in the folder set there:
+
+`FontStandard` (Latin, Japanese), `FontChineseSimplified`, `FontExtendedChineseSimplified`, `FontChineseTraditional`, `FontKorean`, `FontNintendoExtended` (the buttons' pictures)
+
+A font is one file, not a collection (`.ttc`), and all of them together take at most 17.8 MB, as on the console.
+
 ## Building
 
 | Host | Needs | Command |

@@ -199,6 +199,8 @@ void Pack(const std::vector<std::pair<std::string, fs::path>>& modules, const fs
         ids += std::format("{}\"{}\": \"{}\"", ids.empty() ? "" : ", ", name, PackModule(elf, work, name));
     }
     WriteText(work / "manifest.json", std::format("{{\"format\": 1, \"title_id\": \"{}\"}}\n", kTitleId));
+    // The console as these programs expect it, whatever the host's language and the user's settings.
+    WriteText(work / "settings.json", "{\"version\": 1, \"language\": \"en-US\", \"mode\": \"docked\"}\n");
     WriteText(work / "npdm.json",
               std::format(
                   "{{\"name\": \"test\", \"program_id\": \"{}\", \"main_thread\": {{\"priority\": 44, "

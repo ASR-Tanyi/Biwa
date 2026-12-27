@@ -6,12 +6,14 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string_view>
+#include <vector>
 
 // What the console reports about itself (docs/design/05-runtime-os.md, "Reported system"), kept in
 // one place so that the services answering from it agree: apm's performance mode and am's
@@ -31,8 +33,13 @@ inline constexpr std::uint32_t kPerformanceModeBoost = 1;
 inline constexpr std::array<std::uint64_t, 2> kDefaultUser = {0x9D3A'51C6'7E20'84B1, 0x5B1E'0F47'C2A8'6D93};
 inline constexpr std::string_view kDefaultUserNickname = "Player";
 
-// The language and region (set): American English in the United States.
-inline constexpr std::string_view kLanguageCode = "en-US";
+// The languages (set), by their codes: those of the first consoles, then those later ones added,
+// which replaced zh-CN and zh-TW.
+inline constexpr std::array<std::string_view, 18> kLanguageCodes = {
+    "ja", "en-US", "fr",    "de",    "it",    "es",     "zh-CN",   "ko",      "nl",
+    "pt", "ru",    "zh-TW", "en-GB", "fr-CA", "es-419", "zh-Hans", "zh-Hant", "pt-BR"};
+inline constexpr std::string_view kDefaultLanguage = "en-US";
+// The region: the United States, whatever the language.
 inline constexpr std::int32_t kRegionCode = 1;  // RegionCode USA
 
 // The performance configuration the console reports until one is set (switchbrew: the default of
@@ -62,8 +69,18 @@ struct DisplayState {
     std::shared_ptr<Event> buffer_free;  // the binders' native handle, always signaled
 };
 
+// The user's fonts for the console's six (pl:u, SharedFontType: Standard for Japan, the US and Europe,
+// Chinese Simplified, Extended Chinese Simplified, Chinese Traditional, Korean, and Nintendo Extended,
+// the controllers' buttons in the private use area); none where the stand-in is used.
+inline constexpr std::size_t kFontTypes = 6;
+using SharedFonts = std::array<std::shared_ptr<const std::vector<std::byte>>, kFontTypes>;
+
 struct SystemState {
-    // Docked by default, as on a desktop.
+    // What the user sets, before the game starts (src/settings.h): the console's language, the one the
+    // game is told to run in, the fonts, and whether it is docked, as a desktop is by default.
+    std::string_view language = kDefaultLanguage;  // these two of kLanguageCodes
+    std::string_view game_language = kDefaultLanguage;
+    SharedFonts fonts;
     std::atomic<bool> docked{true};
     // apm's performance configuration for each performance mode, and its CPU overclock switch.
     std::atomic<std::uint32_t> normal_configuration{kDefaultPerformanceConfiguration};

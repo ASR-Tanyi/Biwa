@@ -34,12 +34,15 @@
 #include "biwa/rt/report.h"
 #include "biwa/shader/cache.h"
 #include "biwa/window/audio.h"
+#include "biwa/window/host.h"
 #include "biwa/window/window.h"
 #include "call_times.h"
 #include "nvn/gpu_passes.h"
 #include "nvn/live_text.h"
 #include "nvn/state.h"
+#include "services/fonts.h"
 #include "services/services.h"
+#include "settings.h"
 
 namespace biwa::rt {
 namespace {
@@ -49,7 +52,8 @@ constexpr int kExitStopped = 3;
 constexpr std::uint64_t kReturn = 0xFFFF'FFFF'FFFF'F000;  // where the first module's entry returns to
 constexpr std::string_view kUsage =
     "usage: <game> [--interp] [--headless] [--present-mode fifo|mailbox|immediate] [--audio-dump <file.wav>]\n"
-    "              [--stats] <work>\n";
+    "              [--stats] [--language auto|<code>] [--docked|--handheld] [--fonts <folder>] <work>\n"
+    "       <code>: ja en-US en-GB fr fr-CA es es-419 de it nl pt pt-BR ru ko zh-Hans zh-Hant\n";
 
 std::optional<gpu::PresentMode> PresentModeNamed(std::string_view name) {
     if (name == "fifo") {
@@ -395,12 +399,48 @@ class StatsReporter {
 
 }  // namespace
 
+namespace {
+
+// The console as the user set it, for the services: said in a line where it is not the default.
+Status SetConsole(const Settings& settings, std::uint32_t supported, SystemState& system, std::ostream& err) {
+    system.docked = settings.docked;
+    system.language = kDefaultLanguage;
+    if (settings.language == kAutoLanguage) {
+        system.language = LanguageFor(window::PreferredLocales());
+    } else {
+        system.language = *std::ranges::find(kLanguageCodes, settings.language);
+    }
+    system.game_language = GameLanguage(system.language, supported);
+    if (settings.fonts) {
+        Result<SharedFonts> fonts = services::LoadFonts(*settings.fonts);
+        if (!fonts) {
+            return std::unexpected(std::move(fonts).error());
+        }
+        system.fonts = *std::move(fonts);
+    }
+    err << std::format("biwa: language {}{}, {}, {} of the console's {} fonts the user's\n", system.game_language,
+                       system.game_language == system.language ? "" : std::format(" (for {})", system.language),
+                       settings.docked ? "docked" : "handheld",
+                       std::ranges::count_if(system.fonts, [](const auto& font) { return font != nullptr; }),
+                       kFontTypes);
+    if (services::LacksFont(system.game_language, system.fonts)) {
+        err << "biwa: no font of the user's for that language: text a game writes in the console's fonts may show "
+               "as boxes (\"Fonts\" in the README)\n";
+    }
+    return {};
+}
+
+}  // namespace
+
 int RunGame(const GameTables& tables, std::span<const std::string_view> args, std::ostream& err) {
     bool interpret = false;
     bool headless = false;
     gpu::PresentMode present_mode = gpu::PresentMode::kFifo;
     std::filesystem::path audio_dump;
     bool stats = false;
+    std::optional<std::string> language;
+    std::optional<bool> docked;
+    std::optional<std::filesystem::path> fonts;
     std::filesystem::path work;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string_view arg = args[i];
@@ -414,6 +454,17 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
                        arg == "--present-mode" && i + 1 < args.size() ? PresentModeNamed(args[i + 1]) : std::nullopt;
                    mode) {
             present_mode = *mode;
+            ++i;
+        } else if (arg == "--language" && i + 1 < args.size()) {
+            language = args[++i];
+            if (!IsLanguage(*language)) {
+                err << std::format("biwa: '{}' is no language of the console's\n{}", *language, kUsage);
+                return kExitStart;
+            }
+        } else if (arg == "--docked" || arg == "--handheld") {
+            docked = arg == "--docked";
+        } else if (arg == "--fonts" && i + 1 < args.size()) {
+            fonts = std::filesystem::path(std::u8string(args[i + 1].begin(), args[i + 1].end()));
             ++i;
         } else if (arg == "--audio-dump" && i + 1 < args.size()) {
             audio_dump = std::filesystem::path(std::u8string(args[i + 1].begin(), args[i + 1].end()));
@@ -456,7 +507,20 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
         }
         files.push_back(std::move(*file));
     }
+    // What the user sets of the console, the command line last.
+    Result<Settings> settings = LoadSettings(window::GlobalConfigFolder(), work);
+    if (!settings) {
+        return fail(settings.error());
+    }
+    settings->language = language.value_or(settings->language);
+    settings->docked = docked.value_or(settings->docked);
+    if (fonts) {
+        settings->fonts = *std::move(fonts);
+    }
     Kernel kernel(*process);
+    if (Status set = SetConsole(*settings, SupportedLanguages(work), kernel.system(), err); !set) {
+        return fail(set.error());
+    }
     if (Status loaded = LoadModules(kernel, tables.modules, files, tables.patches); !loaded) {
         return fail(loaded.error());
     }
