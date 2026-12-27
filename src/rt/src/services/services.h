@@ -83,6 +83,15 @@ void PushNpadInput(Kernel& kernel, std::size_t player, const std::optional<NpadI
 // The same for players `first` to `first + inputs.size() - 1`, in one update of the memory.
 void PushNpadInputs(Kernel& kernel, std::size_t first, std::span<const std::optional<NpadInput>> inputs);
 
+// How strongly each player's controller vibrates now, as the game last asked: the low and the high band
+// of either of its sides, the stronger, 0 to 1 (still for a player with no controller).
+struct Vibration {
+    float low = 0.0F;
+    float high = 0.0F;
+    friend bool operator==(const Vibration&, const Vibration&) = default;
+};
+std::array<Vibration, 8> PlayersVibration(Kernel& kernel);
+
 // A log packet of lm (nn::diag's): "info: <text> (<file>:<line> <function>)".
 std::string FormatLogPacket(std::span<const std::byte> packet);
 

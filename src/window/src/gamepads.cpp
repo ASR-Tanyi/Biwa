@@ -6,6 +6,8 @@
 #include <SDL.h>
 
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -86,6 +88,28 @@ PadState Gamepads::state(std::size_t index) const {
         state.axes.at(i) = SDL_GameControllerGetAxis(controller, static_cast<SDL_GameControllerAxis>(i));
     }
     return state;
+}
+
+void Gamepads::Shake(std::size_t index, const Rumble& rumble) {
+    // SDL stops a controller after the time it is given, so one is told again before that: a game that
+    // ends or crashes leaves none shaking.
+    constexpr std::chrono::milliseconds kLasts{1000};
+    constexpr std::chrono::milliseconds kAgain{500};
+    Open& pad = pads_.at(index);
+    const auto now = std::chrono::steady_clock::now();
+    if (rumble == pad.rumble && (rumble == Rumble{} || now - pad.told < kAgain)) {
+        return;
+    }
+    pad.rumble = rumble;
+    pad.told = now;
+    // The console's fine vibrations are hardly felt through such motors, so weak ones are raised (yuzu's
+    // curve).
+    const auto motor = [](float amplitude) {
+        constexpr float kRaise = 0.35F;
+        return static_cast<Uint16>((amplitude + std::pow(amplitude, kRaise)) * 0.5F * 0xFFFF);
+    };
+    SDL_GameControllerRumble(pad.controller, motor(rumble.low), motor(rumble.high),
+                             static_cast<Uint32>(kLasts.count()));
 }
 
 std::size_t Gamepads::IndexOf(SDL_JoystickID id) const {

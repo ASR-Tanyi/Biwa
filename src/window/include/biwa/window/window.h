@@ -26,6 +26,13 @@ struct PadInfo {
     std::string guid;
 };
 
+// How strongly a player's controller shakes: its motor of a low frequency and the one of a high, 0 to 1.
+struct Rumble {
+    float low = 0.0F;
+    float high = 0.0F;
+    friend bool operator==(const Rumble&, const Rumble&) = default;
+};
+
 class Window {
    public:
     struct Options {
@@ -64,6 +71,8 @@ class Window {
     // Which inputs work which controls, from now on.
     void SetInputConfig(const InputConfig& config);
     [[nodiscard]] InputConfig input_config() const;
+    // Each player's game controller shakes so from now on, if it can and the player has it on.
+    void SetRumble(const std::array<Rumble, kPlayerCount>& rumble);
     // Its title, from now on.
     void SetTitle(std::string title);
     // Whether the user closed it.

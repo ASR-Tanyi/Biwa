@@ -51,6 +51,7 @@ struct Window::Impl {
     std::array<std::optional<Pad>, kPlayerCount> pads{};
     std::vector<PadInfo> connected;
     std::optional<std::string> title;  // to give the window
+    std::array<Rumble, kPlayerCount> rumble{};
 
     // The thread's: whether the window has the mouse, and how far it moved since the pad was last
     // worked out.
@@ -289,7 +290,8 @@ void Window::Impl::UpdatePad() {
         }
         guids = gamepads->guids();
     }
-    const std::scoped_lock lock(mutex);
+    std::vector<Rumble> shakes(states.size());  // none for a controller no player has
+    std::unique_lock lock(mutex);
     const std::array<int, kPlayerCount> assigned = AssignPads(config, guids);
     for (std::size_t i = 0; i < kPlayerCount; ++i) {
         const Player& player = config.players.at(i);
@@ -297,6 +299,13 @@ void Window::Impl::UpdatePad() {
         input.pad = pad_index >= 0 ? &states.at(static_cast<std::size_t>(pad_index)) : nullptr;
         pads.at(i) = player.keyboard || player.mouse || input.pad != nullptr ? std::optional(MapInput(player, input))
                                                                              : std::nullopt;
+        if (pad_index >= 0) {
+            shakes.at(static_cast<std::size_t>(pad_index)) = player.rumble ? rumble.at(i) : Rumble{};
+        }
+    }
+    lock.unlock();
+    for (std::size_t i = 0; gamepads && i < shakes.size(); ++i) {
+        gamepads->Shake(i, shakes[i]);
     }
 }
 
@@ -360,6 +369,11 @@ void Window::SetInputConfig(const InputConfig& config) {
 InputConfig Window::input_config() const {
     const std::scoped_lock lock(impl_->mutex);
     return impl_->config;
+}
+
+void Window::SetRumble(const std::array<Rumble, kPlayerCount>& rumble) {
+    const std::scoped_lock lock(impl_->mutex);
+    impl_->rumble = rumble;
 }
 
 void Window::SetTitle(std::string title) {

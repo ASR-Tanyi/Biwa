@@ -153,6 +153,7 @@ struct Player {
     std::string pad = "auto";
     bool keyboard = false;
     bool mouse = false;
+    bool rumble = true;  // whether the game controller shakes
     double mouse_speed = kMouseFullSpeed;
     double deadzone = kStickDeadzone;
     std::array<std::vector<Input>, kControlCount> bindings{};
@@ -182,7 +183,7 @@ void BindPadDefaults(Player& player);
 void BindKeyboardMouseDefaults(Player& player);
 
 // The file's form: {"version": 1, "players": [{"player": 1, "pad": "auto", "keyboard": true,
-// "mouse": true, "mouse_speed": 800, "deadzone": 0.15, "bindings": {"A": ["Key:E", "Pad:East"],
+// "mouse": true, "rumble": true, "mouse_speed": 800, "deadzone": 0.15, "bindings": {"A": ["Key:E", "Pad:East"],
 // ...}}, ...]}. Reading applies the players it lists on top of `base`, each field it has replacing
 // the player's (and each control it binds, that control's inputs: [] unbinds it); a player it gives
 // the mouse takes it from the others, and a file that gives it to two is wrong. Errc::kCorrupt

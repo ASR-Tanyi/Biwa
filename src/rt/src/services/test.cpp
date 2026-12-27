@@ -205,6 +205,12 @@ class TestService final : public ServiceObject {
                 PushNpadInput(ctx.kernel(), player, input);
                 return;
             }
+            case 19: {  // (u32 player 0-7) -> f32 the low and f32 the high band its controller vibrates with
+                const Vibration vibration = PlayersVibration(ctx.kernel()).at(ctx.In<std::uint32_t>(0));
+                ctx.Out(0, vibration.low);
+                ctx.Out(4, vibration.high);
+                return;
+            }
             case 17: {  // (B texels) -> u32 width, u32 height, u64 presents: the GPU's last frame presented
                 gpu::Device* device = nullptr;
                 if (nvn::Nvn* const graphics = nvn::InstalledNvn(); graphics != nullptr) {

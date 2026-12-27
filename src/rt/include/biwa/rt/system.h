@@ -106,6 +106,9 @@ struct SystemState {
     std::uint32_t hid_npads = ~0U;
     std::array<bool, 10> hid_connected{};
     std::array<std::shared_ptr<Event>, 10> hid_style_events;
+    // How strongly the game has each npad's vibration devices (left, right, or one of no side) vibrate
+    // now: the amplitudes of the low and of the high band, 0 to 1.
+    std::array<std::array<std::array<float, 2>, 3>, 10> hid_vibration{};
     // pl:u's shared memory (the shared fonts), made when a client first asks for it.
     std::mutex font_mutex;
     std::shared_ptr<SharedMemory> font_memory;

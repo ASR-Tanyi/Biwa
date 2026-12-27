@@ -151,6 +151,51 @@ TEST(WindowTest, ReadsGameControllersAsTheyComeAndGo) {
     SDL_JoystickDetachVirtual(0);
 }
 
+// A player's controller shakes as strongly as told, weak shakes raised, until told otherwise, unless the
+// player has that off.
+TEST(WindowTest, ShakesThePlayersGameControllers) {
+    SDL_SetHint(SDL_HINT_VIDEODRIVER, "offscreen");
+    biwa::Result<std::unique_ptr<biwa::window::Window>> window =
+        biwa::window::Window::Open({.title = "test", .width = 320, .height = 180, .vulkan = false});
+    ASSERT_TRUE(window) << window.error();
+    std::atomic<std::uint32_t> told = 0;  // the low motor's strength above the high one's
+    std::atomic<int> times = 0;
+    SDL_VirtualJoystickDesc desc{};
+    desc.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
+    desc.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
+    desc.naxes = SDL_CONTROLLER_AXIS_MAX;
+    desc.nbuttons = SDL_CONTROLLER_BUTTON_MAX;
+    std::pair to{&told, &times};
+    desc.userdata = &to;
+    desc.Rumble = [](void* user, Uint16 low, Uint16 high) {
+        const auto [strength, calls] = *static_cast<decltype(to)*>(user);
+        *strength = (std::uint32_t{low} << 16) | high;
+        ++*calls;
+        return 0;
+    };
+    const int pad = SDL_JoystickAttachVirtualEx(&desc);
+    ASSERT_GE(pad, 0) << SDL_GetError();
+    ASSERT_TRUE(WaitFor([&] { return (*window)->connected_pads().size() == 1; }));
+    (*window)->SetRumble({{{.low = 1.0F, .high = 0.0F}}});
+    EXPECT_TRUE(WaitFor([&] { return told == 0xFFFF'0000; }));
+    (*window)->SetRumble({{{.low = 0.0F, .high = 0.01F}}});
+    EXPECT_TRUE(WaitFor([&] { return (told >> 16) == 0 && told > 0x1800 && told < 0x2000; })) << told;
+    // Another player's, which has no controller.
+    (*window)->SetRumble({{{}, {.low = 1.0F}}});
+    EXPECT_TRUE(WaitFor([&] { return told == 0; }));
+    biwa::window::InputConfig config = (*window)->input_config();
+    config.players[0].rumble = false;
+    (*window)->SetInputConfig(config);
+    const int before = times;
+    (*window)->SetRumble({{{.low = 1.0F}}});
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(times, before);
+    config.players[0].rumble = true;
+    (*window)->SetInputConfig(config);
+    EXPECT_TRUE(WaitFor([&] { return told == 0xFFFF'0000; }));
+    window->reset();
+}
+
 // The audio device on SDL's dummy driver, which plays nothing but takes what is queued at the
 // device's pace.
 TEST(AudioDeviceTest, QueuesWhatItIsGivenAndDropsWhatWouldWaitTooLong) {

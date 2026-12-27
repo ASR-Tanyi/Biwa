@@ -239,6 +239,7 @@ std::vector<std::shared_ptr<Event>> Reconcile(SystemState& system, std::span<std
         const Connection was = index == kIndexHandheld ? Connection::kHandheld : Connection::kFullKey;
         SetConnection(bytes, index, want.at(index), was);
         system.hid_connected.at(index) = want.at(index) != Connection::kNone;
+        system.hid_vibration.at(index) = {};
         if (system.hid_connected.at(index) && (index == 0 || index == kIndexHandheld)) {
             Put(bytes, kNpadCondition + kConditionLastActive, index == 0 ? std::uint32_t{0} : kIdHandheld);
         }
@@ -353,7 +354,19 @@ void CheckVibrationHandle(std::uint32_t handle) {
     }
 }
 
-// The vibration devices an application activates; nothing vibrates.
+// Keeps what a vibration device is asked for: a VibrationValue, the low band's amplitude and frequency
+// (Hz) and then the high band's. A host's controller has a motor for each band, of one frequency.
+constexpr std::size_t kVibrationValueSize = 0x10;
+void SetVibration(SystemState& system, std::uint32_t handle, const std::array<float, 4>& value) {
+    CheckVibrationHandle(handle);
+    const std::size_t npad = NpadIndex((handle >> 8) & 0xFF);
+    // Written so that a NaN is no vibration.
+    const auto amplitude = [](float given) { return given > 0.0F ? std::min(given, 1.0F) : 0.0F; };
+    const std::scoped_lock lock(system.hid_mutex);
+    system.hid_vibration.at(npad).at((handle >> 16) & 0xFF) = {amplitude(value[0]), amplitude(value[2])};
+}
+
+// The vibration devices an application activates: all of them may be used at once.
 class ActiveVibrationDeviceList final : public ServiceObject {
    public:
     [[nodiscard]] std::string_view Name() const override { return "hid::IActiveVibrationDeviceList"; }
@@ -478,19 +491,20 @@ class HidServer final : public ServiceObject {
                 ctx.Out(4, position);
                 return;
             }
-            case 201:  // SendVibrationValue(VibrationDeviceHandle, VibrationValue, u64 ARUID): nothing vibrates
-                CheckVibrationHandle(ctx.In<std::uint32_t>(0));
+            case 201:  // SendVibrationValue(VibrationDeviceHandle, VibrationValue, u64 ARUID)
+                SetVibration(ctx.kernel().system(), ctx.In<std::uint32_t>(0), ctx.In<std::array<float, 4>>(4));
                 return;
             case 206: {  // SendVibrationValues(u64 ARUID), the handles and their values (0x10 bytes
-                // each) in pointer buffers: nothing vibrates
+                // each) in pointer buffers
                 const std::vector<std::byte> handles = ctx.Read(ctx.Pointer(0));
-                constexpr std::size_t kValueSize = 0x10;
-                if (handles.size() % 4 != 0 || ctx.Pointer(1).size != handles.size() / 4 * kValueSize) {
+                if (handles.size() % 4 != 0 || ctx.Pointer(1).size != handles.size() / 4 * kVibrationValueSize) {
                     StopRequest(std::format("hid SendVibrationValues: {:#x} bytes of handles, {:#x} of values",
                                             handles.size(), ctx.Pointer(1).size));
                 }
-                for (std::size_t i = 0; i < handles.size(); i += 4) {
-                    CheckVibrationHandle(Get<std::uint32_t>(handles, i));
+                const std::vector<std::byte> values = ctx.Read(ctx.Pointer(1));
+                for (std::size_t i = 0; i < handles.size() / 4; ++i) {
+                    SetVibration(ctx.kernel().system(), Get<std::uint32_t>(handles, 4 * i),
+                                 Get<std::array<float, 4>>(values, kVibrationValueSize * i));
                 }
                 return;
             }
@@ -538,6 +552,23 @@ void PushNpadInputs(Kernel& kernel, std::size_t first, std::span<const std::opti
 
 void PushNpadInput(Kernel& kernel, std::size_t player, const std::optional<NpadInput>& input) {
     PushNpadInputs(kernel, player, std::span(&input, 1));
+}
+
+std::array<Vibration, 8> PlayersVibration(Kernel& kernel) {
+    std::array<Vibration, 8> all{};
+    SystemState& system = kernel.system();
+    const std::scoped_lock lock(system.hid_mutex);
+    for (std::size_t player = 0; player < kPlayerCount; ++player) {
+        const std::optional<Placement> at = system.hid_players.at(player) ? Place(system, player) : std::nullopt;
+        if (!at || !system.hid_connected.at(at->npad)) {
+            continue;
+        }
+        for (const auto& [low, high] : system.hid_vibration.at(at->npad)) {
+            all.at(player).low = std::max(all.at(player).low, low);
+            all.at(player).high = std::max(all.at(player).high, high);
+        }
+    }
+    return all;
 }
 
 std::shared_ptr<ServiceObject> MakeHidServer() { return std::make_shared<HidServer>(); }

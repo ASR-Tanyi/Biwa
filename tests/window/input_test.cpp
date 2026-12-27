@@ -183,6 +183,7 @@ TEST(InputConfigTest, WritesEverythingAndReadsItBack) {
     InputConfig config = biwa::window::DefaultInputConfig();
     config.players[2].pad = "030000005e0400008e02000000007200";
     config.players[2].deadzone = 0.25;
+    config.players[2].rumble = false;
     config.players[3].keyboard = true;
     config.players[3].mouse_speed = 1200.0;
     config.players[0].mouse = false;  // player 4 reads the mouse

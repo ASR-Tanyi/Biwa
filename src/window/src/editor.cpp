@@ -680,6 +680,10 @@ void Editor::DrawPlayer(const Gamepads* pads) {
         player.deadzone = std::round(deadzone * 100.0F) / 100.0;
         Changed();
     }
+    ImGui::SameLine(0.0F, 24.0F);
+    if (ImGui::Checkbox("Rumble", &player.rumble)) {
+        Changed();
+    }
     // What the player reads now.
     std::vector<std::string> sources;
     if (player.keyboard) {

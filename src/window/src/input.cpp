@@ -169,11 +169,11 @@ Status ApplyPlayer(const Json& entry, Player& player, std::string_view where) {
                              where, pad);
             }
             player.pad = pad;
-        } else if (key == "keyboard" || key == "mouse") {
+        } else if (key == "keyboard" || key == "mouse" || key == "rumble") {
             if (!value.is_boolean()) {
                 return Failf(Errc::kCorrupt, "{}: \"{}\" is not true or false", where, key);
             }
-            (key == "keyboard" ? player.keyboard : player.mouse) = value.get<bool>();
+            (key == "keyboard" ? player.keyboard : key == "mouse" ? player.mouse : player.rumble) = value.get<bool>();
         } else if (key == "mouse_speed") {
             if (!value.is_number() || value.get<double>() <= 0.0) {
                 return Failf(Errc::kCorrupt, "{}: \"mouse_speed\" is not a number of pixels a second", where);
@@ -455,6 +455,7 @@ Json InputConfigJson(const InputConfig& config, std::span<const std::size_t> pla
                             {"pad", player.pad},
                             {"keyboard", player.keyboard},
                             {"mouse", player.mouse},
+                            {"rumble", player.rumble},
                             {"mouse_speed", player.mouse_speed},
                             {"deadzone", player.deadzone},
                             {"bindings", std::move(bindings)}});

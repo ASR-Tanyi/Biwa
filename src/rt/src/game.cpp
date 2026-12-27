@@ -81,10 +81,10 @@ std::string GameTitle(const std::filesystem::path& work) {
 }
 
 // The players' controllers from the window's keyboard, mouse and game controllers, pushed into hid
-// at the window's rate while the game runs; closing the window ends the process.
+// at the window's rate while the game runs, and the vibrations it asks for back; closing the window ends the process.
 class WindowInput {
    public:
-    WindowInput(Kernel& kernel, const window::Window& shown, std::ostream& err)
+    WindowInput(Kernel& kernel, window::Window& shown, std::ostream& err)
         : thread_([this, &kernel, &shown, &err] {
               constexpr std::chrono::microseconds kPeriod{8'333};
               auto next = std::chrono::steady_clock::now();
@@ -108,6 +108,11 @@ class WindowInput {
                       }
                   }
                   services::PushNpadInputs(kernel, 0, inputs);
+                  std::array<window::Rumble, window::kPlayerCount> rumble;
+                  std::ranges::transform(services::PlayersVibration(kernel), rumble.begin(), [](const auto& asked) {
+                      return window::Rumble{.low = asked.low, .high = asked.high};
+                  });
+                  shown.SetRumble(rumble);
                   next += kPeriod;
                   std::this_thread::sleep_until(next);
               }
@@ -555,8 +560,10 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
             err << std::format("biwa: {}; the default key map is used\n", config.error().message());
             config = window::DefaultInputConfig();
         }
-        Result<std::unique_ptr<window::Window>> opened =
-            window::Window::Open({.title = GameTitle(work), .input = *config});
+        Result<std::unique_ptr<window::Window>> opened = window::Window::Open(
+            {.title = GameTitle(work),
+             .input = *config,
+             .input_files = {.global = window::GlobalInputConfigPath(), .game = work / "input.json"}});
         if (opened) {
             shown = std::move(*opened);
         } else {

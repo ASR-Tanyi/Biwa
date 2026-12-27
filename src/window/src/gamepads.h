@@ -5,6 +5,7 @@
 
 #include <SDL.h>
 
+#include <chrono>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -37,6 +38,8 @@ class Gamepads {
     [[nodiscard]] std::vector<std::string> guids() const;
     [[nodiscard]] std::vector<PadInfo> info() const;
     [[nodiscard]] PadState state(std::size_t index) const;
+    // Has a controller shake so (as strongly as this from 0 to 1) until told otherwise.
+    void Shake(std::size_t index, const Rumble& rumble);
     // The index of the controller with SDL's instance ID `id`, or size() for none.
     [[nodiscard]] std::size_t IndexOf(SDL_JoystickID id) const;
 
@@ -45,6 +48,8 @@ class Gamepads {
         SDL_GameController* controller = nullptr;
         SDL_JoystickID id = -1;
         PadInfo info;
+        Rumble rumble{};  // as told last, and when
+        std::chrono::steady_clock::time_point told{};
     };
     std::vector<Open> pads_;
 };

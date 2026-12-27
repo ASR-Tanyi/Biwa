@@ -71,6 +71,13 @@ static uint32_t PushPlayer(uint32_t test, uint32_t player, uint32_t present, uin
     return CallCmif(test, &plain, 18, &in, sizeof in, 0).result;
 }
 
+// How strongly player `player`'s controller vibrates, through biwatest: the low band's bits, then the high's.
+static uint64_t Vibration(uint32_t test, uint32_t player) {
+    const Req plain = {.type = kCmifRequest};
+    const Reply reply = CallCmif(test, &plain, 19, &player, sizeof player, 8);
+    return reply.result == kSuccess ? ((uint64_t)Get32(reply.out + 4) << 32) | Get32(reply.out) : ~0ULL;
+}
+
 // Pushes a sample of player 1 through biwatest.
 static uint32_t Push(uint32_t test, uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
     const Req plain = {.type = kCmifRequest};
@@ -176,6 +183,26 @@ int main(void) {
     CHECK(61, Load64(kKeyboard + 0x20 + (Load64(kKeyboard + 0x10) * kKeyboardEntry)) == 2);
     CHECK(62, Load64(kTouch + 8) == kLifoEntries && Load64(kTouch + 0x18) == 1);
     CHECK(63, Load64(kTouch + 0x20 + (Load64(kTouch + 0x10) * kTouchEntry)) == 2);
+
+    // Vibrations: each side's value (amplitude and frequency of the low band, then of the high), one at a
+    // time and several; the player feels the stronger side of each band, 1 at most.
+    enum { k160Hz = 0x43200000, k320Hz = 0x43A00000, kNaN = 0x7FC00000 };
+    enum { kEighth = 0x3E000000, kQuarter = 0x3E800000, kHalf = 0x3F000000, kOne = 0x3F800000, kSeven = 0x40E00000 };
+    const struct {
+        uint32_t handle;
+        uint32_t value[4];
+        uint32_t padding;
+        uint64_t aruid;
+    } left = {0x00003, {kHalf, k160Hz, kQuarter, k320Hz}, 0, aruid};
+    CHECK(85, CallCmif(hid, &with_pid, 201, &left, sizeof left, 0).result == kSuccess);
+    CHECK(86, Vibration(test, 0) == (((uint64_t)kQuarter << 32) | kHalf));
+    static const uint32_t sides[2] = {0x00003, 0x10003};
+    static const uint32_t values[2][4] = {{kEighth, k160Hz, kSeven, k320Hz}, {kHalf, k160Hz, kNaN, k320Hz}};
+    Req with_values = {.type = kCmifRequest, .nx = 2};
+    with_values.x[0] = (Buf){(uint64_t)sides, sizeof sides};
+    with_values.x[1] = (Buf){(uint64_t)values, sizeof values};
+    CHECK(87, CallCmif(hid, &with_values, 206, &aruid, 8, 0).result == kSuccess);
+    CHECK(88, Vibration(test, 0) == (((uint64_t)kOne << 32) | kHalf) && Vibration(test, 1) == 0);
 
     // Player 2: its style-set event, cleared; a controller for it changes nothing while the
     // application supports only No1 and Handheld.
