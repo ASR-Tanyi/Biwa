@@ -52,6 +52,9 @@ struct Window::Impl {
     std::vector<PadInfo> connected;
     std::optional<std::string> title;  // to give the window
     std::array<Rumble, kPlayerCount> rumble{};
+    std::optional<std::string> open_editor;  // the message to open it with
+    bool close_editor = false;
+    bool editor_open = false;
 
     // The thread's: whether the window has the mouse, and how far it moved since the pad was last
     // worked out.
@@ -69,7 +72,7 @@ struct Window::Impl {
     void Capture(bool on);
     void UpdateSize();
     void UpdatePad();
-    void ToggleEditor();
+    void OpenEditor(std::string message);
     void UpdateEditor();
     void UpdateTitle();
 };
@@ -170,7 +173,11 @@ void Window::Impl::Handle(const SDL_Event& event) {
             const SDL_Keysym& key = event.key.keysym;
             const bool alt_enter = key.scancode == SDL_SCANCODE_RETURN && (key.mod & KMOD_ALT) != 0;
             if (key.scancode == SDL_SCANCODE_F1 && event.key.repeat == 0) {
-                ToggleEditor();
+                if (editor) {
+                    editor.reset();
+                } else {
+                    OpenEditor({});
+                }
             } else if ((key.scancode == SDL_SCANCODE_F11 || alt_enter) && event.key.repeat == 0) {
                 const bool full = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
                 SDL_SetWindowFullscreen(window, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
@@ -219,18 +226,14 @@ void Window::Impl::UpdateSize() {
     size = (std::uint64_t{static_cast<std::uint32_t>(width)} << 32) | static_cast<std::uint32_t>(height);
 }
 
-void Window::Impl::ToggleEditor() {
-    if (editor) {
-        editor.reset();
-        return;
-    }
+void Window::Impl::OpenEditor(std::string message) {
     Capture(false);
     InputConfig config_now;
     {
         const std::scoped_lock lock(mutex);
         config_now = config;
     }
-    Result<std::unique_ptr<Editor>> opened = Editor::Open(options.input_files, config_now);
+    Result<std::unique_ptr<Editor>> opened = Editor::Open(options.input_files, config_now, std::move(message));
     if (opened) {
         editor = *std::move(opened);
         last_draw = {};
@@ -238,11 +241,20 @@ void Window::Impl::ToggleEditor() {
 }
 
 void Window::Impl::UpdateEditor() {
-    if (!editor) {
-        return;
+    {
+        std::unique_lock lock(mutex);
+        if (std::exchange(close_editor, false) || (editor && editor->closed())) {
+            editor.reset();
+        }
+        std::optional<std::string> message = std::exchange(open_editor, std::nullopt);
+        if (message && !editor) {
+            lock.unlock();
+            OpenEditor(*std::move(message));
+            lock.lock();
+        }
+        editor_open = editor != nullptr || open_editor;
     }
-    if (editor->closed()) {
-        editor.reset();
+    if (!editor) {
         return;
     }
     if (std::optional<InputConfig> changed = editor->TakeChange()) {
@@ -369,6 +381,24 @@ void Window::SetInputConfig(const InputConfig& config) {
 InputConfig Window::input_config() const {
     const std::scoped_lock lock(impl_->mutex);
     return impl_->config;
+}
+
+void Window::OpenEditor(std::string message) {
+    const std::scoped_lock lock(impl_->mutex);
+    impl_->open_editor = std::move(message);
+    impl_->close_editor = false;
+    impl_->editor_open = true;
+}
+
+void Window::CloseEditor() {
+    const std::scoped_lock lock(impl_->mutex);
+    impl_->open_editor.reset();
+    impl_->close_editor = true;
+}
+
+bool Window::editor_open() const {
+    const std::scoped_lock lock(impl_->mutex);
+    return impl_->editor_open;
 }
 
 void Window::SetRumble(const std::array<Rumble, kPlayerCount>& rumble) {

@@ -614,6 +614,71 @@ static uint32_t Opus(uint32_t sm) {
     return 0;
 }
 
+// A new storage of `size` bytes of the applet creator (object 1 of the domain `am`), holding `bytes`.
+static uint32_t NewStorage(uint32_t am, const void* bytes, uint64_t size) {
+    const uint32_t storage = CallDomain(am, 1, 10, &size, 8, 0).object;
+    const uint32_t accessor = CallDomain(am, storage, 0, 0, 0, 0).object;
+    const uint64_t start = 0;
+    Req write = {.type = kCmifRequest, .na = 1};
+    write.a[0] = (Buf){(uint64_t)bytes, size};
+    const uint32_t written = CallDomainWith(am, &write, accessor, 10, &start, 8, 0).result;
+    return accessor != 0 && written == kSuccess ? storage : 0;
+}
+
+// The controller applet as nn::hid::ShowControllerSupport runs it, for one player, who has a controller:
+// headless it ends at once. Returns 0, or the number of the check that failed.
+static uint32_t ControllerApplet(uint32_t creator) {
+    const Req plain = {.type = kCmifRequest};
+    const Req control = {.type = kCmifControl};
+    CHECK(260, CallCmif(creator, &control, 0, 0, 0, 4).result == kSuccess);  // a domain, the creator its object 1
+    const struct {
+        uint32_t applet;
+        uint32_t mode;
+        uint64_t thread;
+    } controllers = {0x0C, 0, 0};
+    Reply reply = CallDomain(creator, 1, 3, &controllers, sizeof controllers, 0);
+    CHECK(261, reply.result == kSuccess && reply.objects == 1);
+    const uint32_t applet = reply.object;
+    reply = CallDomain(creator, applet, 0, 0, 0, 0);
+    CHECK(262, reply.result == kSuccess && reply.ncopies == 1 && Poll(reply.copies[0]) == kTimedOut);
+    const uint32_t ended = reply.copies[0];
+    static const uint32_t common[8] = {1, 0x20, 9};
+    static const struct {
+        uint32_t size;
+        uint32_t asked_size;
+        uint8_t flags[2];
+        uint8_t mode;
+        uint8_t caller;
+        uint32_t styles;
+        uint32_t hold;
+    } opened = {0x14, 0x430, {0, 0}, 0, 0, 1, 0};
+    static const uint8_t asked[0x430] = {1, 1, 1, 1, 1, 0};
+    const void* const arguments[3] = {common, &opened, asked};
+    const uint64_t sizes[3] = {sizeof common, sizeof opened, sizeof asked};
+    for (int i = 0; i < 3; ++i) {
+        Req push = plain;
+        push.nobjects = 1;
+        push.objects[0] = NewStorage(creator, arguments[i], sizes[i]);
+        CHECK(263, push.objects[0] != 0 && CallDomainWith(creator, &push, applet, 100, 0, 0, 0).result == kSuccess);
+    }
+    CHECK(264, CallDomain(creator, applet, 101, 0, 0, 0).result == kAmNoData);
+    static const uint64_t zeros[4];
+    CHECK(265, CallDomain(creator, applet, 90, zeros, sizeof zeros, 0).result == kSuccess &&
+                   CallDomain(creator, applet, 10, 0, 0, 0).result == kSuccess);
+    CHECK(266, WaitFor(ended, 1000000000LL) == kSuccess && CallDomain(creator, applet, 30, 0, 0, 0).result == kSuccess);
+    reply = CallDomain(creator, applet, 101, 0, 0, 0);
+    CHECK(267, reply.result == kSuccess && reply.objects == 1);
+    const uint32_t accessor = CallDomain(creator, reply.object, 0, 0, 0, 0).object;
+    uint32_t answer[3] = {~0U, ~0U, ~0U};
+    Req read = {.type = kCmifRequest, .nb = 1};
+    read.b[0] = (Buf){(uint64_t)answer, sizeof answer};
+    const uint64_t start = 0;
+    CHECK(268, CallDomainWith(creator, &read, accessor, 11, &start, 8, 0).result == kSuccess);
+    CHECK(269, answer[0] == 1 && answer[1] == 0 && answer[2] == 0);  // one player, No1, not cancelled
+    CHECK(270, CallDomain(creator, applet, 101, 0, 0, 0).result == kAmNoData && CloseHandle(ended) == kSuccess);
+    return 0;
+}
+
 int main(void) {
     const Req plain = {.type = kCmifRequest};
     const Pair sm = ConnectToNamedPort("sm:");
@@ -680,6 +745,15 @@ int main(void) {
     const uint32_t window = Interface(proxy, 2);
     CHECK(32, functions != 0 && creator != 0 && state != 0 && self != 0 && window != 0);
     CHECK(33, Interface(proxy, 3) != 0 && Interface(proxy, 4) != 0 && Interface(proxy, 1000) != 0);
+
+    // A library applet may be started, and one is: the controllers'.
+    reply = CallCmif(self, &plain, 9, 0, 0, 0);
+    CHECK(259, reply.result == kSuccess && reply.ncopies == 1 && Poll(reply.copies[0]) == kSuccess &&
+                   CloseHandle(reply.copies[0]) == kSuccess);
+    const uint32_t applet_failed = ControllerApplet(creator);
+    if (applet_failed != 0) {
+        return applet_failed;
+    }
 
     // The first message says the focus came; the event is clear once it is taken.
     reply = CallCmif(state, &plain, 0, 0, 0, 0);
@@ -852,8 +926,8 @@ int main(void) {
     CHECK(97, ((const volatile uint8_t*)at)[0xCC + 1] == 0);  // automatic correction off
     // Newer SDKs read the steady clock from its adjustment instead (none here): on the same source,
     // or a system clock would read 0, 1970.
-    CHECK(98, counters[0xD0 / 4] == 1 && Load64(at + 0x110 + 0x28) == source[0] &&
-                  Load64(at + 0x110 + 0x30) == source[1]);
+    CHECK(98,
+          counters[0xD0 / 4] == 1 && Load64(at + 0x110 + 0x28) == source[0] && Load64(at + 0x110 + 0x30) == source[1]);
     CHECK(99, Load64(at + 0x110 + 8) == 0 && Load64(at + 0x110 + 0x18) == Load64(at + 0x20) &&
                   Load64(at + 0x110 + 0x20) == Load64(at + 0x20));
 

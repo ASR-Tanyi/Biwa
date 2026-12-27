@@ -71,6 +71,28 @@ TEST(WindowTest, OpensReportsItsSizeAndCloses) {
     SDL_DelEventWatch(watch, &titled);
 }
 
+// The key-map editor, opened and closed by the game's side, and closed by the user.
+TEST(WindowTest, OpensTheEditorWhenAsked) {
+    SDL_SetHint(SDL_HINT_VIDEODRIVER, "offscreen");
+    biwa::Result<std::unique_ptr<biwa::window::Window>> window =
+        biwa::window::Window::Open({.title = "test", .width = 320, .height = 180, .vulkan = false});
+    ASSERT_TRUE(window) << window.error();
+    EXPECT_FALSE((*window)->editor_open());
+    (*window)->OpenEditor("Two players.");
+    EXPECT_TRUE((*window)->editor_open());
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));  // it lasts
+    EXPECT_TRUE((*window)->editor_open());
+    (*window)->CloseEditor();
+    EXPECT_TRUE(WaitFor([&] { return !(*window)->editor_open(); }));
+    (*window)->OpenEditor("Again.");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    // F1 in the game's window closes it.
+    SDL_Event key{.type = SDL_KEYDOWN};
+    key.key.keysym.scancode = SDL_SCANCODE_F1;
+    ASSERT_EQ(SDL_PushEvent(&key), 1);
+    EXPECT_TRUE(WaitFor([&] { return !(*window)->editor_open(); }));
+}
+
 // The languages the host's user prefers, as SDL gives them.
 TEST(HostTest, NamesThePreferredLanguages) {
     SDL_SetHint(SDL_HINT_PREFERRED_LOCALES, "zh_Hans_CN,en_US,ja");

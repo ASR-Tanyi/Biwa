@@ -262,6 +262,23 @@ static inline Reply CallTipc(uint32_t session, Req* r, uint32_t command, const v
     return reply;
 }
 
+// A domain request of `command` to `object` of the domain `session`, with r's in-objects.
+static inline Reply CallDomainWith(uint32_t session, const Req* r, uint32_t object, uint32_t command, const void* in,
+                                   uint32_t size, uint32_t out_size) {
+    uint32_t* m = MessageBuffer();
+    Cmif(m, r, command, in, size, object, kDomainSend);
+    Reply reply = {0};
+    reply.svc = SendSyncRequest(session);
+    if (reply.svc == 0) reply = ParseReply(m, 1, 1, out_size);
+    return reply;
+}
+
+static inline Reply CallDomain(uint32_t session, uint32_t object, uint32_t command, const void* in, uint32_t size,
+                               uint32_t out_size) {
+    const Req r = {.type = kCmifRequest};
+    return CallDomainWith(session, &r, object, command, in, size, out_size);
+}
+
 // A service's name as sm: takes it: up to 8 characters in a u64, zeros after.
 static inline uint64_t ServiceName(const char* name) {
     uint64_t value = 0;

@@ -83,6 +83,9 @@ void PushNpadInput(Kernel& kernel, std::size_t player, const std::optional<NpadI
 // The same for players `first` to `first + inputs.size() - 1`, in one update of the memory.
 void PushNpadInputs(Kernel& kernel, std::size_t first, std::span<const std::optional<NpadInput>> inputs);
 
+// The npad IDs the players' controllers are on now, in order (0 to 7, or 0x20 for the handheld console).
+std::vector<std::uint32_t> ConnectedNpads(Kernel& kernel);
+
 // How strongly each player's controller vibrates now, as the game last asked: the low and the high band
 // of either of its sides, the stronger, 0 to 1 (still for a player with no controller).
 struct Vibration {

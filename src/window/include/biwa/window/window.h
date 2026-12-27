@@ -73,6 +73,11 @@ class Window {
     [[nodiscard]] InputConfig input_config() const;
     // Each player's game controller shakes so from now on, if it can and the player has it on.
     void SetRumble(const std::array<Rumble, kPlayerCount>& rumble);
+    // Opens the key-map editor beside it as F1 does, saying `message`, or closes it; and whether it is
+    // open (or about to be).
+    void OpenEditor(std::string message);
+    void CloseEditor();
+    [[nodiscard]] bool editor_open() const;
     // Its title, from now on.
     void SetTitle(std::string title);
     // Whether the user closed it.

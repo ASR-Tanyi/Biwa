@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -75,6 +76,22 @@ struct DisplayState {
 inline constexpr std::size_t kFontTypes = 6;
 using SharedFonts = std::array<std::shared_ptr<const std::vector<std::byte>>, kFontTypes>;
 
+// Where the players choose their controllers on the host (the window's key-map editor), for the
+// controller applet a game opens.
+class ControllerScreen {
+   public:
+    ControllerScreen() = default;
+    virtual ~ControllerScreen() = default;
+    ControllerScreen(const ControllerScreen&) = delete;
+    ControllerScreen& operator=(const ControllerScreen&) = delete;
+    ControllerScreen(ControllerScreen&&) = delete;
+    ControllerScreen& operator=(ControllerScreen&&) = delete;
+    // Opens it, saying `message`, or closes it; and whether the players have it open.
+    virtual void Open(const std::string& message) = 0;
+    virtual void Close() = 0;
+    [[nodiscard]] virtual bool IsOpen() const = 0;
+};
+
 struct SystemState {
     // What the user sets, before the game starts (src/settings.h): the console's language, the one the
     // game is told to run in, the fonts, and whether it is docked, as a desktop is by default.
@@ -82,6 +99,8 @@ struct SystemState {
     std::string_view game_language = kDefaultLanguage;
     SharedFonts fonts;
     std::atomic<bool> docked{true};
+    // Set before the game starts, for a run with a window.
+    std::shared_ptr<ControllerScreen> controller_screen;
     // apm's performance configuration for each performance mode, and its CPU overclock switch.
     std::atomic<std::uint32_t> normal_configuration{kDefaultPerformanceConfiguration};
     std::atomic<std::uint32_t> boost_configuration{kDefaultPerformanceConfiguration};

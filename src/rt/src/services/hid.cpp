@@ -401,6 +401,12 @@ class HidServer final : public ServiceObject {
                 UpdateNpads(ctx.kernel(), [&](SystemState& system) { system.hid_styles = styles; });
                 return;
             }
+            case 101: {  // GetSupportedNpadStyleSet(u64 ARUID), the client's process ID -> u32 styles
+                SystemState& system = ctx.kernel().system();
+                const std::scoped_lock lock(system.hid_mutex);
+                ctx.Out(0, system.hid_styles);
+                return;
+            }
             case 102: {  // SetSupportedNpadIdType(u64 ARUID), the IDs (u32 each) in a pointer buffer
                 const std::vector<std::byte> ids = ctx.Read(ctx.Pointer(0));
                 if (ids.size() % 4 != 0) {
@@ -552,6 +558,22 @@ void PushNpadInputs(Kernel& kernel, std::size_t first, std::span<const std::opti
 
 void PushNpadInput(Kernel& kernel, std::size_t player, const std::optional<NpadInput>& input) {
     PushNpadInputs(kernel, player, std::span(&input, 1));
+}
+
+std::vector<std::uint32_t> ConnectedNpads(Kernel& kernel) {
+    HidMemory(kernel);  // which connects them, should the game not have asked for it yet
+    SystemState& system = kernel.system();
+    std::vector<std::uint32_t> connected;
+    const std::scoped_lock lock(system.hid_mutex);
+    if (system.hid_connected.at(kIndexHandheld)) {
+        connected.push_back(kIdHandheld);
+    }
+    for (std::uint32_t npad = 0; npad < kPlayerCount; ++npad) {
+        if (system.hid_connected.at(npad)) {
+            connected.push_back(npad);
+        }
+    }
+    return connected;
 }
 
 std::array<Vibration, 8> PlayersVibration(Kernel& kernel) {

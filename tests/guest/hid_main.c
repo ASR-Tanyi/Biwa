@@ -252,6 +252,8 @@ int main(void) {
     // Pro Controllers again: player 1 back on No1.
     styles.styles = 3;
     CHECK(83, CallCmif(hid, &with_pid, 100, &styles, sizeof styles, 0).result == kSuccess);
+    reply = CallCmif(hid, &with_pid, 101, &aruid, 8, 4);
+    CHECK(90, reply.result == kSuccess && Get32(reply.out) == 3);
     CHECK(84, Load32(kPlayer1) == 1 && Load32(kHandheld) == 0 && Load32(kAt + 0x3E200) == 0);
 
     CHECK(64, CloseHandle(memory) == kSuccess && CloseHandle(resource) == kSuccess && CloseHandle(hid) == kSuccess);

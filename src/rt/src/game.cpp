@@ -131,6 +131,18 @@ class WindowInput {
     std::thread thread_;
 };
 
+// The key-map editor as the screen the controller applet opens.
+class WindowControllerScreen final : public ControllerScreen {
+   public:
+    explicit WindowControllerScreen(window::Window& shown) : shown_(shown) {}
+    void Open(const std::string& message) override { shown_.OpenEditor(message); }
+    void Close() override { shown_.CloseEditor(); }
+    [[nodiscard]] bool IsOpen() const override { return shown_.editor_open(); }
+
+   private:
+    window::Window& shown_;
+};
+
 // The audio outputs of a run, installed as one while it lasts.
 class AudioOutputs final : public AudioOutput {
    public:
@@ -598,6 +610,7 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
     std::optional<WindowInput> input;
     if (shown) {
         input.emplace(kernel, *shown, err);
+        kernel.system().controller_screen = std::make_shared<WindowControllerScreen>(*shown);
     }
     std::optional<StatsReporter> reporter;
     if (stats) {

@@ -142,7 +142,7 @@ biwa_add_test(rt_address_space_test
 target_include_directories(rt_address_space_test PRIVATE ${PROJECT_SOURCE_DIR}/src/rt/src)  # "nvn/state.h"
 
 biwa_add_test(rt_test
-    SOURCES rt/audio_test.cpp rt/coverage_test.cpp rt/dispatch_test.cpp rt/handles_test.cpp rt/hipc_test.cpp
+    SOURCES rt/audio_test.cpp rt/controller_applet_test.cpp rt/coverage_test.cpp rt/dispatch_test.cpp rt/handles_test.cpp rt/hipc_test.cpp
             rt/lm_test.cpp rt/memory_map_test.cpp rt/movie_test.cpp rt/save_folder_test.cpp rt/settings_test.cpp
             rt/video_test.cpp
     DEPS rt)

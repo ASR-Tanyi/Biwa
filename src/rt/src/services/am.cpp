@@ -7,17 +7,23 @@
 // signaled while one is there. Its launch parameters hold what the launcher leaves for a game that
 // needs a user: the account it preselected, the console's one user (biwa/rt/system.h).
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstring>
 #include <deque>
 #include <format>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "biwa/rt/kernel.h"
 #include "biwa/rt/system.h"
+#include "controller_applet.h"
 #include "services.h"
 
 namespace biwa::rt::services {
@@ -64,10 +70,12 @@ std::vector<std::byte> PreselectedUser() {
     return bytes;
 }
 
-// A storage's bytes, read through its accessor.
+// A storage's bytes, read and written through its accessor: what applications and applets hand each
+// other.
+using StorageBytes = std::shared_ptr<std::vector<std::byte>>;
 class StorageAccessor final : public ServiceObject {
    public:
-    explicit StorageAccessor(std::shared_ptr<const std::vector<std::byte>> bytes) : bytes_(std::move(bytes)) {}
+    explicit StorageAccessor(StorageBytes bytes) : bytes_(std::move(bytes)) {}
     [[nodiscard]] std::string_view Name() const override { return "am::IStorageAccessor"; }
 
     void Invoke(IpcContext& ctx) override {
@@ -75,14 +83,14 @@ class StorageAccessor final : public ServiceObject {
             case 0:  // GetSize -> s64
                 ctx.Out(0, static_cast<std::int64_t>(bytes_->size()));
                 return;
+            case 10: {  // Write(s64 offset), in auto-select buffer
+                const std::vector<std::byte> written = ctx.Read(ctx.InAutoSelect(0));
+                std::ranges::copy(written, Part(ctx, "Write", written.size()).begin());
+                return;
+            }
             case 11: {  // Read(s64 offset), out auto-select buffer
-                const auto offset = ctx.In<std::int64_t>(0);
                 const GuestBuffer buffer = ctx.OutAutoSelect(0);
-                if (offset < 0 || static_cast<std::uint64_t>(offset) + buffer.size > bytes_->size()) {
-                    StopRequest(std::format("am IStorageAccessor Read of {:#x} bytes at {:#x} from a storage of {:#x}",
-                                            buffer.size, offset, bytes_->size()));
-                }
-                IpcContext::Write(buffer, std::span(*bytes_).subspan(static_cast<std::size_t>(offset), buffer.size));
+                IpcContext::Write(buffer, Part(ctx, "Read", buffer.size));
                 return;
             }
             default:
@@ -91,14 +99,25 @@ class StorageAccessor final : public ServiceObject {
     }
 
    private:
-    std::shared_ptr<const std::vector<std::byte>> bytes_;
+    // The bytes from the offset the request gives.
+    [[nodiscard]] std::span<std::byte> Part(const IpcContext& ctx, std::string_view what, std::uint64_t size) const {
+        const auto offset = ctx.In<std::int64_t>(0);
+        if (offset < 0 || size > bytes_->size() || static_cast<std::uint64_t>(offset) > bytes_->size() - size) {
+            StopRequest(std::format("am IStorageAccessor {} of {:#x} bytes at {:#x} of a storage of {:#x}", what, size,
+                                    offset, bytes_->size()));
+        }
+        return std::span(*bytes_).subspan(static_cast<std::size_t>(offset), size);
+    }
+
+    StorageBytes bytes_;
 };
 
 class Storage final : public ServiceObject {
    public:
     explicit Storage(std::vector<std::byte> bytes)
-        : bytes_(std::make_shared<const std::vector<std::byte>>(std::move(bytes))) {}
+        : bytes_(std::make_shared<std::vector<std::byte>>(std::move(bytes))) {}
     [[nodiscard]] std::string_view Name() const override { return "am::IStorage"; }
+    [[nodiscard]] const std::vector<std::byte>& bytes() const { return *bytes_; }
 
     void Invoke(IpcContext& ctx) override {
         switch (ctx.command()) {
@@ -111,7 +130,91 @@ class Storage final : public ServiceObject {
     }
 
    private:
-    std::shared_ptr<const std::vector<std::byte>> bytes_;
+    StorageBytes bytes_;
+};
+
+// The controller applet as a game runs it (controller_applet.h): its arguments pushed, started, waited
+// for through its event, its answer popped.
+class ControllerApplet final : public ServiceObject {
+   public:
+    ControllerApplet() = default;
+    ~ControllerApplet() override {
+        stop_ = true;
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+    }
+    ControllerApplet(const ControllerApplet&) = delete;
+    ControllerApplet& operator=(const ControllerApplet&) = delete;
+    ControllerApplet(ControllerApplet&&) = delete;
+    ControllerApplet& operator=(ControllerApplet&&) = delete;
+    [[nodiscard]] std::string_view Name() const override { return "am::ILibraryAppletAccessor"; }
+
+    void Invoke(IpcContext& ctx) override {
+        switch (ctx.command()) {
+            case 0:  // GetAppletStateChangedEvent -> an event, signaled once the applet has ended
+                ctx.OutCopyHandle(ended_->readable);
+                return;
+            case 10:  // Start
+                Start(ctx.kernel());
+                return;
+            case 30:  // GetResult: how the applet ended, as it should (what it answers is in its storage)
+                return;
+            case 90:  // (20.0.0+, unnamed) 0x20 bytes before it starts, zeros from the SDK
+                if (ctx.In<std::array<std::uint64_t, 4>>(0) != std::array<std::uint64_t, 4>{}) {
+                    StopRequest("am ILibraryAppletAccessor command 90 with values");
+                }
+                return;
+            case 100: {  // PushInData(IStorage)
+                const auto storage = std::dynamic_pointer_cast<Storage>(ctx.InObject(0));
+                if (storage == nullptr) {
+                    StopRequest("am ILibraryAppletAccessor PushInData of no storage");
+                }
+                pushed_.push_back(storage->bytes());
+                return;
+            }
+            case 101: {  // PopOutData -> IStorage, or NoDataInChannel
+                const std::scoped_lock lock(mutex_);
+                if (!answer_) {
+                    ctx.SetResult(kResultNoDataInChannel);
+                    return;
+                }
+                const auto bytes = std::as_bytes(std::span(*answer_));
+                ctx.OutObject(std::make_shared<Storage>(std::vector<std::byte>(bytes.begin(), bytes.end())));
+                answer_.reset();
+                return;
+            }
+            default:
+                ctx.NotImplemented(Name());
+        }
+    }
+
+   private:
+    void Start(Kernel& kernel) {
+        if (pushed_.size() != 3 || thread_.joinable()) {  // the arguments all applets have, and its two
+            StopRequest(std::format("am: the controller applet started with {} arguments", pushed_.size()));
+        }
+        const Result<ControllerRequest> request = ControllerRequest::Read(pushed_[1], pushed_[2]);
+        if (!request) {
+            StopRequest(std::format("am: {}", request.error().message()));
+        }
+        thread_ = std::thread([this, &kernel, request = *request, screen = kernel.system().controller_screen] {
+            const auto answer =
+                RunControllerApplet(request, [&] { return ConnectedNpads(kernel); }, screen.get(), stop_);
+            {
+                const std::scoped_lock lock(mutex_);
+                answer_ = answer;
+            }
+            kernel.Signal(*ended_);
+        });
+    }
+
+    std::vector<std::vector<std::byte>> pushed_;
+    std::shared_ptr<Event> ended_ = std::make_shared<Event>();
+    std::mutex mutex_;  // guards answer_
+    std::optional<std::array<std::uint32_t, 3>> answer_;
+    std::atomic<bool> stop_ = false;
+    std::thread thread_;
 };
 
 class CommonStateGetter final : public ServiceObject {
@@ -189,6 +292,10 @@ class SelfController final : public ServiceObject {
                 ctx.Out(0, CreateManagedLayer(ctx.kernel()));
                 ctx.Out(8, CreateManagedLayer(ctx.kernel()));
                 return;
+            case 9:  // GetLibraryAppletLaunchableEvent: always signaled, as an application in focus may start one
+                ctx.kernel().Signal(*applet_launchable_);
+                ctx.OutCopyHandle(applet_launchable_->readable);
+                return;
             case 62:  // SetIdleTimeDetectionExtension(u32): 0 none, 1 extended, 2 extended (unsafe), as a
                       // game asks while a movie plays; kept, as Biwa neither dims nor sleeps
                 idle_time_extension_ = ctx.In<std::uint32_t>(0);
@@ -206,6 +313,7 @@ class SelfController final : public ServiceObject {
 
    private:
     std::shared_ptr<Event> suspended_tick_changed_ = std::make_shared<Event>();
+    std::shared_ptr<Event> applet_launchable_ = std::make_shared<Event>();
     std::uint32_t idle_time_extension_ = 0;
 };
 
@@ -256,10 +364,47 @@ class LibraryAppletCreator final : public ServiceObject {
 
     void Invoke(IpcContext& ctx) override {
         switch (ctx.command()) {
+            case 0:  // CreateLibraryApplet(u32 applet, u32 mode) -> ILibraryAppletAccessor, and
+            case 3:  // (20.0.0+) the same with the u64 ID of the thread that asks
+                ctx.OutObject(Create(ctx.In<std::uint32_t>(0)));
+                return;
+            case 10: {  // CreateStorage(s64 size) -> IStorage, of zeros
+                const auto size = ctx.In<std::int64_t>(0);
+                if (size < 0 || size > kMostStorage) {
+                    StopRequest(std::format("am CreateStorage of {:#x} bytes", size));
+                }
+                ctx.OutObject(std::make_shared<Storage>(std::vector<std::byte>(static_cast<std::size_t>(size))));
+                return;
+            }
             default:
                 ctx.NotImplemented(Name());
         }
     }
+
+   private:
+    static constexpr std::int64_t kMostStorage = 0x100'0000;
+    static std::shared_ptr<ServiceObject> Create(std::uint32_t applet) {
+        constexpr std::uint32_t kFirst = 0x0A;
+        constexpr std::array<std::string_view, 12> kNames = {"parental controls",
+                                                             "amiibo",
+                                                             "controllers",
+                                                             "data erasing",
+                                                             "error",
+                                                             "network connection",
+                                                             "user selection",
+                                                             "software keyboard",
+                                                             "Mii editor",
+                                                             "web",
+                                                             "shop",
+                                                             "album"};
+        if (applet == kControllers) {
+            return std::make_shared<ControllerApplet>();
+        }
+        StopRequest(
+            std::format("am: the library applet {:#x} ({}) is not implemented", applet,
+                        applet >= kFirst && applet - kFirst < kNames.size() ? kNames.at(applet - kFirst) : "unknown"));
+    }
+    static constexpr std::uint32_t kControllers = 0x0C;
 };
 
 class DebugFunctions final : public ServiceObject {

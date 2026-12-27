@@ -51,23 +51,6 @@ static uint8_t user_buffer[0x1000] __attribute__((aligned(0x1000)));
 static uint8_t data[0x100];
 static uint8_t out[0x100] __attribute__((aligned(16)));
 
-// A domain request of `command` to `object` of the domain `session`, with r's in-objects.
-static Reply CallDomainWith(uint32_t session, const Req* r, uint32_t object, uint32_t command, const void* in,
-                            uint32_t size, uint32_t out_size) {
-    uint32_t* m = MessageBuffer();
-    Cmif(m, r, command, in, size, object, kDomainSend);
-    Reply reply = {0};
-    reply.svc = SendSyncRequest(session);
-    if (reply.svc == 0) reply = ParseReply(m, 1, 1, out_size);
-    return reply;
-}
-
-static Reply CallDomain(uint32_t session, uint32_t object, uint32_t command, const void* in, uint32_t size,
-                        uint32_t out_size) {
-    const Req r = {.type = kCmifRequest};
-    return CallDomainWith(session, &r, object, command, in, size, out_size);
-}
-
 // The bytes at `address`, `size` of them, are `expected`.
 static int Same(uint64_t address, const char* expected, uint32_t size) {
     return __builtin_memcmp((const void*)address, expected, size) == 0;
