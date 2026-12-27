@@ -30,6 +30,7 @@ struct BlockLinear {
     std::uint32_t depth = 1;        // a 3D texture's slices at level 0 (its layers are 1)
     std::uint8_t block_depth = 0;   // level 0's blocks' depth in GOBs (slices), log2
     std::uint32_t block_down = 0;   // a format block's texels down, if not `block` (ASTC's 5 x 4, say)
+    bool operator==(const BlockLinear&) const = default;
 };
 
 // A format block's texels down.

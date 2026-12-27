@@ -539,6 +539,8 @@ struct Uploads {
         std::uint64_t hash = 0;  // of the storage's bytes
     };
     std::map<const TextureBacking*, Upload> made;
+    // Those decoded, to be kept once the workers are done.
+    std::vector<std::pair<DecodedTextures::Key, std::shared_ptr<const DecodedTextures::Texels>>> decoded;
     PoolBacking* staging = nullptr;  // the staging buffer with room left, and how much is taken
     std::uint64_t used = 0;
 };
@@ -2641,6 +2643,22 @@ class Translator {
         if (!staged) {
             return std::unexpected(std::move(staged).error());
         }
+        // An ASTC texture's texels as decoded before, or room to keep them as they are decoded now.
+        std::shared_ptr<const DecodedTextures::Texels> known;
+        std::shared_ptr<DecodedTextures::Texels> kept;
+        if (image.decoded) {
+            const DecodedTextures::Key key{.hash = *hash, .size = bytes.size(), .format = desc.format, .layout = tiled};
+            known = impl_.decoded.Find(key);
+            if (known == nullptr && impl_.decoded.Keeps(total)) {
+                kept = std::make_shared<DecodedTextures::Texels>(total);
+                uploads_.decoded.emplace_back(key, kept);
+            }
+            (known != nullptr ? impl_.stats.kept_bytes : impl_.stats.decoded_bytes) += total;
+        }
+        for (std::uint64_t from = 0; known != nullptr && from < total; from += kPieceBytes) {
+            const std::uint64_t size = std::min(kPieceBytes, total - from);
+            Add({.to = staged->bytes.subspan(from, size), .known = known, .at = from});
+        }
         std::vector<VkBufferImageCopy> regions;
         std::uint64_t at = 0;
         for (std::uint32_t layer = 0; layer < tiled.layers; ++layer) {
@@ -2651,7 +2669,7 @@ class Translator {
                 const std::uint64_t block_row = rows.bytes * (image.decoded ? down : 1);
                 const auto most = static_cast<std::uint32_t>(std::max<std::uint64_t>(kPieceBytes / block_row, 1));
                 for (std::uint32_t slice = 0; slice < shape.slices; ++slice) {
-                    for (std::uint32_t row = 0; row < shape.rows; row += most) {
+                    for (std::uint32_t row = 0; known == nullptr && row < shape.rows; row += most) {
                         const std::uint32_t taken = std::min(most, shape.rows - row);
                         Piece piece{.layout = layout,
                                     .tiled = tiled,
@@ -2666,8 +2684,9 @@ class Translator {
                             piece.height = std::min(taken * down, rows.height - (row * down));
                             size = rows.bytes * piece.height;
                         }
-                        piece.to =
-                            staged->bytes.subspan(at + (rows.bytes * rows.count * slice) + (block_row * row), size);
+                        piece.at = at + (rows.bytes * rows.count * slice) + (block_row * row);
+                        piece.to = staged->bytes.subspan(piece.at, size);
+                        piece.kept = kept;
                         Add(std::move(piece));
                     }
                 }
@@ -2717,8 +2736,16 @@ class Translator {
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         bool red_and_blue_swapped = false;
+        // Decoded before: `to` is copied from `at` of these instead. Or to be kept there.
+        std::shared_ptr<const DecodedTextures::Texels> known;
+        std::shared_ptr<DecodedTextures::Texels> kept;
+        std::uint64_t at = 0;
     };
     static void Move(const Piece& piece) {
+        if (piece.known != nullptr) {
+            std::ranges::copy(piece.known->bytes().subspan(piece.at, piece.to.size()), piece.to.begin());
+            return;
+        }
         // Its storage holds the layout and `to` the region, so neither copy can fail.
         if (piece.width == 0) {
             static_cast<void>(
@@ -2731,9 +2758,15 @@ class Translator {
         std::vector<std::byte> blocks(std::uint64_t{piece.region.width} * piece.region.height * kAstcBlockBytes);
         static_cast<void>(
             Untile(piece.tiled, *piece.layout, piece.level, piece.layer, piece.region, piece.from, blocks));
+        // Decoded into the memory they are kept in, then copied: reading a staging buffer may be slow.
+        const std::span<std::byte> texels =
+            piece.kept != nullptr ? piece.kept->bytes().subspan(piece.at, piece.to.size()) : piece.to;
         Tegra::Texture::ASTC::Decompress(std::span(reinterpret_cast<const std::uint8_t*>(blocks.data()), blocks.size()),
                                          piece.width, piece.height, 1, piece.tiled.block, BlockDown(piece.tiled),
-                                         std::span(reinterpret_cast<std::uint8_t*>(piece.to.data()), piece.to.size()));
+                                         std::span(reinterpret_cast<std::uint8_t*>(texels.data()), texels.size()));
+        if (piece.kept != nullptr) {
+            std::ranges::copy(texels, piece.to.begin());
+        }
     }
     // Hands a piece to the workers, small ones together. The game's memory stays as it is until the
     // submission returns, before which they are done (MoveAll).
@@ -3573,6 +3606,8 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
         impl.stats.hashed_bytes = first.hashed_bytes;
         impl.stats.hash_ns = first.hash_ns;
         impl.stats.textures_changed = first.textures_changed;
+        impl.stats.decoded_bytes = first.decoded_bytes;
+        impl.stats.kept_bytes = first.kept_bytes;
         submission.write_backs.clear();
         submission.textures.clear();
         submission.passes.clear();
@@ -3585,6 +3620,9 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
     impl.stats.record_ns += Nanoseconds(recorded - recording);
     impl.workers->Finish();
     impl.stats.upload_wait_ns += Nanoseconds(std::chrono::steady_clock::now() - recorded);
+    for (auto& [key, texels] : uploads.decoded) {
+        impl.decoded.Keep(key, std::move(texels));
+    }
     if (const VkResult result = vk.vkEndCommandBuffer(submission.commands); result != VK_SUCCESS) {
         return drop(VulkanError("vkEndCommandBuffer", result));
     }
@@ -3782,6 +3820,7 @@ Device::Stats Device::stats() const {
             stats.held_target_copy_bytes += static_cast<const TextureBacking&>(*entry.copy->backing).memory_size;
         }
     }
+    stats.decoded_held_bytes = impl_->decoded.bytes();
     if (core.memory_budget) {
         VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
@@ -3862,7 +3901,9 @@ Device::HostTimes Device::host_times() const {
             .frees = impl_->core->live.frees,
             .pipelines = pipelines.at_draws,
             .uploads = impl_->stats.uploads,
-            .upload_bytes = impl_->stats.upload_bytes};
+            .upload_bytes = impl_->stats.upload_bytes,
+            .decoded_bytes = impl_->stats.decoded_bytes,
+            .kept_bytes = impl_->stats.kept_bytes};
 }
 
 std::uint64_t Device::submitted() const {

@@ -26,6 +26,7 @@
 #include "biwa/core/error.h"
 #include "biwa/gpu/commands.h"
 #include "biwa/gpu/device.h"
+#include "decoded.h"
 #include "workers.h"
 
 // Vulkan inside the gpu module: volk's loader, a device's own table of device functions (so that
@@ -342,8 +343,9 @@ struct Device::Impl {
     static constexpr std::uint64_t kStagingSize = std::uint64_t{16} * 1024 * 1024;
     static constexpr std::size_t kFreeStaging = 4;
     std::vector<std::unique_ptr<PoolBacking>> free_staging;
-    // Threads that untile and decode textures as a submission is recorded.
+    // Threads that untile and decode textures as a submission is recorded, and the last decoded.
     std::unique_ptr<Workers> workers;
+    DecodedTextures decoded{std::uint64_t{256} * 1024 * 1024};
     // Copies of render targets that draws sample (TargetCopy), one for each target, kept while their
     // target lasts and draws go on sampling them.
     struct TargetCopy {

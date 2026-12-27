@@ -307,8 +307,9 @@ class StatsReporter {
                 "textures {:.0f} ms/s ({:.0f} MB/s, and {:.0f} MB/s in constant pools not hashed), {} of them changed; "
                 "a frame: "
                 "{:.0f} draws, {:.0f} dispatches, {:.0f} renderings, {:.0f} barriers, {:.1f} copies of render targets "
-                "({:.1f} of depth, {:.1f} MB), {:.1f} depth targets sampled in place, {:.1f} uploads ({:.1f} MB), "
-                "{:.1f} uniform buffers read with none bound",
+                "({:.1f} of depth, {:.1f} MB), {:.1f} depth targets sampled in place, {:.1f} uploads ({:.1f} MB, "
+                "{:.1f} "
+                "of it decoded, {:.1f} decoded before), {:.1f} uniform buffers read with none bound",
                 per_second(gpu_now.gpu_ns, gpu_before.gpu_ns) / 1e6,
                 per_second(gpu_now.image_wait_ns, gpu_before.image_wait_ns) / 1e6,
                 per_second(gpu_now.record_ns, gpu_before.record_ns) / 1e6,
@@ -324,6 +325,8 @@ class StatsReporter {
                 per_frame(gpu_now.targets_in_place, gpu_before.targets_in_place),
                 per_frame(gpu_now.uploads, gpu_before.uploads),
                 per_frame(gpu_now.upload_bytes, gpu_before.upload_bytes) / 1e6,
+                per_frame(gpu_now.decoded_bytes, gpu_before.decoded_bytes) / 1e6,
+                per_frame(gpu_now.kept_bytes, gpu_before.kept_bytes) / 1e6,
                 per_frame(gpu_now.uniforms_unbound, gpu_before.uniforms_unbound));
             // Renderings that only go on with the last one's targets, by what ended it.
             const auto restarts = [&](gpu::Device::Stats::Restart why) {
@@ -352,6 +355,7 @@ class StatsReporter {
                 line += std::format(", {:.0f} of {:.0f} MB used", megabytes(gpu_now.device_memory_used),
                                     megabytes(gpu_now.device_memory_budget));
             }
+            line += std::format("; {:.0f} MB of decoded textures kept", megabytes(gpu_now.decoded_held_bytes));
             if (const std::shared_ptr<shader::TranslationCache> cache = graphics_.state().shader_cache) {
                 const shader::TranslationCache::Stats shaders = cache->stats();
                 line += std::format("; shaders (so far): {} translated in {:.0f} ms, {} from the cache", shaders.misses,

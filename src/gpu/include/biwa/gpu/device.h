@@ -187,6 +187,8 @@ class Device {
         std::uint64_t uniforms_unbound = 0;  // read as zeros by a draw or dispatch: none was bound
         std::uint64_t uploads = 0;
         std::uint64_t upload_bytes = 0;
+        std::uint64_t decoded_bytes = 0;   // of those, decoded
+        std::uint64_t kept_bytes = 0;      // and taken as decoded before (decoded_held_bytes)
         std::uint64_t upload_wait_ns = 0;  // recording done, for the threads that untile and decode them
         std::uint64_t hashed_bytes = 0;
         std::uint64_t hash_ns = 0;
@@ -207,6 +209,7 @@ class Device {
         std::uint64_t imported_bytes = 0;
         std::uint64_t held_target_copies = 0;
         std::uint64_t held_target_copy_bytes = 0;
+        std::uint64_t decoded_held_bytes = 0;  // decoded textures in the host's memory, kept for the next time
         std::uint64_t device_memory_used = 0;
         std::uint64_t device_memory_budget = 0;
         // Memory allocations there are now, and how many the device allows.
@@ -233,6 +236,8 @@ class Device {
         std::uint64_t pipelines = 0;  // made for draws
         std::uint64_t uploads = 0;
         std::uint64_t upload_bytes = 0;
+        std::uint64_t decoded_bytes = 0;  // of those, decoded
+        std::uint64_t kept_bytes = 0;     // and taken as decoded before
     };
     [[nodiscard]] HostTimes host_times() const;
 

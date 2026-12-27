@@ -27,6 +27,7 @@
 #include "biwa/gpu/commands.h"
 #include "biwa/gpu/device.h"
 #include "biwa/shader/translate.h"
+#include "decoded.h"
 #include "page_memory.h"
 #include "shader/maxwell.h"
 
@@ -638,18 +639,78 @@ TEST_F(TextureTest, UploadsLargeTextures) {
         bytes[15] = 0xFF;
         return bytes;
     };
-    const auto astc =
-        stored({.width = 1273, .height = 1018, .format = Format::kAstcUnorm},
-               {.width = 1273, .height = 1018, .block = 5, .bytes = 16, .block_height = 4, .block_down = 4}, extent);
-    const biwa::Result<std::uint64_t> number = Draw(Nearest(astc));
-    ASSERT_TRUE(number) << number.error();
-    for (std::uint32_t y = 0; y < kSize; ++y) {
-        for (std::uint32_t x = 0; x < kSize; ++x) {
-            const std::uint32_t across = ((2 * x) + 1) * 1273 / (2 * kSize) / 5;
-            const std::uint32_t down = ((2 * y) + 1) * 1018 / (2 * kSize) / 4;
-            EXPECT_EQ(Pixel(x, y), 0xFF00'0000U | ((down & 0xFF) << 8) | (across & 0xFF)) << x << ", " << y;
+    // Decoded, then as decoded before.
+    for (int time = 0; time < 2; ++time) {
+        const auto astc = stored(
+            {.width = 1273, .height = 1018, .format = Format::kAstcUnorm},
+            {.width = 1273, .height = 1018, .block = 5, .bytes = 16, .block_height = 4, .block_down = 4}, extent);
+        const biwa::Result<std::uint64_t> number = Draw(Nearest(astc));
+        ASSERT_TRUE(number) << number.error();
+        EXPECT_EQ(device_->host_times().kept_bytes, time == 0 ? 0U : 1273U * 1018 * 4);
+        for (std::uint32_t y = 0; y < kSize; ++y) {
+            for (std::uint32_t x = 0; x < kSize; ++x) {
+                const std::uint32_t across = ((2 * x) + 1) * 1273 / (2 * kSize) / 5;
+                const std::uint32_t down = ((2 * y) + 1) * 1018 / (2 * kSize) / 4;
+                EXPECT_EQ(Pixel(x, y), 0xFF00'0000U | ((down & 0xFF) << 8) | (across & 0xFF)) << x << ", " << y;
+            }
         }
     }
+}
+
+// A texture made again with the bytes of one before is not decoded again, one whose bytes changed is,
+// and both are drawn as they are.
+TEST_F(TextureTest, KeepsDecodedTextures) {
+    const auto draw = [&](std::uint16_t green_blue) {
+        const BlockLinear layout{.width = 8, .height = 8, .block = 4, .bytes = 16};
+        Tile(layout, [&](std::uint32_t, std::uint32_t, std::uint32_t) {
+            std::array<std::uint8_t, 16> block{0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  // void extent, LDR
+            const std::array<std::uint16_t, 4> channels = {0xFFFF, green_blue, green_blue, 0xFFFF};
+            std::memcpy(&block[8], channels.data(), sizeof channels);
+            return block;
+        });
+        const auto texture =
+            std::make_shared<Texture>(TextureDesc{.width = 8, .height = 8, .format = Format::kAstcSrgb},
+                                      biwa::gpu::TextureStorage{.pool = pool_, .offset = kTextures, .layout = layout});
+        const Device::HostTimes before = device_->host_times();
+        const biwa::Result<std::uint64_t> number = Draw(Nearest(texture));
+        EXPECT_TRUE(number) << number.error();
+        const Device::HostTimes after = device_->host_times();
+        EXPECT_EQ(Pixel(5, 9), green_blue != 0 ? kWhite : kRed);
+        return std::pair{after.decoded_bytes - before.decoded_bytes, after.kept_bytes - before.kept_bytes};
+    };
+    using Bytes = std::pair<std::uint64_t, std::uint64_t>;  // decoded, and taken as decoded before
+    EXPECT_EQ(draw(0xFFFF), (Bytes{256, 0}));
+    EXPECT_EQ(draw(0xFFFF), (Bytes{0, 256}));
+    EXPECT_EQ(draw(0), (Bytes{256, 0}));
+    EXPECT_EQ(draw(0xFFFF), (Bytes{0, 256}));
+    EXPECT_EQ(device_->stats().decoded_held_bytes, 512U);
+}
+
+// What is kept of decoded textures: no more than the room there is, the last used of them.
+TEST(DecodedTexturesTest, LetsGoOfTheLeastRecentlyUsed) {
+    using biwa::gpu::DecodedTextures;
+    const auto key = [](std::uint64_t hash) {
+        return DecodedTextures::Key{.hash = hash, .size = 16, .layout = {.width = 8}};
+    };
+    const auto texels = [](std::uint64_t size) { return std::make_shared<const DecodedTextures::Texels>(size); };
+    DecodedTextures decoded(100);
+    decoded.Keep(key(1), texels(40));
+    decoded.Keep(key(2), texels(40));
+    EXPECT_NE(decoded.Find(key(1)), nullptr);
+    decoded.Keep(key(3), texels(40));  // no room: 2 was used before 1
+    EXPECT_EQ(decoded.bytes(), 80U);
+    EXPECT_EQ(decoded.Find(key(2)), nullptr);
+    EXPECT_NE(decoded.Find(key(1)), nullptr);
+    EXPECT_NE(decoded.Find(key(3)), nullptr);
+    decoded.Keep(key(4), texels(51));  // more than half of the room
+    EXPECT_EQ(decoded.Find(key(4)), nullptr);
+    // The same bytes in another format, size or layout are another texture.
+    DecodedTextures::Key other = key(3);
+    other.format = Format::kAstcSrgb;
+    EXPECT_EQ(decoded.Find(other), nullptr);
+    other = key(3);
+    other.layout.block_height = 1;
+    EXPECT_EQ(decoded.Find(other), nullptr);
 }
 
 // The formats of one, two or four channels: a texture all of one texel, sampled. A channel the format
