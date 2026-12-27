@@ -64,6 +64,8 @@ class Window {
     // Which inputs work which controls, from now on.
     void SetInputConfig(const InputConfig& config);
     [[nodiscard]] InputConfig input_config() const;
+    // Its title, from now on.
+    void SetTitle(std::string title);
     // Whether the user closed it.
     [[nodiscard]] bool closed() const;
 

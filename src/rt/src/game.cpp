@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -36,6 +37,7 @@
 #include "biwa/window/window.h"
 #include "call_times.h"
 #include "nvn/gpu_passes.h"
+#include "nvn/live_text.h"
 #include "nvn/state.h"
 #include "services/services.h"
 
@@ -162,8 +164,10 @@ class DeviceOutput final : public AudioOutput {
 // second in real time) with the audio device's queue and the samples it dropped.
 class StatsReporter {
    public:
-    StatsReporter(nvn::Nvn& graphics, const window::AudioDevice* device, std::ostream& err)
-        : graphics_(graphics), device_(device), err_(err), thread_([this] { Report(); }) {
+    // `title`: tells the window's title from now on.
+    StatsReporter(nvn::Nvn& graphics, const window::AudioDevice* device, std::function<void(std::string)> title,
+                  std::ostream& err)
+        : graphics_(graphics), device_(device), title_(std::move(title)), err_(err), thread_([this] { Report(); }) {
         CallTimes::Get().Start();
     }
     ~StatsReporter() {
@@ -181,6 +185,7 @@ class StatsReporter {
 
    private:
     static constexpr std::chrono::seconds kEvery{5};
+    static constexpr std::chrono::seconds kTitleEvery{1};
 
     [[nodiscard]] gpu::Device::Stats GpuStats() const {
         nvn::State& state = graphics_.state();
@@ -214,15 +219,46 @@ class StatsReporter {
                 .frame_parts = std::exchange(state.frame_parts, {})};
     }
 
+    // The window's title, a second after the last: how the game runs where the player is, and the
+    // run's time, by which the log's lines are found.
+    struct Live {
+        std::chrono::steady_clock::time_point at;
+        std::array<std::uint64_t, 4> by_interval{};
+        std::uint64_t gpu_ns = 0;
+    };
+    void UpdateTitle(Live& last) {
+        const std::uint64_t gpu_ns = GpuStats().gpu_ns;
+        Live now{.at = std::chrono::steady_clock::now(), .gpu_ns = gpu_ns};
+        {
+            nvn::State& state = graphics_.state();
+            const std::scoped_lock lock(state.mutex);
+            now.by_interval = state.presents_by_interval;
+        }
+        std::array<std::uint64_t, 4> shown{};
+        std::ranges::transform(now.by_interval, last.by_interval, shown.begin(), std::minus{});
+        title_(std::format(
+            "{} | {}",
+            nvn::LiveText(shown, std::chrono::duration<double>(now.at - last.at).count(), now.gpu_ns - last.gpu_ns),
+            nvn::RunTime(now.at - start_)));
+        last = now;
+    }
+
     void Report() {
+        Live live{.at = start_};
         gpu::Device::Stats gpu_before = GpuStats();
         Presents presents_before = PresentStats();
         std::uint64_t audio_before = AudioFramesRendered();
         std::uint64_t dropped_before = device_ != nullptr ? device_->dropped() : 0;
         auto before = std::chrono::steady_clock::now();
         std::unique_lock lock(mutex_);
-        while (!wake_.wait_for(lock, kEvery, [this] { return stopping_; })) {
+        while (!wake_.wait_for(lock, kTitleEvery, [this] { return stopping_; })) {
             const auto now = std::chrono::steady_clock::now();
+            if (title_) {
+                UpdateTitle(live);
+            }
+            if (now - before < kEvery) {
+                continue;
+            }
             const double seconds = std::chrono::duration<double>(now - before).count();
             const gpu::Device::Stats gpu_now = GpuStats();
             const Presents presents_now = PresentStats();
@@ -233,9 +269,10 @@ class StatsReporter {
             };
             const double presents = per_second(gpu_now.presents, gpu_before.presents);
             std::string line = std::format(
-                "biwa: stats: {:.1f} frames/s ({:.0f}% of 60); GPU: {:.1f} submissions/s, waiting {:.0f} ms/s for "
-                "the last, copying {:.0f} MB/s of pools in {:.0f} ms/s, {:.1f} MB/s back; audio: {:.1f} frames/s",
-                presents, presents * 100 / 60, per_second(gpu_now.submissions, gpu_before.submissions),
+                "biwa: stats: at {}, {:.1f} frames/s ({:.0f}% of 60); GPU: {:.1f} submissions/s, waiting {:.0f} ms/s "
+                "for the last, copying {:.0f} MB/s of pools in {:.0f} ms/s, {:.1f} MB/s back; audio: {:.1f} frames/s",
+                nvn::RunTime(now - start_), presents, presents * 100 / 60,
+                per_second(gpu_now.submissions, gpu_before.submissions),
                 per_second(gpu_now.wait_ns, gpu_before.wait_ns) / 1e6,
                 per_second(gpu_now.pool_bytes_in, gpu_before.pool_bytes_in) / 1e6,
                 per_second(gpu_now.pool_copy_ns, gpu_before.pool_copy_ns) / 1e6,
@@ -343,7 +380,9 @@ class StatsReporter {
 
     nvn::Nvn& graphics_;
     const window::AudioDevice* const device_;
+    const std::function<void(std::string)> title_;
     std::ostream& err_;
+    const std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
     std::mutex mutex_;
     std::condition_variable wake_;
     bool stopping_ = false;  // guarded by mutex_
@@ -487,7 +526,13 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
     }
     std::optional<StatsReporter> reporter;
     if (stats) {
-        reporter.emplace(**graphics, audio_device, err);
+        std::function<void(std::string)> title;
+        if (shown) {
+            title = [&window = *shown, name = GameTitle(work)](const std::string& now) {
+                window.SetTitle(std::format("{} | {}", name, now));
+            };
+        }
+        reporter.emplace(**graphics, audio_device, std::move(title), err);
     }
     Code code = tables.code;
     if (interpret) {

@@ -39,6 +39,7 @@
 #include "nvn/adapter.h"
 #include "nvn/functions.h"
 #include "nvn/gpu_passes.h"
+#include "nvn/live_text.h"
 #include "nvn/slow_frame.h"
 #include "nvn/state.h"
 #include "shader/maxwell.h"
@@ -2975,6 +2976,15 @@ TEST(SlowFrameTest, AddsUpTheFramesParts) {
     EXPECT_EQ(parts.Text(2),
               "; a frame of the thread that presents, in ms: its own code 8.0, NVN 2.0, waiting for threads 3.0, "
               "other SVCs 1.0, presenting 4.0");
+}
+
+// The window's title: a game that asks for 30 frames a second is not slow at 30.
+TEST(LiveTextTest, TellsTheFramesOfThoseAskedFor) {
+    EXPECT_EQ(nvn::LiveText({0, 43, 0, 0}, 1.0, 765'400'000), "43 of 60 fps, GPU 17.8 ms a frame");
+    EXPECT_EQ(nvn::LiveText({0, 4, 56, 0}, 2.0, 600'000'000), "30 of 30 fps, GPU 10.0 ms a frame");
+    EXPECT_EQ(nvn::LiveText({}, 1.0, 5), "no frames");
+    EXPECT_EQ(nvn::RunTime(std::chrono::seconds(754)), "12:34");
+    EXPECT_EQ(nvn::RunTime(std::chrono::seconds(3605)), "60:05");
 }
 
 // The GPU's time by pass, a frame of the two that made them.

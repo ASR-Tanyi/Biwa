@@ -50,6 +50,7 @@ struct Window::Impl {
     InputConfig config;
     std::array<std::optional<Pad>, kPlayerCount> pads{};
     std::vector<PadInfo> connected;
+    std::optional<std::string> title;  // to give the window
 
     // The thread's: whether the window has the mouse, and how far it moved since the pad was last
     // worked out.
@@ -69,6 +70,7 @@ struct Window::Impl {
     void UpdatePad();
     void ToggleEditor();
     void UpdateEditor();
+    void UpdateTitle();
 };
 
 void Window::Impl::Run(std::promise<std::string>& opened) {
@@ -114,6 +116,7 @@ void Window::Impl::Run(std::promise<std::string>& opened) {
             UpdatePad();
         }
         UpdateEditor();
+        UpdateTitle();
     }
     Capture(false);
     editor.reset();
@@ -252,6 +255,17 @@ void Window::Impl::UpdateEditor() {
     }
 }
 
+void Window::Impl::UpdateTitle() {
+    std::optional<std::string> now;
+    {
+        const std::scoped_lock lock(mutex);
+        now.swap(title);
+    }
+    if (now) {
+        SDL_SetWindowTitle(window, now->c_str());
+    }
+}
+
 void Window::Impl::UpdatePad() {
     const auto now = std::chrono::steady_clock::now();
     const double seconds = std::chrono::duration<double>(now - last_pad).count();
@@ -346,6 +360,11 @@ void Window::SetInputConfig(const InputConfig& config) {
 InputConfig Window::input_config() const {
     const std::scoped_lock lock(impl_->mutex);
     return impl_->config;
+}
+
+void Window::SetTitle(std::string title) {
+    const std::scoped_lock lock(impl_->mutex);
+    impl_->title = std::move(title);
 }
 
 bool Window::closed() const { return impl_->closed.load(); }

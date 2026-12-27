@@ -11,10 +11,12 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -42,6 +44,15 @@ bool WaitFor(F done) {
 // one else, and closing.
 TEST(WindowTest, OpensReportsItsSizeAndCloses) {
     SDL_SetHint(SDL_HINT_VIDEODRIVER, "offscreen");
+    // The title, read on the thread that gives it to the window (at SDL's own event of each wait).
+    // Watched from before that thread starts until it has ended, as SDL reads its watches unlocked.
+    std::atomic<bool> titled = false;
+    const SDL_EventFilter watch = [](void* seen, SDL_Event*) {
+        const std::string_view title = SDL_GetWindowTitle(SDL_GetWindowFromID(1));
+        *static_cast<std::atomic<bool>*>(seen) = title == "test | 60 of 60 fps";
+        return 0;
+    };
+    SDL_AddEventWatch(watch, &titled);
     biwa::Result<std::unique_ptr<biwa::window::Window>> window =
         biwa::window::Window::Open({.title = "test", .width = 320, .height = 180, .vulkan = false});
     ASSERT_TRUE(window) << window.error();
@@ -50,9 +61,13 @@ TEST(WindowTest, OpensReportsItsSizeAndCloses) {
     EXPECT_EQ((*window)->pads()[0], Pad{});
     EXPECT_FALSE((*window)->pads()[1].has_value());
     EXPECT_FALSE((*window)->closed());
+    (*window)->SetTitle("test | 60 of 60 fps");
+    EXPECT_TRUE(WaitFor([&] { return titled.load(); }));
     SDL_Event quit{.type = SDL_QUIT};
     ASSERT_EQ(SDL_PushEvent(&quit), 1);
     EXPECT_TRUE(WaitFor([&] { return (*window)->closed(); }));
+    window->reset();
+    SDL_DelEventWatch(watch, &titled);
 }
 
 // Game controllers on SDL's virtual joystick driver: each player on "auto" takes the next one
