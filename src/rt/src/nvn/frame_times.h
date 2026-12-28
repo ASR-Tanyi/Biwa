@@ -23,17 +23,15 @@ class FrameTimes {
         Time worst{};
     };
 
-    // A presentation done at `at`, and the time since the last; the first one starts the clock.
-    Time Shown(std::chrono::steady_clock::time_point at) {
-        Time time{};
+    // A presentation shown at `at`; the first one starts the clock.
+    void Shown(std::chrono::steady_clock::time_point at) {
         if (last_ != std::chrono::steady_clock::time_point{}) {
-            time = at - last_;
+            const Time time = at - last_;
             times_.at(count_ % kKept) = time;
             ++count_;
             worst_ = std::max(worst_, time);
         }
         last_ = at;
-        return time;
     }
     // What the frames since the last call took; zeros with none.
     Summary Take() {

@@ -235,7 +235,7 @@ class StatsReporter {
         nvn::State& state = graphics_.state();
         const std::scoped_lock lock(state.mutex);
         return {.by_interval = state.presents_by_interval,
-                .sleep_ns = state.present_sleep_ns.load(),
+                .sleep_ns = state.vsync_sleep_ns.load(),
                 .frame_times = state.frame_times.Take(),
                 .frame_parts = std::exchange(state.frame_parts, {})};
     }
@@ -309,7 +309,7 @@ class StatsReporter {
                 std::format("; frame time: 99% within {:.1f} ms, worst {:.1f} ms",
                             milliseconds(presents_now.frame_times.p99), milliseconds(presents_now.frame_times.worst));
             // How the game paces itself: the present intervals it asked for (vsyncs a frame), and the
-            // time presenting slept for vsync, the frame's spare time.
+            // time the game slept for vsync, the frame's spare time.
             line += std::format("; presents at interval 0/1/2/more: {}/{}/{}/{}, sleeping {:.0f} ms/s for vsync",
                                 presents_now.by_interval[0] - presents_before.by_interval[0],
                                 presents_now.by_interval[1] - presents_before.by_interval[1],

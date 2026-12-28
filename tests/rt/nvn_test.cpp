@@ -2888,6 +2888,14 @@ TEST_F(NvnTest, GivesAWindowsTexturesInTurn) {
         EXPECT_EQ(sem_read(index, 4), i % 3);
     }
     EXPECT_EQ(Call("nvnSyncWait", {sync, 0}), 0U);  // free at once: nothing submitted
+    // Once the last presentation is shown: the wait for the vsync is here (a game may subtract it
+    // from its work), not in presenting.
+    const auto shown = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+    nvn_->state().vsync = shown;
+    EXPECT_EQ(nvn_->state().vsync_sleep_ns, 0U);
+    EXPECT_EQ(Call("nvnWindowAcquireTexture", {window, sync, index}), 0U);
+    EXPECT_GE(std::chrono::steady_clock::now(), shown);
+    EXPECT_GT(nvn_->state().vsync_sleep_ns, 0U);
 
     Call("nvnQueueBuilderSetDevice", {builder, device});
     Call("nvnQueueBuilderSetDefaults", {builder});
@@ -2973,9 +2981,10 @@ TEST(SlowFrameTest, AddsUpTheFramesParts) {
     times.Add("nvnQueueSubmitCommands", milliseconds(4));
     times.Add("WaitProcessWideKeyAtomic", milliseconds(6));
     times.Add("SendSyncRequest", milliseconds(2));
+    times.Add("nvnWindowAcquireTexture", milliseconds(4));  // waits for the vsync
     std::thread([&] { times.Add("SendSyncRequest", milliseconds(90)); }).join();
     nvn::FrameParts parts;
-    parts.Add(milliseconds(20), milliseconds(5), times.Take(), std::this_thread::get_id());
+    parts.Add(milliseconds(20), milliseconds(1), times.Take(), std::this_thread::get_id());
     parts.Add(milliseconds(16), milliseconds(3), times.Take(), std::this_thread::get_id());
     EXPECT_EQ(parts.Text(2),
               "; a frame of the thread that presents, in ms: its own code 8.0, NVN 2.0, waiting for threads 3.0, "

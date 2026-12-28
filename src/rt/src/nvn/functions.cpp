@@ -1517,11 +1517,25 @@ void WindowFinalize(Nvn& nvn, Address window) {
 constexpr std::int32_t kAcquired = 0;
 
 // The window's textures in turn. The sync is signalled once the texture is free, which is when
-// what the device runs now is done: the texture's last presentation among it.
+// what the device runs now is done: the texture's last presentation among it. The call returns once
+// the last presentation is shown (State::vsync), which paces the game at the console's rate whatever
+// the host display's. It waits here, as the console does, and not in presenting: a game may take
+// the time spent here for its spare time and all the rest for work, and present every second vsync
+// when that is too much.
 std::int32_t WindowAcquireTexture(Nvn& nvn, Address window, Address sync, Address index) {
     constexpr std::string_view kFunction = "nvnWindowAcquireTexture";
-    const Lock lock(StateOf(nvn).mutex);
     State& state = StateOf(nvn);
+    std::chrono::steady_clock::time_point shown;
+    {
+        const Lock lock(state.mutex);
+        shown = state.vsync;
+    }
+    if (const auto now = std::chrono::steady_clock::now(); shown > now) {
+        std::this_thread::sleep_until(shown);  // without the lock: other threads go on
+        state.vsync_sleep_ns += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - now).count());
+    }
+    const Lock lock(state.mutex);
     Window& acquired = state.Get<Window>(Kind::kWindow, window, kFunction);
     Sync& available = state.Get<Sync>(Kind::kSync, sync, kFunction);
     Store(index, static_cast<std::int32_t>(acquired.next));
@@ -1541,56 +1555,49 @@ void QueueWaitSync(Nvn& nvn, Address queue, Address sync) {
     }
 }
 
-// The texture is shown at the window's next vsync on the host's clock (NextVsync): the call
-// returns then, which paces the game at the console's rate whatever the host display's (a
-// swapchain in FIFO mode may wait for that too). The display's vsync event is signalled at every
-// vsync, presented at or not (Kernel::StartVsync).
+// The texture is shown at the window's next vsync on the host's clock (NextVsync), for which the
+// next nvnWindowAcquireTexture waits; this returns at once (though a swapchain in FIFO mode may wait
+// for the host's display). The display's vsync event is signalled at every vsync, presented at or
+// not (Kernel::StartVsync).
 void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t index) {
     constexpr std::string_view kFunction = "nvnQueuePresentTexture";
     const auto called = std::chrono::steady_clock::now();
-    std::chrono::steady_clock::time_point shown;
-    {
-        const Lock lock(StateOf(nvn).mutex);
-        State& state = StateOf(nvn);
-        Queue& presenting = state.Get<Queue>(Kind::kQueue, queue, kFunction);
-        const Window& presented_to = state.Get<Window>(Kind::kWindow, window, kFunction);
-        if (index < 0 || static_cast<std::size_t>(index) >= presented_to.presented.size()) {
-            Stop(std::format("{}: texture {} of a window of {}", kFunction, index, presented_to.presented.size()));
-        }
-        const bool lower_left = state.Get<Device>(Kind::kDevice, presented_to.device, kFunction).window_origin == 0;
-        Result<std::uint64_t> number = state.Gpu(kFunction).Present(
-            presented_to.presented[static_cast<std::size_t>(index)],
-            lower_left ? gpu::Device::Origin::kLowerLeft : gpu::Device::Origin::kUpperLeft);
-        if (!number) {
-            Stop(std::format("{}: {}", kFunction, number.error().message()));
-        }
-        presenting.submitted = *number;
-        const auto now = std::chrono::steady_clock::now();
-        state.vsync = NextVsync(state.vsync, now, presented_to.present_interval);
-        shown = state.vsync;
-        // When the game goes on: at the vsync, or late.
-        const FrameTimes::Time took = state.frame_times.Shown(std::max(shown, now));
-        if (CallTimes::Get().on()) {
-            const gpu::Device::HostTimes times = state.Gpu(kFunction).host_times();
-            CallTimes::Taken calls = CallTimes::Get().Take();
-            const auto presenting_took = std::max(shown, now) - called;
-            state.frame_parts.Add(took, presenting_took, calls, std::this_thread::get_id());
-            if (took >= kSlowFrame) {
-                std::fputs(SlowFrame(took, presenting_took, state.host_times, times, std::move(calls),
-                                     std::this_thread::get_id())
-                               .c_str(),
-                           stderr);
-            }
-            state.host_times = times;
-        }
-        ++state.presents_by_interval.at(static_cast<std::size_t>(std::clamp(presented_to.present_interval, 0, 3)));
+    const Lock lock(StateOf(nvn).mutex);
+    State& state = StateOf(nvn);
+    Queue& presenting = state.Get<Queue>(Kind::kQueue, queue, kFunction);
+    const Window& presented_to = state.Get<Window>(Kind::kWindow, window, kFunction);
+    if (index < 0 || static_cast<std::size_t>(index) >= presented_to.presented.size()) {
+        Stop(std::format("{}: texture {} of a window of {}", kFunction, index, presented_to.presented.size()));
     }
-    const auto sleeping = std::chrono::steady_clock::now();
-    std::this_thread::sleep_until(shown);  // without the lock: other threads go on
-    if (shown > sleeping) {
-        StateOf(nvn).present_sleep_ns += static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - sleeping).count());
+    const bool lower_left = state.Get<Device>(Kind::kDevice, presented_to.device, kFunction).window_origin == 0;
+    Result<std::uint64_t> number =
+        state.Gpu(kFunction).Present(presented_to.presented[static_cast<std::size_t>(index)],
+                                     lower_left ? gpu::Device::Origin::kLowerLeft : gpu::Device::Origin::kUpperLeft);
+    if (!number) {
+        Stop(std::format("{}: {}", kFunction, number.error().message()));
     }
+    presenting.submitted = *number;
+    const auto now = std::chrono::steady_clock::now();
+    state.vsync = NextVsync(state.vsync, now, presented_to.present_interval);
+    state.frame_times.Shown(std::max(state.vsync, now));  // at the vsync, or late
+    if (CallTimes::Get().on()) {
+        const gpu::Device::HostTimes times = state.Gpu(kFunction).host_times();
+        CallTimes::Taken calls = CallTimes::Get().Take();
+        // From the end of the last presentation to this one's, as the calls are.
+        const auto took = state.presented == std::chrono::steady_clock::time_point{}
+                              ? std::chrono::steady_clock::duration::zero()
+                              : now - state.presented;
+        state.presented = now;
+        state.frame_parts.Add(took, now - called, calls, std::this_thread::get_id());
+        if (took >= kSlowFrame) {
+            std::fputs(
+                SlowFrame(took, now - called, state.host_times, times, std::move(calls), std::this_thread::get_id())
+                    .c_str(),
+                stderr);
+        }
+        state.host_times = times;
+    }
+    ++state.presents_by_interval.at(static_cast<std::size_t>(std::clamp(presented_to.present_interval, 0, 3)));
 }
 
 // ---- Programs: the game's shaders, translated (docs/design/07-shaders.md), or Biwa's own for its

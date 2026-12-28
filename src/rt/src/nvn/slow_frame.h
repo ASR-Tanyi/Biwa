@@ -23,13 +23,14 @@ inline constexpr std::chrono::milliseconds kSlowFrame{100};
 // Where the time of the thread that presents goes, added up over frames (--stats): the game's own
 // code (with the recording of its commands), NVN's functions that do more than that (submissions),
 // waiting in the kernel for other threads, its other SVCs (services), and presenting (with the wait
-// for the vsync).
+// for the vsync, which is in nvnWindowAcquireTexture).
 struct FrameParts {
     std::chrono::steady_clock::duration took{};
     std::chrono::steady_clock::duration presenting{};
     std::uint64_t nvn_ns = 0;
     std::uint64_t wait_ns = 0;
     std::uint64_t service_ns = 0;
+    std::uint64_t vsync_ns = 0;
 
     void Add(std::chrono::steady_clock::duration frame, std::chrono::steady_clock::duration present,
              const CallTimes::Taken& called, std::thread::id presenter) {
@@ -39,7 +40,10 @@ struct FrameParts {
             if (call.thread == presenter) {
                 const bool waits =
                     call.name.starts_with("Wait") || call.name == "ArbitrateLock" || call.name == "SleepThread";
-                (call.name.starts_with("nvn") ? nvn_ns : waits ? wait_ns : service_ns) += call.ns;
+                (call.name == "nvnWindowAcquireTexture" ? vsync_ns
+                 : call.name.starts_with("nvn")         ? nvn_ns
+                 : waits                                ? wait_ns
+                                                        : service_ns) += call.ns;
             }
         }
     }
@@ -49,11 +53,11 @@ struct FrameParts {
             return std::chrono::duration<double, std::milli>(time).count() / frames;
         };
         const auto ms = [&](std::uint64_t ns) { return static_cast<double>(ns) / 1e6 / frames; };
-        const double own = of(took - presenting) - ms(nvn_ns + wait_ns + service_ns);
+        const double own = of(took - presenting) - ms(nvn_ns + wait_ns + service_ns + vsync_ns);
         return std::format(
             "; a frame of the thread that presents, in ms: its own code {:.1f}, NVN {:.1f}, waiting for threads "
             "{:.1f}, other SVCs {:.1f}, presenting {:.1f}",
-            std::max(own, 0.0), ms(nvn_ns), ms(wait_ns), ms(service_ns), of(presenting));
+            std::max(own, 0.0), ms(nvn_ns), ms(wait_ns), ms(service_ns), of(presenting) + ms(vsync_ns));
     }
 };
 
