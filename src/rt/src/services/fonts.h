@@ -7,7 +7,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <span>
 #include <string_view>
+#include <vector>
 
 #include "biwa/core/error.h"
 #include "biwa/rt/system.h"
@@ -30,6 +32,17 @@ Result<SharedFonts> LoadFonts(const std::filesystem::path& folder);
 // The font types a language's text looks in, the first first: its own script's, then the standard
 // one, then the others by type.
 std::array<std::uint32_t, kFontTypes> FontPriority(std::string_view language);
+
+// The font the runtime carries, for the types `fonts` has none for. It lacks Chinese, Japanese and
+// Korean, and a game shows a character its fonts lack as whatever its text library makes of it
+// (another letter, say). So where the user has no font at all, those characters are an empty square
+// as wide as they are (WithSquares); with one, which may have them, they are left to it.
+std::span<const std::byte> StandIn(const SharedFonts& fonts);
+
+// The TrueType font `font` with the characters of the East Asian scripts it lacks shown as its
+// U+25A1, a white square, and the ideographic space as its em space: another character map (cmap,
+// format 12) at its end, in place of its maps of all of Unicode. As it is where it has none.
+std::vector<std::byte> WithSquares(std::span<const std::byte> font);
 
 // Whether a language is written with characters the stand-in font lacks and `fonts` has none for.
 bool LacksFont(std::string_view language, const SharedFonts& fonts);

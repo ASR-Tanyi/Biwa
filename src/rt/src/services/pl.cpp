@@ -4,7 +4,7 @@
 // pl:u, the shared fonts (docs/design/05-runtime-os.md, "Shared fonts"): the console's system fonts,
 // in a shared memory an application maps read-only, each where the service says with its size.
 // Biwa ships none of the console's fonts: a font type is the user's own font for it (fonts.h), or a
-// stand-in, an open-source TrueType font the runtime carries (src/embedded.h), laid out as the console
+// stand-in, an open-source TrueType font the runtime carries (StandIn), laid out as the console
 // lays out its decoded fonts. A font the types share is in the memory once.
 
 #include <algorithm>
@@ -22,7 +22,6 @@
 
 #include "biwa/rt/kernel.h"
 #include "biwa/rt/system.h"
-#include "embedded.h"
 #include "fonts.h"
 #include "services.h"
 
@@ -39,8 +38,8 @@ constexpr std::uint32_t kBfttfKey = 0x49621806;
 // Each font type's font: the user's, or the stand-in.
 std::array<std::span<const std::byte>, kFontTypes> FontSources(const SystemState& system) {
     std::array<std::span<const std::byte>, kFontTypes> sources{};
-    std::ranges::transform(system.fonts, sources.begin(), [](const auto& font) {
-        return font != nullptr ? std::span<const std::byte>(*font) : embedded::StandardFont();
+    std::ranges::transform(system.fonts, sources.begin(), [&](const auto& font) {
+        return font != nullptr ? std::span<const std::byte>(*font) : StandIn(system.fonts);
     });
     return sources;
 }

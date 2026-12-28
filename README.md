@@ -39,7 +39,7 @@ The time and the time zone are your system's.
 
 ### Fonts
 
-Games write some text in the console's own fonts, which Biwa does not have. The font in their place has no Chinese, Japanese or Korean characters: such text shows as boxes until you give a font for it. Put it, with one of these names and `.ttf`, `.otf` or `.bfttf`, in the folder `fonts` beside the `settings.json` for all games, or in the folder set there:
+Games write some text in the console's own fonts, which Biwa does not have. The font in their place has no Chinese, Japanese or Korean characters: such text shows as empty squares until you give a font for it. Put it, with one of these names and `.ttf`, `.otf` or `.bfttf`, in the folder `fonts` beside the `settings.json` for all games, or in the folder set there:
 
 `FontStandard` (Latin, Japanese), `FontChineseSimplified`, `FontExtendedChineseSimplified`, `FontChineseTraditional`, `FontKorean`, `FontNintendoExtended` (the buttons' pictures)
 

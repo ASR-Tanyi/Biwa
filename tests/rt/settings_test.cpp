@@ -14,7 +14,9 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -33,6 +35,8 @@ using biwa::rt::SharedFonts;
 using biwa::rt::services::FontPriority;
 using biwa::rt::services::LacksFont;
 using biwa::rt::services::LoadFonts;
+using biwa::rt::services::StandIn;
+using biwa::rt::services::WithSquares;
 using biwa::window::Locale;
 
 class SettingsTest : public testing::Test {
@@ -178,6 +182,58 @@ TEST_F(SettingsTest, LoadsTheUsersFonts) {
     Write(folder / "FontKorean.ttf", "text");
     EXPECT_EQ(LoadFonts(folder).error().code(), Errc::kCorrupt);
     EXPECT_FALSE(LoadFonts(folder / "none"));
+}
+
+// The glyph of a character in a TrueType font's map of all of Unicode (Windows', format 12).
+std::uint32_t Glyph(std::span<const std::byte> font, std::uint32_t character) {
+    const auto word = [&](std::size_t at, std::size_t size) {
+        std::uint32_t value = 0;
+        for (const std::byte byte : font.subspan(at, size)) {
+            value = (value << 8) | std::to_integer<std::uint32_t>(byte);
+        }
+        return value;
+    };
+    std::size_t cmap = 0;
+    for (std::size_t i = 0; i < word(4, 2); ++i) {
+        if (word(12 + (16 * i), 4) == 0x636D6170) {
+            cmap = word(12 + (16 * i) + 8, 4);
+        }
+    }
+    for (std::size_t i = 0; i < word(cmap + 2, 2); ++i) {
+        const std::size_t record = cmap + 4 + (8 * i);
+        const std::size_t map = cmap + word(record + 4, 4);
+        if (word(record, 4) != 0x0003000A || word(map, 2) != 12) {
+            continue;
+        }
+        for (std::size_t group = 0; group < word(map + 12, 4); ++group) {
+            const std::size_t at = map + 16 + (12 * group);
+            if (character >= word(at, 4) && character <= word(at + 4, 4)) {
+                return word(at + 8, 4) + (character - word(at, 4));
+            }
+        }
+    }
+    return 0;
+}
+
+// Without a font of the user's, the characters the runtime's own lacks are its empty square.
+TEST(StandInFontTest, HasSquaresForWhatItLacks) {
+    const auto user = std::make_shared<const std::vector<std::byte>>(12);
+    const std::span<const std::byte> plain = StandIn({nullptr, user});
+    const std::span<const std::byte> squares = StandIn({});
+    const std::uint32_t square = Glyph(plain, 0x25A1);
+    ASSERT_NE(square, 0U);
+    for (const std::uint32_t character : {0x3013U, 0x3042U, 0x4E00U, 0x9FFFU, 0xAC00U, 0xFF01U}) {
+        EXPECT_EQ(Glyph(plain, character), 0U) << character;
+        EXPECT_EQ(Glyph(squares, character), square) << character;
+    }
+    EXPECT_EQ(Glyph(squares, 0x3000), Glyph(plain, 0x2003));  // a space
+    // What it has stays, and what else it lacks.
+    for (const std::uint32_t character : {0x41U, 0xE9U, 0x25A1U, 0x4DC0U, 0x1D49CU, 0xE000U}) {
+        EXPECT_EQ(Glyph(squares, character), Glyph(plain, character)) << character;
+    }
+    // A font without such a map is left alone.
+    const std::vector<std::byte> none(12);
+    EXPECT_EQ(WithSquares(none), none);
 }
 
 TEST(FontPriorityTest, StartsWithTheLanguagesOwn) {

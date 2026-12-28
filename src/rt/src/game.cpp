@@ -429,7 +429,7 @@ Status SetConsole(const Settings& settings, std::uint32_t supported, SystemState
                        kFontTypes);
     if (services::LacksFont(system.game_language, system.fonts)) {
         err << "biwa: no font of the user's for that language: text a game writes in the console's fonts may show "
-               "as boxes (\"Fonts\" in the README)\n";
+               "as empty squares (\"Fonts\" in the README)\n";
     }
     return {};
 }
