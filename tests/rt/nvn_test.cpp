@@ -3037,13 +3037,19 @@ TEST(GpuPassesTest, NamesTheLongest) {
          .passes = 2,
          .draws = 4,
          .compute = 2'000'000,
+         .workgroups = 512,
+         .copied = 3'000,
+         .left = 2,
+         .left_bytes = 16'000'000,
          .programs = {{7, 4}}},
         {.key = {.kind = Pass::Kind::kPresent}, .ns = 500'000, .passes = 2}};
-    EXPECT_EQ(nvn::GpuPasses(passes, 2),
-              "biwa: gpu passes: 4.75 ms a frame; 4.00 ms: 1.0 x 100x50 R11G11B10F RGBA8 depth (stored to elsewhere), "
-              "10.0 draws, 0.003M vertices, 0.01M fragments (2.0 a texel), 1.0 textures in the general layout, shaders "
-              "000000ab (7.0) 12345678 (3.0); 0.50 ms: 1.0 x compute, 2.0 dispatches, 1.00M invocations, shaders "
-              "00000007; 0.25 ms: to the window");
+    EXPECT_EQ(
+        nvn::GpuPasses(passes, 2),
+        "biwa: gpu passes: 4.75 ms a frame; 4.00 ms: 1.0 x 100x50 R11G11B10F RGBA8 depth (stored to elsewhere), "
+        "10.0 draws, 0.003M vertices, 0.01M fragments (2.0 a texel), 1.0 textures in the general layout, shaders "
+        "000000ab (7.0) 12345678 (3.0); 0.50 ms: 1.0 x compute, 2.0 dispatches of 128 workgroups, 1.00M invocations, "
+        "0.002 MB of buffers copied, 1.0 buffers of 8.0 MB left in the game's memory, shaders "
+        "00000007; 0.25 ms: to the window");
 }
 
 // Presentations are shown at the console's vsyncs on the host's clock: `interval` vsyncs after the

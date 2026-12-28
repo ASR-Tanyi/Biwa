@@ -73,10 +73,16 @@ inline std::string GpuPasses(std::span<const gpu::Device::Pass> passes, double f
                 break;
             }
             case Pass::Kind::kCompute:
-                text += std::format("{:.1f} x compute, {:.1f} dispatches, {:.2f}M invocations", times, draws,
-                                    millions(pass.compute));
+                text += std::format(
+                    "{:.1f} x compute, {:.1f} dispatches of {:.0f} workgroups, {:.2f}M invocations", times, draws,
+                    static_cast<double>(pass.workgroups) / static_cast<double>(std::max<std::uint64_t>(pass.draws, 1)),
+                    millions(pass.compute));
                 if (pass.copied != 0) {
-                    text += std::format(", {:.2f} MB of buffers copied", millions(pass.copied));
+                    text += std::format(", {:.3f} MB of buffers copied", millions(pass.copied));
+                }
+                if (pass.left != 0) {
+                    text += std::format(", {:.1f} buffers of {:.1f} MB left in the game's memory",
+                                        static_cast<double>(pass.left) / frames, millions(pass.left_bytes));
                 }
                 break;
             case Pass::Kind::kUpload:

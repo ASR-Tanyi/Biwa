@@ -226,6 +226,34 @@ TEST_F(ComputeTest, WorksOnCopiesOfBuffersInALargeDispatch) {
     EXPECT_EQ(copied, kUniforms + (4 * kStored));
 }
 
+// So do a buffer of a few bytes that it writes (a counter) and its constants in a pool that only
+// updates write; a read of a few bytes does not.
+TEST_F(ComputeTest, WorksOnCopiesOfCountersAndConstants) {
+    const auto constants = std::make_shared<Pool>(0x1000, true);
+    const std::span<const std::byte> driver = std::span(storage_).subspan(kDriver, 0x400);
+    ASSERT_TRUE(device_->TimePasses());
+    const biwa::Result<std::uint64_t> number = Submit(
+        {BindProgram{.program = program_},
+         biwa::gpu::UpdateBuffer{.pool = constants, .offset = 0, .data = {driver.begin(), driver.end()}},
+         BindUniformBuffer{.stage = Stage::kCompute, .index = 0, .pool = constants, .offset = 0, .size = 0x400},
+         BindStorageBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kStorage, .size = 0x10},
+         Dispatch{.x = 64},
+         BindUniformBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kDriver, .size = 0x3F0},
+         Dispatch{.x = 64}});
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(Word(kStorage + 4), 0x1234'5678U);
+    Device::Pass total;
+    for (const Device::Pass& pass : device_->TakePasses()) {
+        total.copied += pass.copied;
+        total.workgroups += pass.workgroups;
+        total.left += pass.left;
+    }
+    EXPECT_EQ(total.copied, 0x400U + (4 * 0x10U));
+    EXPECT_EQ(total.workgroups, 128U);
+    EXPECT_EQ(total.left, 0U);
+}
+
 // The storage buffer in a pool of its own, which only the binding names: its bytes reach the GPU.
 TEST_F(ComputeTest, UploadsAStorageBufferInAPoolOfItsOwn) {
     std::vector<std::byte> own(0x100);

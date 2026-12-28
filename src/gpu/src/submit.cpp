@@ -970,17 +970,18 @@ class Translator {
 
     // The pools' memory is the host's, which a GPU with memory of its own reaches over its bus: a
     // dispatch of many workgroups that each read the same lights, or count into one buffer, waits for
-    // it. Such a dispatch works on copies in the device's memory, made before it, of the ranges of a
-    // KiB or more that it reads and writes, and what it wrote is copied back to the pool after it, so
-    // that the pool always has the bytes. Until something else writes there, what reads those bytes
+    // it. Such a dispatch works on copies in the device's memory, made before it, of the ranges it
+    // writes (a counter is a few bytes, and each count another wait) and those of a KiB or more that
+    // it reads, and what it wrote is copied back to the pool after it, so that the pool always has
+    // the bytes. Until something else writes there, what reads those bytes
     // next in the submission (the draws a culling's lists are for) reads the copy.
     static constexpr std::uint64_t kLeastLocal = 1024;
     static constexpr std::uint64_t kManyWorkgroups = 32;  // fewer read little: copying is the slower
     struct Local {
         const Pool* pool = nullptr;
-        VkBuffer buffer = VK_NULL_HANDLE;  // the pool's
-        std::uint64_t offset = 0;          // in it
+        std::uint64_t offset = 0;
         std::uint64_t size = 0;
+        VkDescriptorBufferInfo from{};  // where the bytes are: the pool's buffer
         VkDescriptorBufferInfo copy{};
         bool written = false;
     };
@@ -1043,18 +1044,16 @@ class Translator {
         if (const std::optional<VkDescriptorBufferInfo> copy = LocalCopy({&pool, offset, size}); copy && !written) {
             return *copy;
         }
-        Result<PoolBacking*> buffer = BufferOf(impl_.core, pool);
-        if (!buffer) {
-            return std::unexpected(std::move(buffer).error());
+        // The constants of a pool that only updates write are in a buffer of their own (ReadBuffer).
+        const Result<VkDescriptorBufferInfo> from =
+            pool.update_only() ? ReadBuffer(pool, offset, size) : BufferInPlace(pool, offset, size);
+        if (!from) {
+            return from;
         }
         const Result<VkDescriptorBufferInfo> copy = RoomForLocal(size);
         if (copy) {
-            locals.push_back({.pool = &pool,
-                              .buffer = (*buffer)->buffer,
-                              .offset = offset,
-                              .size = size,
-                              .copy = *copy,
-                              .written = written});
+            locals.push_back(
+                {.pool = &pool, .offset = offset, .size = size, .from = *from, .copy = *copy, .written = written});
         }
         return copy;
     }
@@ -1070,11 +1069,11 @@ class Translator {
                 Settle();
                 any = true;
             }
-            const VkBufferCopy region{.srcOffset = back ? local.copy.offset : local.offset,
-                                      .dstOffset = back ? local.offset : local.copy.offset,
+            const VkBufferCopy region{.srcOffset = back ? local.copy.offset : local.from.offset,
+                                      .dstOffset = back ? local.from.offset : local.copy.offset,
                                       .size = local.size};
-            vk_.vkCmdCopyBuffer(commands_, back ? local.copy.buffer : local.buffer,
-                                back ? local.buffer : local.copy.buffer, 1, &region);
+            vk_.vkCmdCopyBuffer(commands_, back ? local.copy.buffer : local.from.buffer,
+                                back ? local.from.buffer : local.copy.buffer, 1, &region);
             if (!pending_.passes.empty()) {
                 pending_.passes.back().copied += local.size;
             }
@@ -1517,6 +1516,12 @@ class Translator {
         }
         const std::uint32_t name = NameOf(**program);
         Mark({.kind = Pass::Kind::kCompute, .program = name});
+        if (!pending_.passes.empty()) {
+            Pass& pass = pending_.passes.back();
+            pass.workgroups += workgroups;
+            pass.left += descriptors.left;
+            pass.left_bytes += descriptors.left_bytes;
+        }
         CopyLocals(descriptors.locals, false);
         vk_.vkCmdBindPipeline(commands_, VK_PIPELINE_BIND_POINT_COMPUTE, (*program)->compute_pipeline);
         if (!descriptors.writes.empty()) {
@@ -1531,7 +1536,9 @@ class Translator {
         StorageWritten();
         CopyLocals(descriptors.locals, true);
         for (const Local& local : descriptors.locals) {
-            locals_.insert_or_assign({local.pool, local.offset, local.size}, local.copy);
+            if (!local.pool->update_only()) {
+                locals_.insert_or_assign({local.pool, local.offset, local.size}, local.copy);
+            }
         }
         return {};
     }
@@ -1785,7 +1792,9 @@ class Translator {
         std::vector<VkDescriptorImageInfo> images;
         std::vector<VkWriteDescriptorSet> writes;
         bool writes_storage = false;
-        bool localized = false;     // a dispatch that works on copies of the ranges it is given
+        bool localized = false;  // a dispatch that works on copies of the ranges it is given
+        std::uint64_t left = 0;  // of those worth a copy, the ones it works on where they are
+        std::uint64_t left_bytes = 0;
         std::vector<Local> locals;  // those
         std::uint64_t general = 0;  // textures sampled in the general layout (Pass)
         // The depth target's layout for the draw: what it samples of it in place is only read there.
@@ -1839,7 +1848,11 @@ class Translator {
                 ReadInPlace(pool, offset, size);
             }
             const bool localized =
-                out.localized && !pool.update_only() && size >= kLeastLocal && size <= Device::Impl::kLocalsSize;
+                out.localized && (written || size >= kLeastLocal) && size <= Device::Impl::kLocalsSize;
+            if (!localized && (written || size >= kLeastLocal)) {
+                ++out.left;
+                out.left_bytes += size;
+            }
             Result<VkDescriptorBufferInfo> buffer = localized ? Localize(pool, offset, size, written, out.locals)
                                                     : written ? BufferInPlace(pool, offset, size)
                                                               : ReadBuffer(pool, offset, size);
@@ -3395,6 +3408,9 @@ void Device::Impl::AddPasses(Pending& done, std::uint64_t start) {
         total.draws += pass.draws;
         total.general += pass.general;
         total.copied += pass.copied;
+        total.workgroups += pass.workgroups;
+        total.left += pass.left;
+        total.left_bytes += pass.left_bytes;
         total.vertices += invocations[i].vertices;
         total.fragments += invocations[i].fragments;
         total.compute += invocations[i].compute;

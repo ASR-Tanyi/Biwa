@@ -274,7 +274,10 @@ class Device {
         std::uint64_t vertices = 0;  // the shaders' invocations, where the device counts them
         std::uint64_t fragments = 0;
         std::uint64_t compute = 0;
-        std::uint64_t copied = 0;   // bytes copied to the device's memory for dispatches, and back
+        std::uint64_t workgroups = 0;  // of dispatches
+        std::uint64_t copied = 0;      // bytes copied to the device's memory for dispatches, and back
+        std::uint64_t left = 0;        // buffers worth such a copy that got none, and their bytes
+        std::uint64_t left_bytes = 0;
         std::uint64_t general = 0;  // textures sampled in the general layout, for they may be stored to
         std::map<std::uint32_t, std::uint64_t> programs = {};  // the draws of each, by its hash's first bytes
     };
