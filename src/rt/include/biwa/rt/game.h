@@ -21,6 +21,7 @@ struct GameTables {
     std::span<const BiwaPatch> patches;
     std::span<const BiwaSymbol> symbols;              // for reports
     std::span<const BiwaLiftedFunction> takeovers{};  // of code.functions; what runs under --interp
+    std::string_view name{};                          // the game's, for its window
 };
 
 // Runs the game: `args` are the executable's arguments, `[--interp] <work>`. Reads the work
@@ -36,4 +37,4 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
 
 }  // namespace biwa::rt
 
-// biwa_run_game (biwa/a64/lifted.h) is RunGame with a game executable's tables and arguments.
+// biwa_run_game (biwa/a64/lifted.h) is RunGame with a game executable's tables, name and arguments.

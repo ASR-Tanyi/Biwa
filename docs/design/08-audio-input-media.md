@@ -67,7 +67,7 @@ The movies' audio format is found by the same trace.
 
 | Piece | Choice |
 |---|---|
-| Window | SDL 2 (`src/window`): resizable, high-DPI, borderless full screen (F11 or Alt+Enter), the key-map editor beside it (F1), its events handled on a thread of its own that opens it; titled with the game's name from the work folder's manifest (and, with `--stats`, how it runs now: [09](09-testing-and-debugging.md)), and on Windows with the icon in the game executable ([01](01-build-and-toolchain.md)); frames letterboxed into it ([06](06-gpu-nvn-vulkan.md)) |
+| Window | SDL 2 (`src/window`): resizable, high-DPI, borderless full screen (F11 or Alt+Enter), the key-map editor beside it (F1), its events handled on a thread of its own that opens it; titled with the game's name, which `biwa build` puts into the executable from the work folder's manifest (and, with `--stats`, how it runs now: [09](09-testing-and-debugging.md)), and on Windows with the icon in the game executable ([01](01-build-and-toolchain.md)); frames letterboxed into it ([06](06-gpu-nvn-vulkan.md)) |
 | Graphics surface | `VK_KHR_win32_surface`, through `SDL_Vulkan_CreateSurface` |
 | Timers | High-resolution waitable timers |
 | Input | SDL's keyboard and mouse (relative mouse mode while the window has the mouse) and its game controllers |

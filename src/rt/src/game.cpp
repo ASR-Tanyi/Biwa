@@ -24,7 +24,6 @@
 #include <vector>
 
 #include "before_exit.h"
-#include "biwa/core/json.h"
 #include "biwa/rt/address_space.h"
 #include "biwa/rt/audio.h"
 #include "biwa/rt/coverage.h"
@@ -66,18 +65,6 @@ std::optional<gpu::PresentMode> PresentModeNamed(std::string_view name) {
         return gpu::PresentMode::kImmediate;
     }
     return std::nullopt;
-}
-
-// The game's name, for its window: from the work folder's manifest (docs/design/03-extract.md).
-std::string GameTitle(const std::filesystem::path& work) {
-    const Result<Json> manifest = ReadJson(work / "manifest.json");
-    if (manifest && manifest->is_object() && manifest->contains("title")) {
-        const Json& title = manifest->at("title");
-        if (title.is_object() && title.contains("name") && title.at("name").is_string()) {
-            return title.at("name").get<std::string>();
-        }
-    }
-    return "Biwa";
 }
 
 // The players' controllers from the window's keyboard, mouse and game controllers, pushed into hid
@@ -561,6 +548,7 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
         }
         audio.Add(std::move(*created));
     }
+    const std::string game_name(tables.name.empty() ? "Biwa" : tables.name);
     // The window, unless the run is headless or the host has no display (frames are then kept as
     // the GPU's last frame, as tests read them).
     std::unique_ptr<window::Window> shown;
@@ -573,7 +561,7 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
             config = window::DefaultInputConfig();
         }
         Result<std::unique_ptr<window::Window>> opened = window::Window::Open(
-            {.title = GameTitle(work),
+            {.title = game_name,
              .input = *config,
              .input_files = {.global = window::GlobalInputConfigPath(), .game = work / "input.json"}});
         if (opened) {
@@ -616,7 +604,7 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
     if (stats) {
         std::function<void(std::string)> title;
         if (shown) {
-            title = [&window = *shown, name = GameTitle(work)](const std::string& now) {
+            title = [&window = *shown, name = game_name](const std::string& now) {
                 window.SetTitle(std::format("{} | {}", name, now));
             };
         }
@@ -670,7 +658,7 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
 
 }  // namespace biwa::rt
 
-extern "C" int biwa_run_game(int argc, char** argv, const BiwaGame* game) {
+extern "C" int biwa_run_game(int argc, char** argv, const BiwaGame* game, const char* name) {
     const std::span<char*> given(argv, static_cast<std::size_t>(argc));
     std::vector<std::string_view> args;
     for (std::size_t i = 1; i < given.size(); ++i) {
@@ -683,6 +671,7 @@ extern "C" int biwa_run_game(int argc, char** argv, const BiwaGame* game) {
                                                .resume_sites = std::span(game->resume_sites, game->resume_sites_count)},
                                       .patches = std::span(game->patches, game->patches_count),
                                       .symbols = std::span(game->symbols, game->symbols_count),
-                                      .takeovers = std::span(game->takeovers, game->takeovers_count)};
+                                      .takeovers = std::span(game->takeovers, game->takeovers_count),
+                                      .name = name};
     return biwa::rt::RunGame(tables, args, std::cerr);
 }

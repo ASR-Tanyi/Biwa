@@ -98,7 +98,7 @@ extern const BiwaSymbol biwa_symbols[];
 extern const unsigned biwa_symbols_count;
 
 /* The tables together, as a game executable's main passes them to the runtime:
-   `return biwa_run_game(argc, argv, &(const BiwaGame)BIWA_GAME);` (biwa/rt/game.h). */
+   `return biwa_run_game(argc, argv, &(const BiwaGame)BIWA_GAME, "<name>");` (biwa/rt/game.h). */
 typedef struct BiwaGame {
     const BiwaModule* modules;
     unsigned modules_count;
@@ -121,8 +121,9 @@ typedef struct BiwaGame {
      biwa_hooks_count, biwa_resume_sites,  biwa_resume_sites_count, biwa_patches,         biwa_patches_count, \
      biwa_strict_fp,   biwa_symbols,       biwa_symbols_count,      biwa_takeovers,       biwa_takeovers_count}
 
-/* The runtime's start of a game (biwa/rt/game.h, RunGame): a game executable's main returns it. */
-int biwa_run_game(int argc, char** argv, const BiwaGame* game);
+/* The runtime's start of a game (biwa/rt/game.h, RunGame), whose name (UTF-8, or "") its window
+   shows: a game executable's main returns it. */
+int biwa_run_game(int argc, char** argv, const BiwaGame* game, const char* name);
 
 /* Why lifted code stops: rt_trap's `kind`. */
 enum {

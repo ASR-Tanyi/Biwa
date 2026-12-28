@@ -71,7 +71,7 @@ class BuildTest : public testing::Test {
         const biwa::Result<biwa::nx::Nso> parsed = biwa::nx::ReadNso(*biwa::nx::MakeMemoryStorage(nso));
         ASSERT_TRUE(parsed) << parsed.error();
         build_id_ = biwa::ToHex(parsed->build_id);
-        Write(work_ / "manifest.json", R"({"format": 1, "title_id": "0100000000010000"})");
+        Write(work_ / "manifest.json", R"({"format": 1, "title_id": "0100000000010000", "title": null})");
         WritePort("");
         Write(port_ / "hooks" / "hooks.c",
               "#include \"biwa/a64/lifted.h\"\n\n"
@@ -172,8 +172,8 @@ TEST_F(BuildTest, LinksTheGameExecutable) {
                                 PathText(work_ / "build") + "\n"))
         << r.out;
     EXPECT_TRUE(Read(work_ / "gen" / "main.c")
-                    .contains("int main(int argc, char** argv) { return biwa_run_game(argc, argv, &(const "
-                              "BiwaGame)BIWA_GAME); }\n"));
+                    .contains("int main(int argc, char** argv) {\n    return biwa_run_game(argc, argv, &(const "
+                              "BiwaGame)BIWA_GAME, \"\");\n}\n"));
     const std::string ninja = Read(work_ / "build" / "build.ninja");
     // The runtime's link line for Ninja's folder: a library with no folder is beside the link file.
     const std::u8string generic = (work_ / "two.a").generic_u8string();
@@ -205,6 +205,15 @@ TEST_F(BuildTest, LinksTheGameExecutable) {
         << ninja;
     EXPECT_TRUE(ninja.contains("lifted_debug_flags = " + std::string(kLineFlags) + "\n")) << ninja;
     EXPECT_TRUE(ninja.contains("$cc -std=gnu17 $hook_flags $arch_flags $debug_flags")) << ninja;
+
+    // The game's name, for its window, from the manifest.
+    Write(work_ / "manifest.json",
+          R"({"format": 1, "title_id": "0100000000010000", "title": {"name": "A \"Game\" \u00e9"}})");
+    ASSERT_EQ(RunBiwa({"build", "--no-ninja", "--runtime", PathText(work_ / "runtime.rsp"), PathText(port_.path()),
+                       PathText(work_.path())})
+                  .code,
+              0);
+    EXPECT_TRUE(Read(work_ / "gen" / "main.c").contains("BIWA_GAME, \"A \\\"Game\\\" \u00e9\");"));
 
     // Another CPU's flags in place of the runtime's (a test host of another architecture).
     ASSERT_EQ(RunBiwa({"build", "--no-ninja", "--arch-flags", "-mcpu=cortex_a76", PathText(port_.path()),
