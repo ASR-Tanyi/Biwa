@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
@@ -119,6 +120,17 @@ struct ProcessInfo {
 
 class Thread;
 
+// How often a thread's last waits (of one kind) were short, one of a few ending about when a host
+// thread that slept would be awake again: whether the next is worth spinning for.
+class ShortWaits {
+   public:
+    void Add(bool was_short) { share_ += ((was_short ? 1.0F : 0.0F) - share_) / 8.0F; }
+    [[nodiscard]] bool Likely() const { return share_ >= 0.25F; }
+
+   private:
+    float share_ = 0.0F;  // the newer the more, about the last eight
+};
+
 // What svcWaitSynchronization waits for: threads (signaled once they exit) and readable events.
 // Its state and its waiters are the kernel's, under its lock.
 class SyncObject : public KernelObject {
@@ -162,8 +174,13 @@ class Thread : public SyncObject {
     bool arbiter_waiting = false;
     std::uint64_t arbiter_address = 0;
 
-    // svcWaitSynchronization's state.
+    // What ends any of its waits, and the same for one that has not gone to sleep yet but spins,
+    // without the kernel's lock: whether it was woken since the wait began.
     std::condition_variable wake;
+    std::atomic<bool> woken = false;
+    enum class WaitKind : std::uint8_t { kObjects, kMutex, kCondition, kAddress };
+    std::array<ShortWaits, 4> short_waits{};  // of each kind
+    // svcWaitSynchronization's state.
     SyncObject* synced = nullptr;  // the object that ended its wait
     bool waiting = false;          // in svcWaitSynchronization, so svcCancelSynchronization ends it
     bool cancelled = false;        // svcCancelSynchronization ended its wait

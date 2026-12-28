@@ -93,25 +93,79 @@ void WakeUp(Thread& waiter) {
         waiter.signaller_signalled = by != nullptr ? by->signalled : std::chrono::steady_clock::time_point{};
         waiter.signaller_ran = by != nullptr ? by->ran : std::chrono::steady_clock::time_point{};
     }
+    waiter.woken.store(true, std::memory_order_release);
     waiter.wake.notify_one();
 }
 
+void Pause() {
+#if defined(__x86_64__)
+    __builtin_ia32_pause();
+#else
+    std::this_thread::yield();
+#endif
+}
+
+// How long a wait may be to count as short, and a thread to spin for its end. A host thread that
+// sleeps runs again some 10 us after its signal, more on a core that slept too, and the signaller
+// takes a few to wake it: with a retail game's hundreds of waits a frame, most of a guest mutex held for
+// a moment or of jobs handed from thread to thread, that adds up to milliseconds of it.
+constexpr std::chrono::microseconds kShortWait{100};
+std::atomic<int> g_spinning{0};
+
+// Spins, without the kernel's lock, until `self` is woken or `until`, unless enough threads do.
+void Spin(const Thread& self, std::unique_lock<std::mutex>& lock, std::chrono::steady_clock::time_point until) {
+    // Not all at once: the others have work for the host's cores.
+    static const int most = std::max(1, static_cast<int>(std::thread::hardware_concurrency() / 3));
+    if (g_spinning.fetch_add(1, std::memory_order_relaxed) < most) {
+        lock.unlock();
+        const auto woken = [&] { return self.woken.load(std::memory_order_acquire); };
+        constexpr int kPausesPerLook = 16;  // at the clock
+        for (int pauses = 0; !woken(); ++pauses) {
+            if (pauses % kPausesPerLook == 0 && std::chrono::steady_clock::now() >= until) {
+                break;
+            }
+            Pause();
+        }
+        // The thread that woke this one lets go of the lock in a moment.
+        constexpr int kTries = 64;
+        for (int tries = 0; tries < kTries && !lock.try_lock(); ++tries) {
+            Pause();
+        }
+        if (!lock.owns_lock()) {
+            lock.lock();
+        }
+    }
+    g_spinning.fetch_sub(1, std::memory_order_relaxed);
+}
+
 // This thread waits, letting go of the kernel's lock, until `ended` (which goes with a WakeUp) or for
-// `timeout` ns (less than 0: for good). For --stats, tells where the time went.
+// `timeout` ns (less than 0: for good): spinning at first, if its waits of this kind tend to be short.
+// For --stats, tells where the time went.
 template <class Ended>
-void Block(Thread& self, std::unique_lock<std::mutex>& lock, std::int64_t timeout, const Ended& ended) {
+void Block(Thread& self, Thread::WaitKind kind, std::unique_lock<std::mutex>& lock, std::int64_t timeout,
+           const Ended& ended) {
     using Clock = std::chrono::steady_clock;
-    const bool told = CallTimes::Get().on();
-    const Clock::time_point began = told ? Clock::now() : Clock::time_point{};
+    const Clock::time_point began = Clock::now();
+    ShortWaits& short_waits = self.short_waits.at(static_cast<std::size_t>(kind));
+    self.woken.store(false, std::memory_order_relaxed);
+    if (short_waits.Likely()) {
+        const Clock::duration most = timeout < 0
+                                         ? Clock::duration(kShortWait)
+                                         : std::min<Clock::duration>(std::chrono::nanoseconds(timeout), kShortWait);
+        Spin(self, lock, began + most);
+    }
     if (timeout < 0) {
         self.wake.wait(lock, ended);
     } else {
-        self.wake.wait_for(lock, std::chrono::nanoseconds(timeout), ended);
+        const Clock::duration waited = Clock::now() - began;
+        self.wake.wait_for(lock, std::max<Clock::duration>(std::chrono::nanoseconds(timeout) - waited, {}), ended);
     }
-    if (!told) {
+    const Clock::time_point now = Clock::now();
+    short_waits.Add(now - began <= kShortWait);
+    if (!CallTimes::Get().on()) {
         return;
     }
-    self.ran = Clock::now();
+    self.ran = now;
     Waited waited;
     if (!ended()) {
         self.signalled = began + std::chrono::nanoseconds(timeout);
@@ -561,7 +615,7 @@ void Kernel::WaitSynchronization(BiwaCpu& c) {
     self->cancelled = false;
     self->waiting = true;
     const auto woken = [&] { return self->synced != nullptr || self->cancelled; };
-    Block(*self, lock, timeout, woken);
+    Block(*self, Thread::WaitKind::kObjects, lock, timeout, woken);
     self->waiting = false;
     for (const std::shared_ptr<SyncObject>& object : objects) {
         std::erase(object->waiters, self.get());
@@ -640,7 +694,7 @@ void Kernel::ArbitrateLock(BiwaCpu& c) {
     self->lock_tag = tag;
     self->lock_done = false;
     AddLockWaiter(*owner, *self);
-    Block(*self, lock, -1, [&] { return self->lock_done; });
+    Block(*self, Thread::WaitKind::kMutex, lock, -1, [&] { return self->lock_done; });
     c.x[0] = self->lock_result;
 }
 
@@ -717,7 +771,7 @@ void Kernel::WaitProcessWideKeyAtomic(BiwaCpu& c) {
     });
     condition_waiters_.insert(after, self.get());
     const auto ended = [&] { return self->lock_done; };
-    Block(*self, lock, timeout, ended);
+    Block(*self, Thread::WaitKind::kCondition, lock, timeout, ended);
     if (self->lock_done) {
         c.x[0] = self->lock_result;
         return;
@@ -858,7 +912,7 @@ void Kernel::WaitForAddress(BiwaCpu& c) {
     self->arbiter_address = address;
     self->lock_done = false;
     const auto ended = [&] { return self->lock_done; };
-    Block(*self, lock, timeout, ended);
+    Block(*self, Thread::WaitKind::kAddress, lock, timeout, ended);
     if (!self->lock_done) {
         std::erase(arbiter_waiters_, self.get());
         self->arbiter_waiting = false;

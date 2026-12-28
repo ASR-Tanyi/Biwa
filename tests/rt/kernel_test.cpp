@@ -411,6 +411,25 @@ TEST_F(KernelTest, TellsWhereAWaitWent) {
     biwa::rt::InstallKernel(nullptr);
 }
 
+// A thread spins for the end of its waits only while some of the last were short.
+TEST(ShortWaitsTest, FollowsTheLastWaits) {
+    biwa::rt::ShortWaits waits;
+    EXPECT_FALSE(waits.Likely());
+    waits.Add(true);
+    EXPECT_FALSE(waits.Likely());  // one is not many
+    waits.Add(true);
+    waits.Add(true);
+    EXPECT_TRUE(waits.Likely());
+    for (int i = 0; i < 16; ++i) {
+        waits.Add(false);
+    }
+    EXPECT_FALSE(waits.Likely());
+    for (int i = 0; i < 40; ++i) {
+        waits.Add(i % 3 == 0);
+    }
+    EXPECT_TRUE(waits.Likely());  // one of three
+}
+
 // The writable handle (the event) is made first, then the readable one, as Horizon makes them.
 TEST_F(KernelTest, CreatesEventsWithTheirWritableHandleFirst) {
     BiwaCpu c{};
