@@ -360,6 +360,7 @@ class StatsReporter {
                 return static_cast<double>(after - earlier) / frames;
             };
             line += presents_now.frame_parts.Text(frames);
+            line += presents_now.frame_parts.WaitText(frames);
             line += std::format(
                 "; GPU busy {:.0f} ms/s (and {:.0f} waiting for the window's image), recording {:.0f} ms/s, hashing "
                 "textures {:.0f} ms/s ({:.0f} MB/s, and {:.0f} MB/s in constant pools not hashed), {} of them changed; "

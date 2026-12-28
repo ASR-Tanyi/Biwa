@@ -168,6 +168,14 @@ class Thread : public SyncObject {
     bool waiting = false;          // in svcWaitSynchronization, so svcCancelSynchronization ends it
     bool cancelled = false;        // svcCancelSynchronization ended its wait
     bool cancel_pending = false;   // svcCancelSynchronization came while it was not waiting
+
+    // For --stats (Waited): the signal or the time that ended its last wait, and when it ran again;
+    // of a signal, the guest thread that gave it (its id; 0: none) and these two of that thread's.
+    std::chrono::steady_clock::time_point signalled{};
+    std::chrono::steady_clock::time_point ran{};
+    std::uint64_t signaller = 0;
+    std::chrono::steady_clock::time_point signaller_signalled{};
+    std::chrono::steady_clock::time_point signaller_ran{};
 };
 
 // An event's readable end (Horizon's KReadableEvent): what threads wait for. Manual reset: waking

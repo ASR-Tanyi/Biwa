@@ -28,6 +28,7 @@
 #include "biwa/rt/dispatch.h"
 #include "biwa/rt/ipc.h"
 #include "biwa/rt/report.h"
+#include "call_times.h"
 
 namespace biwa::rt {
 namespace {
@@ -81,6 +82,48 @@ std::int32_t Signed(std::uint64_t value) { return static_cast<std::int32_t>(stat
 
 [[noreturn]] void StopForInfo(const BiwaCpu& c, std::uint32_t type) {
     throw GuestStop(GuestStop::Kind::kInfo, type, c.pc);
+}
+
+// Wakes a thread whose wait is over (under the kernel's lock).
+void WakeUp(Thread& waiter) {
+    if (CallTimes::Get().on()) {
+        waiter.signalled = std::chrono::steady_clock::now();
+        const Thread* const by = t_current.get();
+        waiter.signaller = by != nullptr ? by->id : 0;
+        waiter.signaller_signalled = by != nullptr ? by->signalled : std::chrono::steady_clock::time_point{};
+        waiter.signaller_ran = by != nullptr ? by->ran : std::chrono::steady_clock::time_point{};
+    }
+    waiter.wake.notify_one();
+}
+
+// This thread waits, letting go of the kernel's lock, until `ended` (which goes with a WakeUp) or for
+// `timeout` ns (less than 0: for good). For --stats, tells where the time went.
+template <class Ended>
+void Block(Thread& self, std::unique_lock<std::mutex>& lock, std::int64_t timeout, const Ended& ended) {
+    using Clock = std::chrono::steady_clock;
+    const bool told = CallTimes::Get().on();
+    const Clock::time_point began = told ? Clock::now() : Clock::time_point{};
+    if (timeout < 0) {
+        self.wake.wait(lock, ended);
+    } else {
+        self.wake.wait_for(lock, std::chrono::nanoseconds(timeout), ended);
+    }
+    if (!told) {
+        return;
+    }
+    self.ran = Clock::now();
+    Waited waited;
+    if (!ended()) {
+        self.signalled = began + std::chrono::nanoseconds(timeout);
+        waited = {
+            .timed = static_cast<std::uint64_t>(timeout), .late = Waited::Ns(self.ran - self.signalled), .times = 1};
+    } else {
+        waited = self.signaller != 0 ? Waited::Until(self.signalled, began, self.signaller, self.signaller_signalled,
+                                                     self.signaller_ran)
+                                     : Waited{.biwa = Waited::Ns(self.signalled - began), .signals = 1};
+        waited.woken = Waited::Ns(self.ran - self.signalled);
+    }
+    CallTimes::Wait(waited);
 }
 
 }  // namespace
@@ -370,7 +413,7 @@ void Kernel::Notify(SyncObject& object) {
     for (Thread* const waiter : object.waiters) {
         if (waiter->synced == nullptr && !waiter->cancelled) {
             waiter->synced = &object;
-            waiter->wake.notify_one();
+            WakeUp(*waiter);
         }
     }
 }
@@ -518,11 +561,7 @@ void Kernel::WaitSynchronization(BiwaCpu& c) {
     self->cancelled = false;
     self->waiting = true;
     const auto woken = [&] { return self->synced != nullptr || self->cancelled; };
-    if (timeout < 0) {
-        self->wake.wait(lock, woken);
-    } else {
-        self->wake.wait_for(lock, std::chrono::nanoseconds(timeout), woken);
-    }
+    Block(*self, lock, timeout, woken);
     self->waiting = false;
     for (const std::shared_ptr<SyncObject>& object : objects) {
         std::erase(object->waiters, self.get());
@@ -567,7 +606,7 @@ Thread* Kernel::TakeLockWaiter(Thread& owner, std::uint64_t address, bool& more)
 void Kernel::EndLockWait(Thread& thread, std::uint32_t result) {
     thread.lock_done = true;
     thread.lock_result = result;
-    thread.wake.notify_one();
+    WakeUp(thread);
 }
 
 void Kernel::ArbitrateLock(BiwaCpu& c) {
@@ -601,7 +640,7 @@ void Kernel::ArbitrateLock(BiwaCpu& c) {
     self->lock_tag = tag;
     self->lock_done = false;
     AddLockWaiter(*owner, *self);
-    self->wake.wait(lock, [&] { return self->lock_done; });
+    Block(*self, lock, -1, [&] { return self->lock_done; });
     c.x[0] = self->lock_result;
 }
 
@@ -678,11 +717,7 @@ void Kernel::WaitProcessWideKeyAtomic(BiwaCpu& c) {
     });
     condition_waiters_.insert(after, self.get());
     const auto ended = [&] { return self->lock_done; };
-    if (timeout < 0) {
-        self->wake.wait(lock, ended);
-    } else {
-        self->wake.wait_for(lock, std::chrono::nanoseconds(timeout), ended);
-    }
+    Block(*self, lock, timeout, ended);
     if (self->lock_done) {
         c.x[0] = self->lock_result;
         return;
@@ -823,11 +858,7 @@ void Kernel::WaitForAddress(BiwaCpu& c) {
     self->arbiter_address = address;
     self->lock_done = false;
     const auto ended = [&] { return self->lock_done; };
-    if (timeout < 0) {
-        self->wake.wait(lock, ended);
-    } else {
-        self->wake.wait_for(lock, std::chrono::nanoseconds(timeout), ended);
-    }
+    Block(*self, lock, timeout, ended);
     if (!self->lock_done) {
         std::erase(arbiter_waiters_, self.get());
         self->arbiter_waiting = false;
@@ -893,7 +924,7 @@ void Kernel::CancelSynchronization(BiwaCpu& c) {
     const std::scoped_lock lock(mutex_);
     if (thread->waiting && thread->synced == nullptr) {
         thread->cancelled = true;
-        thread->wake.notify_one();
+        WakeUp(*thread);
     } else {
         thread->cancel_pending = true;
     }
@@ -913,7 +944,16 @@ std::uint32_t Kernel::RunningThreads() const {
 void Kernel::SleepThread(BiwaCpu& c) {
     const auto nanoseconds = static_cast<std::int64_t>(c.x[0]);
     if (nanoseconds > 0) {
+        const bool told = CallTimes::Get().on() && t_current != nullptr;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::nanoseconds(nanoseconds);
         std::this_thread::sleep_for(std::chrono::nanoseconds(nanoseconds));
+        if (told) {
+            const auto now = std::chrono::steady_clock::now();
+            CallTimes::Wait(
+                {.timed = static_cast<std::uint64_t>(nanoseconds), .late = Waited::Ns(now - until), .times = 1});
+            t_current->signalled = until;  // no one signals a thread that is not in Block
+            t_current->ran = now;
+        }
     } else if (nanoseconds >= -2) {
         std::this_thread::yield();
     }

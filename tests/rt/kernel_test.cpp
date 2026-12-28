@@ -7,15 +7,19 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string_view>
 #include <vector>
 
 #include "biwa/a64/a64_sem.h"
 #include "biwa/a64/lifted.h"
 #include "biwa/rt/address_space.h"
 #include "biwa/rt/dispatch.h"
+#include "call_times.h"
 
 namespace {
 
@@ -330,6 +334,80 @@ TEST_F(KernelTest, CreatesAndStartsThreads) {
     kernel_.WaitForThreads();
     EXPECT_EQ(sem_read(thread->thread_local_region + 0x118, 8), 0x1234U);
     EXPECT_EQ(thread->state, biwa::rt::Thread::State::kExited);
+    biwa::rt::InstallKernel(nullptr);
+}
+
+// Where --stats' waits went: a thread's until another had slept, woken and signalled, and one until
+// its time.
+TEST_F(KernelTest, TellsWhereAWaitWent) {
+    constexpr std::uint64_t kSleep = 100'000'000;  // ns
+    const std::uint64_t entry = kHeapRegion.base + 0x800;
+    const std::array<std::uint32_t, 7> code = {0xAA0003F3,   // mov x19, x0: the event
+                                               0xD29C2000,   // movz x0, #0xE100
+                                               0xF2A0BEA0,   // movk x0, #0x5F5, lsl #16: 100 ms
+                                               0xD4000161,   // svc #0xB: SleepThread
+                                               0xAA1303E0,   // mov x0, x19
+                                               0xD4000221,   // svc #0x11: SignalEvent
+                                               0xD4000141};  // svc #0xA: ExitThread
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        sem_write(entry + (4 * i), 4, code.at(i));
+    }
+    biwa::rt::CallTimes& times = biwa::rt::CallTimes::Get();
+    times.Start();
+    biwa::rt::InstallKernel(&kernel_);
+    BiwaCpu c{};
+    ASSERT_TRUE(kernel_.StartMainThread(entry, c));
+    rt_svc(&c, 0x45);  // CreateEvent
+    const std::uint64_t event = c.x[1];
+    const std::uint64_t readable = c.x[2];
+    c.x[1] = entry;
+    c.x[2] = event;
+    c.x[3] = kHeapRegion.base + 0x1000;
+    c.x[4] = 44;
+    c.x[5] = 0;
+    rt_svc(&c, 0x08);
+    const std::uint64_t handle = c.x[1];
+    const std::shared_ptr<biwa::rt::Thread> thread =
+        kernel_.handles().Get<biwa::rt::Thread>(static_cast<std::uint32_t>(handle));
+    ASSERT_NE(thread, nullptr);
+    c.x[0] = handle;
+    rt_svc(&c, 0x09);
+    const std::uint64_t handles = kHeapRegion.base;
+    const auto wait = [&](std::int64_t timeout) {
+        sem_write(handles, 4, readable);
+        c.x[1] = handles;
+        c.x[2] = 1;
+        c.x[3] = static_cast<std::uint64_t>(timeout);
+        rt_svc(&c, 0x18);
+        return c.x[0];
+    };
+    times.Take();
+    EXPECT_EQ(wait(-1), biwa::rt::kResultSuccess);
+    kernel_.WaitForThreads();
+    biwa::rt::CallTimes::Taken taken = times.Take();
+    const auto call = [&](std::string_view name) {
+        const auto found = std::ranges::find(taken.calls, name, &biwa::rt::CallTimes::Call::name);
+        return found == taken.calls.end() ? biwa::rt::CallTimes::Call{} : *found;
+    };
+    const biwa::rt::CallTimes::Call waited = call("WaitSynchronization");
+    EXPECT_EQ(waited.waited.signals, 1U);
+    EXPECT_EQ(waited.waited.by, thread->id);
+    EXPECT_GT(waited.waited.behind, 0U);  // it slept
+    EXPECT_LE(waited.waited.behind + waited.waited.starting + waited.waited.working + waited.waited.woken, waited.ns);
+    const biwa::rt::CallTimes::Call slept = call("SleepThread");
+    EXPECT_EQ(slept.waited.timed, kSleep);
+    EXPECT_EQ(slept.waited.times, 1U);
+    ASSERT_EQ(taken.workers.size(), 1U);
+    EXPECT_EQ(taken.workers.front().worker, thread->id);
+    EXPECT_EQ(taken.workers.front().ns, waited.waited.working);
+
+    c.x[0] = readable;
+    rt_svc(&c, 0x12);  // ClearEvent
+    EXPECT_EQ(wait(2'000'000), biwa::rt::kResultTimedOut);
+    taken = times.Take();
+    EXPECT_EQ(call("WaitSynchronization").waited.timed, 2'000'000U);
+    EXPECT_EQ(call("WaitSynchronization").waited.times, 1U);
+    EXPECT_EQ(call("WaitSynchronization").waited.signals, 0U);
     biwa::rt::InstallKernel(nullptr);
 }
 

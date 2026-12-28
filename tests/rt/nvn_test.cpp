@@ -3006,6 +3006,61 @@ TEST(SlowFrameTest, AddsUpTheFramesParts) {
               "other SVCs 1.0, presenting 4.0");
 }
 
+// A wait's parts, from when the thread that ended it was signalled and ran itself.
+TEST(WaitedTest, TellsAThreadAtWorkFromOneThatWakesUp) {
+    using biwa::rt::Waited;
+    using std::chrono::microseconds;
+    const Waited::Clock::time_point zero{std::chrono::seconds(10)};
+    const auto until = [&](int began, int signalled, int ran) {
+        return Waited::Until(zero + microseconds(1000), zero + microseconds(began), 7, zero + microseconds(signalled),
+                             zero + microseconds(ran));
+    };
+    // Signalled at 300, ran at 450, signalled this one at 1000.
+    const Waited chain = until(100, 300, 450);
+    EXPECT_EQ(chain.behind, 200'000U);
+    EXPECT_EQ(chain.starting, 150'000U);
+    EXPECT_EQ(chain.working, 550'000U);
+    EXPECT_EQ(chain.signals, 1U);
+    EXPECT_EQ(chain.by, 7U);
+    // Signalled before the wait began, and running only then; at work all along; it never waited.
+    const Waited waking = until(400, 300, 450);
+    EXPECT_EQ(waking.behind, 0U);
+    EXPECT_EQ(waking.starting, 50'000U);
+    EXPECT_EQ(waking.working, 550'000U);
+    EXPECT_EQ(until(600, 300, 450).working, 400'000U);
+    EXPECT_EQ(Waited::Until(zero + microseconds(1000), zero, 7, {}, {}).working, 1'000'000U);
+}
+
+// Where a frame's waiting went, from those waits.
+TEST(SlowFrameTest, TellsWhatItWaitedFor) {
+    using biwa::rt::Waited;
+    using std::chrono::milliseconds;
+    biwa::rt::CallTimes times;
+    times.Add("WaitProcessWideKeyAtomic", milliseconds(6),
+              Waited{.working = 3'000'000,
+                     .starting = 1'000'000,
+                     .behind = 1'500'000,
+                     .woken = 500'000,
+                     .signals = 2,
+                     .by = 12});
+    times.Add("WaitSynchronization", milliseconds(4),
+              Waited{.working = 1'000'000, .timed = 2'000'000, .late = 1'000'000, .signals = 1, .times = 1, .by = 9});
+    times.Add("nvnWindowAcquireTexture", milliseconds(5), Waited{.timed = 4'000'000, .late = 1'000'000, .times = 1});
+    std::thread([&] {
+        times.Add("ArbitrateLock", milliseconds(9), Waited{.working = 8'000'000, .woken = 100'000, .signals = 1});
+    }).join();
+    nvn::FrameParts parts;
+    parts.Add(milliseconds(32), milliseconds(0), times.Take(), std::this_thread::get_id());
+    EXPECT_EQ(
+        parts.WaitText(2),
+        "; that waiting, in ms: for a thread at work 2.00, for one signalled but not awake yet 0.50, for one that "
+        "waited in turn 0.75, for Biwa's own threads 0.00, for a time 1.00, then to wake up after a signal 0.25, "
+        "after a time 0.50; by call: WaitProcessWideKeyAtomic 3.00 (1.0 waits) WaitSynchronization 2.00 (1.0 "
+        "waits); at work: thread 12 1.50 thread 9 0.50; every thread's waking up: 2 times a frame after a "
+        "signal, 150 us each, and 0 after a time, 1000 us each; 0.50 ms late for the vsync");
+    EXPECT_TRUE(times.Take().workers.empty());
+}
+
 // The window's title: a game that asks for 30 frames a second is not slow at 30.
 TEST(LiveTextTest, TellsTheFramesOfThoseAskedFor) {
     EXPECT_EQ(nvn::LiveText({0, 43, 0, 0}, 1.0, 765'400'000), "43 of 60 fps, GPU 17.8 ms a frame");

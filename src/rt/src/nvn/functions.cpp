@@ -1537,8 +1537,11 @@ std::int32_t WindowAcquireTexture(Nvn& nvn, Address window, Address sync, Addres
     }
     if (const auto now = std::chrono::steady_clock::now(); shown > now) {
         std::this_thread::sleep_until(shown);  // without the lock: other threads go on
-        state.vsync_sleep_ns += static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - now).count());
+        const auto woke = std::chrono::steady_clock::now();
+        state.vsync_sleep_ns += Waited::Ns(woke - now);
+        if (CallTimes::Get().on()) {
+            CallTimes::Wait({.timed = Waited::Ns(shown - now), .late = Waited::Ns(woke - shown), .times = 1});
+        }
     }
     const Lock lock(state.mutex);
     Window& acquired = state.Get<Window>(Kind::kWindow, window, kFunction);
