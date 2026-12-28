@@ -100,10 +100,13 @@ class Device {
     [[nodiscard]] std::uint64_t uniform_alignment() const;
     [[nodiscard]] const FloatControls& float_controls() const;
 
-    // Makes a pool's memory the device's where it can (as the first submission that names the pool
-    // would, in the middle of a frame): a driver takes some 20 ms for each. For a pool that nothing
-    // else uses yet; takes no lock, so other threads submit meanwhile.
-    void ImportAhead(Pool& pool) const;
+    // Makes `block`, the page-aligned memory the pool lies in, the device's where it can, once for
+    // all the pools in it, and the pool a part of it. A driver takes some 15 ms to import memory,
+    // however little: without this a pool's is imported by itself at the first submission that names
+    // the pool, in the middle of a frame. The block stays the device's until the device and the
+    // pools in it are gone: its pages must stay the same until then (rt::HoldHeap). For a pool that
+    // nothing else uses yet; does not take the device's lock, so other threads submit meanwhile.
+    void ImportAhead(Pool& pool, std::span<std::byte> block) const;
 
     // Runs `lists`, in order, after everything submitted before, and gives the submission's number
     // (from 1). Each pool the lists name is copied into the GPU's buffer for it first. Commands the

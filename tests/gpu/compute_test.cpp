@@ -53,6 +53,7 @@ class ComputeTest : public ::testing::Test {
             GTEST_SKIP() << made.error();
         }
         device_ = std::move(*made);
+        device_->ImportAhead(*pool_, memory_.block());
         const std::vector<std::byte> code =
             StageBytes(0, 0, {MovCbuf(0, 0, 0x310), MovCbuf(1, 0, 0x314), Ldg(2, 0, 0), Stg(2, 0, 4), kExit});
         const biwa::Result<biwa::shader::Translated> translated = biwa::shader::Translate(

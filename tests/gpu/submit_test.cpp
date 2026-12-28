@@ -55,6 +55,7 @@ class SubmitTest : public ::testing::Test {
             GTEST_SKIP() << made.error();
         }
         device_ = std::move(*made);
+        device_->ImportAhead(*pool_, memory_.block());
     }
 
     static std::shared_ptr<const CommandList> List(std::vector<biwa::gpu::Command> commands) {

@@ -159,6 +159,10 @@ struct PoolBacking final : Backing {
     bool reused = false;         // a staging buffer other submissions fill in turn (Impl::free_staging)
     bool imported = false;       // the pool's own memory: `mapped` is its storage, and nothing is copied
     std::uint64_t last_use = 0;  // the last submission that named it
+    // For a pool in a block of memory imported whole (Device::ImportAhead): the block, whose buffer
+    // `buffer` is, and where in it the pool's bytes begin.
+    std::shared_ptr<const PoolBacking> block;
+    std::uint64_t base = 0;
     ~PoolBacking() override;
 };
 
@@ -343,6 +347,10 @@ struct Device::Impl {
     static constexpr std::uint64_t kStagingSize = std::uint64_t{16} * 1024 * 1024;
     static constexpr std::size_t kFreeStaging = 4;
     std::vector<std::unique_ptr<PoolBacking>> free_staging;
+    // The blocks of the game's memory imported whole, by where they begin (null: the device refused
+    // it), and what guards them: not the device's lock, which a submission holds as it is recorded.
+    std::mutex blocks_mutex;
+    std::map<const std::byte*, std::shared_ptr<const PoolBacking>> blocks;
     // Threads that untile and decode textures as a submission is recorded, and the last decoded.
     std::unique_ptr<Workers> workers;
     DecodedTextures decoded{std::uint64_t{256} * 1024 * 1024};

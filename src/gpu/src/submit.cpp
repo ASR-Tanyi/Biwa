@@ -319,10 +319,9 @@ constexpr VkBufferUsageFlags kPoolBufferUsage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT
                                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                                 VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
 
-// The pool's memory as the device's (VK_EXT_external_memory_host), if the device imports host
-// memory and the pool's is aligned as it needs; none if not, or if the device refuses it.
-std::unique_ptr<PoolBacking> ImportPool(const std::shared_ptr<Core>& core, const Pool& pool) {
-    const std::span<std::byte> storage = pool.storage();
+// The game's memory as the device's (VK_EXT_external_memory_host), if the device imports host
+// memory and this is aligned as it needs; none if not, or if the device refuses it.
+std::unique_ptr<PoolBacking> Import(const std::shared_ptr<Core>& core, std::span<std::byte> storage) {
     const VkDeviceSize alignment = core->host_import_alignment;
     if (alignment == 0 || storage.empty() || std::bit_cast<std::uintptr_t>(storage.data()) % alignment != 0 ||
         storage.size() % alignment != 0) {
@@ -434,7 +433,7 @@ Result<PoolBacking*> BufferOf(const std::shared_ptr<Core>& core, Pool& pool) {
         return backing;
     }
     const Timed timed(core->live.make_ns);
-    if (std::unique_ptr<PoolBacking> imported = ImportPool(core, pool)) {
+    if (std::unique_ptr<PoolBacking> imported = Import(core, pool.storage())) {
         PoolBacking* const made = imported.get();
         pool.backing = std::move(imported);
         return made;
@@ -845,9 +844,9 @@ class Translator {
         }
         if (rendering_) {
             Hold({.pool = update.pool.get(), .offset = update.offset},
-                 {.buffer = (*buffer)->buffer, .data = update.data});
+                 {.buffer = (*buffer)->buffer, .base = (*buffer)->base, .data = update.data});
         } else {
-            Update((*buffer)->buffer, update.offset, update.data);
+            Update((*buffer)->buffer, (*buffer)->base + update.offset, update.data);
         }
         WritesBack({.pool = update.pool, .offset = update.offset, .size = size});
         return {};
@@ -881,6 +880,7 @@ class Translator {
     };
     struct Held {
         VkBuffer buffer = VK_NULL_HANDLE;
+        std::uint64_t base = 0;           // where in it the pool's bytes begin
         std::span<const std::byte> data;  // the command's, which the submission's lists keep
     };
     using HeldUpdates = std::map<Place, Held>;
@@ -902,13 +902,16 @@ class Translator {
             const auto [earlier, held] = *at;
             at = held_.erase(at);
             if (earlier.offset < place.offset) {
-                held_.emplace(earlier,
-                              Held{.buffer = held.buffer, .data = held.data.first(place.offset - earlier.offset)});
+                held_.emplace(earlier, Held{.buffer = held.buffer,
+                                            .base = held.base,
+                                            .data = held.data.first(place.offset - earlier.offset)});
             }
             if (earlier.offset + held.data.size() > end) {
                 at = held_
                          .emplace(Place{.pool = place.pool, .offset = end},
-                                  Held{.buffer = held.buffer, .data = held.data.subspan(end - earlier.offset)})
+                                  Held{.buffer = held.buffer,
+                                       .base = held.base,
+                                       .data = held.data.subspan(end - earlier.offset)})
                          .first;
             }
         }
@@ -965,7 +968,7 @@ class Translator {
         }
         versions_used_ = at + size;
         return Room{.bytes = std::span((*buffer)->mapped + at, size),
-                    .where = {.buffer = (*buffer)->buffer, .offset = at, .range = size}};
+                    .where = {.buffer = (*buffer)->buffer, .offset = (*buffer)->base + at, .range = size}};
     }
 
     // The pools' memory is the host's, which a GPU with memory of its own reaches over its bus: a
@@ -1116,7 +1119,7 @@ class Translator {
         if (!buffer) {
             return std::unexpected(std::move(buffer).error());
         }
-        return VkDescriptorBufferInfo{.buffer = (*buffer)->buffer, .offset = offset, .range = size};
+        return VkDescriptorBufferInfo{.buffer = (*buffer)->buffer, .offset = (*buffer)->base + offset, .range = size};
     }
 
     Status Do(const ClearTexture& clear, int /*depth*/) {
@@ -1390,7 +1393,7 @@ class Translator {
         regions.reserve(rows);
         for (std::uint32_t row = 0; row < rows; ++row) {
             const std::uint32_t y = copy.bottom_up ? copy.y + copy.height - 1 - row : copy.y;
-            regions.push_back({.bufferOffset = copy.offset + (std::uint64_t{row} * pitch),
+            regions.push_back({.bufferOffset = (*buffer)->base + copy.offset + (std::uint64_t{row} * pitch),
                                .bufferRowLength = copy.row_length,
                                .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
                                                     .mipLevel = copy.level,
@@ -1442,7 +1445,7 @@ class Translator {
         Transition(**image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         Written(**image);
         const VkBufferImageCopy region{
-            .bufferOffset = copy.offset,
+            .bufferOffset = (*buffer)->base + copy.offset,
             .bufferRowLength = copy.row_length,
             .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
                                  .mipLevel = copy.level,
@@ -1724,7 +1727,7 @@ class Translator {
         if (Result<bool> ready = BeginDraw(draw.primitive); !ready || !*ready) {
             return ready ? Status{} : std::unexpected(std::move(ready).error());
         }
-        vk_.vkCmdBindIndexBuffer(commands_, (*buffer)->buffer, draw.offset,
+        vk_.vkCmdBindIndexBuffer(commands_, (*buffer)->buffer, (*buffer)->base + draw.offset,
                                  draw.type == IndexType::kU32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
         vk_.vkCmdDrawIndexed(commands_, draw.count, draw.instances, 0, draw.base_vertex, draw.first_instance);
         ++impl_.stats.draws;
@@ -1765,10 +1768,11 @@ class Translator {
         if (Result<bool> ready = BeginDraw(draw.primitive); !ready || !*ready) {
             return ready ? Status{} : std::unexpected(std::move(ready).error());
         }
-        vk_.vkCmdBindIndexBuffer(commands_, (*buffer)->buffer, draw.offset,
+        vk_.vkCmdBindIndexBuffer(commands_, (*buffer)->buffer, (*buffer)->base + draw.offset,
                                  draw.type == IndexType::kU32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
         static_assert(sizeof(VkDrawIndexedIndirectCommand) == kIndirectDrawBytes);
-        vk_.vkCmdDrawIndexedIndirect(commands_, (*arguments)->buffer, draw.arguments, 1, kIndirectDrawBytes);
+        vk_.vkCmdDrawIndexedIndirect(commands_, (*arguments)->buffer, (*arguments)->base + draw.arguments, 1,
+                                     kIndirectDrawBytes);
         ++impl_.stats.draws;
         return {};
     }
@@ -2437,7 +2441,7 @@ class Translator {
                 }
                 key.vertex.streams.emplace_back(attribute->stream, state.vertex_streams.at(attribute->stream));
                 vertex_buffers.push_back((*buffer)->buffer);
-                vertex_offsets.push_back(bound->offset);
+                vertex_offsets.push_back((*buffer)->base + bound->offset);
             }
         }
         if (Status begun = BeginRendering(descriptors.depth_target); !begun) {
@@ -3203,7 +3207,7 @@ class Translator {
             StorageWritten();
         }
         for (const auto& [place, held] : held_) {
-            Update(held.buffer, place.offset, held.data);
+            Update(held.buffer, held.base + place.offset, held.data);
         }
         if (!held_.empty()) {  // the pools hold them now, and draws read them there
             held_.clear();
@@ -3365,7 +3369,9 @@ PoolBacking::~PoolBacking() {
         --core->live.buffers;
         (imported ? core->live.imported_bytes : core->live.buffer_bytes) -= memory_size;
     }
-    core->vk.vkDestroyBuffer(core->device, buffer, nullptr);
+    if (block == nullptr) {
+        core->vk.vkDestroyBuffer(core->device, buffer, nullptr);
+    }
     core->Free(memory);
     core->Free(host);
 }
@@ -3743,10 +3749,36 @@ Result<std::uint64_t> PresentToSwapchain(Device::Impl& impl, const std::shared_p
 
 }  // namespace
 
-void Device::ImportAhead(Pool& pool) const {
-    if (!pool.backing && !pool.update_only()) {
-        pool.backing = ImportPool(impl_->core, pool);
+void Device::ImportAhead(Pool& pool, std::span<std::byte> block) const {
+    if (pool.backing || pool.update_only()) {
+        return;
     }
+    const std::span<std::byte> storage = pool.storage();
+    const std::uint64_t base =
+        std::bit_cast<std::uintptr_t>(storage.data()) - std::bit_cast<std::uintptr_t>(block.data());
+    if (base > block.size() || storage.size() > block.size() - base) {
+        return;
+    }
+    std::shared_ptr<const PoolBacking> imported;
+    {
+        const std::scoped_lock lock(impl_->blocks_mutex);
+        const auto [at, made] = impl_->blocks.try_emplace(block.data());
+        if (made) {
+            at->second = Import(impl_->core, block);
+        }
+        imported = at->second;
+    }
+    if (imported == nullptr) {
+        return;
+    }
+    auto backing = std::make_unique<PoolBacking>();
+    backing->core = impl_->core;
+    backing->buffer = imported->buffer;
+    backing->mapped = storage.data();
+    backing->imported = true;
+    backing->base = base;
+    backing->block = std::move(imported);
+    pool.backing = std::move(backing);
 }
 
 Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const CommandList>> lists) {

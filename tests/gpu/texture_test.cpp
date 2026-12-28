@@ -89,6 +89,7 @@ class TextureTest : public ::testing::Test {
             GTEST_SKIP() << made.error();
         }
         device_ = std::move(*made);
+        device_->ImportAhead(*pool_, memory_.block());
         // Vertex: position from attribute 0, (u, v) from attribute 1 passed on as generic 0.
         // Fragment: the texture at index 0 (its handle at 0x20), sampled at (u, v).
         const std::vector<std::byte> vertex =
@@ -1275,27 +1276,43 @@ TEST_F(TextureTest, CountsWhatItHolds) {
     EXPECT_TRUE(after.device_memory_budget != 0 || after.device_memory_used == 0);
 }
 
-// A pool imported ahead of the submission that names it, on another thread: the submission makes
-// nothing for it.
-TEST_F(TextureTest, ImportsAPoolAhead) {
+// Pools in one block of memory, imported once ahead of the submissions that name them, on another
+// thread: those make nothing for them, and each reads and writes its own part of the block.
+TEST_F(TextureTest, ImportsABlockOfPoolsAhead) {
     const std::uint64_t before = device_->stats().imported_bytes;
-    const PageMemory memory(0x4000);
-    const auto pool = std::make_shared<Pool>(memory.span());
-    std::thread([&] { device_->ImportAhead(*pool); }).join();
-    const std::uint64_t imported = device_->stats().imported_bytes - before;
-    EXPECT_EQ(imported, pool->backing ? 0x4000U : 0U);  // where the device can
-    const std::uint64_t allocations = device_->host_times().allocations;
-    device_->ImportAhead(*pool);  // once
+    const PageMemory memory(0x8000);
+    const std::span<std::byte> block = memory.span();
+    const auto first = std::make_shared<Pool>(block.subspan(0x1000, 0x2000));
+    const auto second = std::make_shared<Pool>(block.subspan(0x3000, 0x5000));
+    std::thread([&] { device_->ImportAhead(*first, block); }).join();
+    if (!first->backing) {
+        GTEST_SKIP() << "the device does not import host memory";
+    }
+    device_->ImportAhead(*second, block);
+    ASSERT_NE(second->backing, nullptr);
+    const auto past = std::make_shared<Pool>(memory.span().subspan(0x4000));
+    device_->ImportAhead(*past, block.first(0x6000));
+    EXPECT_EQ(past->backing, nullptr);  // it is not in the block
+
+    const auto texture = std::make_shared<Texture>(TextureDesc{.width = 4, .height = 4});
+    for (std::size_t i = 0; i < 64; ++i) {
+        second->storage()[0x100 + i] = static_cast<std::byte>(i);
+    }
     const std::vector<std::byte> bytes(4, std::byte{0x5A});
     const std::vector<std::shared_ptr<const CommandList>> lists = {std::make_shared<const CommandList>(
-        CommandList{.commands = {biwa::gpu::UpdateBuffer{.pool = pool, .offset = 0, .data = bytes}}})};
+        CommandList{.commands = {biwa::gpu::UpdateBuffer{.pool = first, .offset = 0x10, .data = bytes},
+                                 biwa::gpu::CopyBufferToTexture{
+                                     .pool = second, .offset = 0x100, .texture = texture, .width = 4, .height = 4},
+                                 biwa::gpu::CopyTextureToBuffer{
+                                     .texture = texture, .width = 4, .height = 4, .pool = first, .offset = 0x200}}})};
     const biwa::Result<std::uint64_t> number = device_->Submit(lists);
     ASSERT_TRUE(number) << number.error();
     ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
-    EXPECT_EQ(memory.span()[3], std::byte{0x5A});
-    if (imported != 0) {
-        EXPECT_EQ(device_->host_times().allocations, allocations);
-    }
+    EXPECT_EQ(device_->stats().imported_bytes - before, 0x8000U);
+    EXPECT_EQ(block[0x1010], std::byte{0x5A});
+    EXPECT_EQ(block[0x1013], std::byte{0x5A});
+    EXPECT_EQ(block[0x10], std::byte{0});
+    EXPECT_TRUE(std::ranges::equal(block.subspan(0x1200, 64), block.subspan(0x3100, 64)));
 }
 
 // Textures share the driver's allocations of memory: a scene's hundreds take a few.

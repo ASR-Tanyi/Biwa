@@ -70,6 +70,7 @@ class TranslatedDrawTest : public ::testing::Test {
             GTEST_SKIP() << made.error();
         }
         device_ = std::move(*made);
+        device_->ImportAhead(*pool_, memory_.block());
         ASSERT_EQ(kConstants % device_->uniform_alignment(), 0U);
 
         program_ = MakeProgram(2, kConstants);

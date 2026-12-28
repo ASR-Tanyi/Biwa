@@ -3,6 +3,9 @@
 
 #include "biwa/rt/address_space.h"
 
+#include <algorithm>
+#include <array>
+#include <cstring>
 #include <mutex>
 
 #include "biwa/a64/a64_sem.h"
@@ -26,6 +29,10 @@ static_assert(kKernelRegion.end() == kWindow.end());
 std::byte* g_window = nullptr;
 bool g_reserved_before_main = false;
 std::mutex g_mutex;
+// The heap's blocks that are held (HoldHeap), and what keeps pages from going while one is made so.
+std::mutex g_held_mutex;
+std::array<bool, kHeapRegion.size / kHeapBlock> g_held{};
+static_assert(kHeapRegion.base % kHeapBlock == 0);
 
 #ifdef _WIN32
 
@@ -53,6 +60,29 @@ Result<std::byte*> Host(std::uint64_t address, std::uint64_t size) {
         return window;
     }
     return *window + (address - kWindow.base);
+}
+
+// Calls `held` for the parts of the range in blocks of the heap that are held, and `other` for the
+// rest, in order, until one fails; under their mutex.
+template <class Held, class Other>
+Status ByBlock(std::uint64_t address, std::uint64_t size, const Held& held, const Other& other) {
+    const std::uint64_t end = address + size;
+    const auto block_held = [](std::uint64_t at) {
+        return kHeapRegion.Contains(at) && g_held.at((at - kHeapRegion.base) / kHeapBlock);
+    };
+    while (address < end) {
+        const bool here = block_held(address);
+        std::uint64_t next = address;
+        do {
+            next = kHeapRegion.Contains(next) ? (next / kHeapBlock * kHeapBlock) + kHeapBlock
+                   : next < kHeapRegion.base  ? kHeapRegion.base
+                                              : end;
+        } while (next < end && block_held(next) == here);
+        next = std::min(next, end);
+        BIWA_RETURN_IF_ERROR(here ? held(address, next - address) : other(address, next - address));
+        address = next;
+    }
+    return {};
 }
 
 }  // namespace
@@ -102,7 +132,15 @@ Status DecommitGuest(std::uint64_t address, std::uint64_t size) {
     if (!host) {
         return std::unexpected(std::move(host).error());
     }
-    return platform::Decommit(*host, size);
+    const std::scoped_lock lock(g_held_mutex);
+    const auto at = [&](std::uint64_t part) { return *host + (part - address); };
+    return ByBlock(
+        address, size,
+        [&](std::uint64_t part, std::uint64_t length) {
+            std::memset(at(part), 0, length);
+            return Status{};
+        },
+        [&](std::uint64_t part, std::uint64_t length) { return platform::Decommit(at(part), length); });
 }
 
 Status ProtectGuest(std::uint64_t address, std::uint64_t size, platform::Protection protection) {
@@ -110,7 +148,31 @@ Status ProtectGuest(std::uint64_t address, std::uint64_t size, platform::Protect
     if (!host) {
         return std::unexpected(std::move(host).error());
     }
-    return platform::Protect(*host, size, protection);
+    const std::scoped_lock lock(g_held_mutex);
+    return ByBlock(
+        address, size, [](std::uint64_t, std::uint64_t) { return Status{}; },
+        [&](std::uint64_t part, std::uint64_t length) {
+            return platform::Protect(*host + (part - address), length, protection);
+        });
+}
+
+std::optional<Region> HoldHeap(std::uint64_t address, std::uint64_t size) {
+    if (size == 0 || !kHeapRegion.Contains(address, size)) {
+        return std::nullopt;
+    }
+    const Region block{address / kHeapBlock * kHeapBlock, kHeapBlock};
+    if (!block.Contains(address, size)) {
+        return std::nullopt;
+    }
+    const std::scoped_lock lock(g_held_mutex);
+    bool& held = g_held.at((block.base - kHeapRegion.base) / kHeapBlock);
+    if (!held) {
+        if (!CommitGuest(block.base, block.size, platform::Protection::kReadWrite)) {
+            return std::nullopt;
+        }
+        held = true;
+    }
+    return block;
 }
 
 }  // namespace biwa::rt

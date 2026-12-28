@@ -73,6 +73,7 @@ class DrawTest : public ::testing::Test {
             GTEST_SKIP() << made.error();
         }
         device_ = std::move(*made);
+        device_->ImportAhead(*pool_, memory_.block());
     }
 
     // The triangle's list: a blue clear, red uniforms, the draw, and a copy back.

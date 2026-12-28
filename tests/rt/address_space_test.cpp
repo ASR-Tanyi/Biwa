@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <cstring>
+#include <optional>
 
 #include "biwa/a64/a64_sem.h"
 
@@ -57,6 +58,36 @@ TEST(AddressSpaceTest, CommitsGuestPages) {
     EXPECT_EQ(sem_read(page + 8, 8), 0U);
     EXPECT_EQ(sem_read(page + kPageSize, 4), 7U);
     EXPECT_TRUE(biwa::rt::DecommitGuest(page, 2 * kPageSize));
+}
+
+// A block of the heap that the GPU has: its pages stay, cleared when the game gives them up.
+TEST(AddressSpaceTest, HoldsBlocksOfTheHeap) {
+    using biwa::rt::HoldHeap;
+    using biwa::rt::kHeapBlock;
+    const std::uint64_t block = kHeapRegion.base + (5 * kHeapBlock);
+    EXPECT_EQ(HoldHeap(block - kPageSize, 2 * kPageSize), std::nullopt);  // in two
+    EXPECT_EQ(HoldHeap(kHeapRegion.base - kPageSize, kPageSize), std::nullopt);
+    EXPECT_EQ(HoldHeap(kHeapRegion.end() - kPageSize, 2 * kPageSize), std::nullopt);
+    const std::uint64_t start = block - (2 * kPageSize);  // the game's memory: from the block before
+    ASSERT_TRUE(biwa::rt::CommitGuest(start, 4 * kPageSize, Protection::kReadWrite));
+    for (std::uint64_t page = 0; page < 4; ++page) {
+        sem_write(start + (page * kPageSize), 8, page + 1);
+    }
+    const biwa::rt::Region held = HoldHeap(block + kPageSize, kPageSize).value_or(biwa::rt::Region{});
+    EXPECT_EQ(held.base, block);
+    EXPECT_EQ(held.size, kHeapBlock);
+    EXPECT_EQ(sem_read(block, 8), 3U);
+    sem_write(held.end() - 8, 8, 9);  // what the game has not mapped of it is there too
+    ASSERT_TRUE(biwa::rt::ProtectGuest(start, 4 * kPageSize, Protection::kRead));
+    sem_write(block + 8, 8, 5);
+    ASSERT_TRUE(biwa::rt::DecommitGuest(start, 3 * kPageSize));
+    EXPECT_EQ(sem_read(block, 8), 0U);  // still there, but cleared
+    EXPECT_EQ(sem_read(block + 8, 8), 0U);
+    EXPECT_EQ(sem_read(block + kPageSize, 8), 4U);
+    ASSERT_TRUE(biwa::rt::CommitGuest(start, 3 * kPageSize, Protection::kReadWrite));
+    EXPECT_EQ(sem_read(start, 8), 0U);
+    EXPECT_EQ(sem_read(held.end() - 8, 8), 9U);
+    ASSERT_TRUE(biwa::rt::DecommitGuest(start, kHeapBlock));
 }
 
 TEST(AddressSpaceTest, RefusesAddressesOutsideTheWindow) {

@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #include "biwa/core/error.h"
 #include "biwa/platform/virtual_memory.h"
@@ -64,5 +65,13 @@ bool WindowReservedBeforeMain();
 Status CommitGuest(std::uint64_t address, std::uint64_t size, platform::Protection protection);
 Status DecommitGuest(std::uint64_t address, std::uint64_t size);
 Status ProtectGuest(std::uint64_t address, std::uint64_t size, platform::Protection protection);
+
+// The heap's blocks that the GPU has whole (gpu::Device::ImportAhead).
+inline constexpr std::uint64_t kHeapBlock = std::uint64_t{64} << 20U;
+// Commits the block of the heap region that [address, address + size) lies in, what the game has
+// not mapped of it too, and keeps its pages from now on: the GPU goes on seeing those it was given.
+// Decommitting them clears them, and protecting them does nothing. None when the range is not in
+// one block, or the memory cannot be had.
+std::optional<Region> HoldHeap(std::uint64_t address, std::uint64_t size);
 
 }  // namespace biwa::rt

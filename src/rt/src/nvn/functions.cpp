@@ -30,6 +30,7 @@
 #include "../call_times.h"
 #include "adapter.h"
 #include "biwa/gpu/block_linear.h"
+#include "biwa/rt/address_space.h"
 #include "biwa/shader/translate.h"
 #include "slow_frame.h"
 #include "state.h"
@@ -477,10 +478,13 @@ std::int32_t MemoryPoolInitialize(Nvn& nvn, Address pool, Address builder) {
     }
     settings.gpu = std::make_shared<gpu::Pool>(
         std::span(static_cast<std::byte*>(sem_host(settings.storage)), settings.size), CpuAccessOf(settings.flags));
-    // The device takes its memory here, without the lock: a scene that loads makes dozens of pools on
-    // a thread of its own, which would else stop the frame that first draws with them.
+    // The device takes the block of the heap it is in here, once for all the block's pools and
+    // without the lock: a scene that loads makes dozens of pools on a thread of its own, which would
+    // else stop the frame that first draws with them.
     if (const gpu::Device* const device = StateOf(nvn).gpu_made.load()) {
-        device->ImportAhead(*settings.gpu);
+        if (const std::optional<rt::Region> block = HoldHeap(settings.storage, settings.size)) {
+            device->ImportAhead(*settings.gpu, std::span(static_cast<std::byte*>(sem_host(block->base)), block->size));
+        }
     }
     const Lock lock(StateOf(nvn).mutex);
     BuilderDevice(StateOf(nvn), builder, "nvnMemoryPoolInitialize");
