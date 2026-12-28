@@ -578,11 +578,11 @@ class Translator {
         }
     }
 
-    // Blits `texture` into an acquired swapchain image (which the submission waits for at transfers),
-    // letterboxed over black and the right way up for `origin`, and leaves the image to be presented.
-    Status BlitToSwapchain(const std::shared_ptr<Texture>& texture, Device::Origin origin, VkImage target,
-                           VkExtent2D extent) {
-        const TextureDesc& desc = texture->desc();
+    // Blits `shown` of `texture` into an acquired swapchain image (which the submission waits for at
+    // transfers), letterboxed over black and the right way up for `origin`, and leaves the image to be
+    // presented.
+    Status BlitToSwapchain(const std::shared_ptr<Texture>& texture, const Rect& shown, Device::Origin origin,
+                           VkImage target, VkExtent2D extent) {
         Result<TextureBacking*> image = ColorImageOf(impl_.core, *texture);
         if (!image) {
             return std::unexpected(std::move(image).error());
@@ -621,13 +621,15 @@ class Translator {
             vk_.vkCmdWriteTimestamp2(commands_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, impl_.timestamps,
                                      *pending_.timestamps + 2);
         }
-        const Placement placement = Letterbox(desc.width, desc.height, extent.width, extent.height);
-        const auto width = static_cast<std::int32_t>(desc.width);
-        const auto height = static_cast<std::int32_t>(desc.height);
+        const Placement placement = Letterbox(shown.width, shown.height, extent.width, extent.height);
+        const auto left = static_cast<std::int32_t>(shown.x);
+        const auto right = static_cast<std::int32_t>(shown.x + shown.width);
+        const auto first = static_cast<std::int32_t>(shown.y);
+        const auto end = static_cast<std::int32_t>(shown.y + shown.height);
         const bool lower_left = origin == Device::Origin::kLowerLeft;
         const VkImageBlit region{
             .srcSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
-            .srcOffsets = {{0, lower_left ? height : 0, 0}, {width, lower_left ? 0 : height, 1}},
+            .srcOffsets = {{left, lower_left ? end : first, 0}, {right, lower_left ? first : end, 1}},
             .dstSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
             .dstOffsets = {{static_cast<std::int32_t>(placement.x), static_cast<std::int32_t>(placement.y), 0},
                            {static_cast<std::int32_t>(placement.x + placement.width),
@@ -3456,6 +3458,7 @@ namespace {
 // image once the acquire is done (`acquired`), and `rendered` signalled for the presentation.
 struct ToSwapchain {
     std::shared_ptr<Texture> texture;
+    Rect shown;
     Device::Origin origin = Device::Origin::kUpperLeft;
     VkImage image = VK_NULL_HANDLE;
     VkExtent2D extent{};
@@ -3586,8 +3589,8 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
             }
         }
         if (present != nullptr) {
-            if (Status blitted =
-                    translator->BlitToSwapchain(present->texture, present->origin, present->image, present->extent);
+            if (Status blitted = translator->BlitToSwapchain(present->texture, present->shown, present->origin,
+                                                             present->image, present->extent);
                 !blitted) {
                 return drop(std::move(blitted).error());
             }
@@ -3663,7 +3666,7 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
 // Presents `texture` through the swapchain, under the device's lock: made again first where the
 // window's size or the texture's encoding changed, or the surface said so; nothing while the
 // window is minimized (the last submission's number then).
-Result<std::uint64_t> PresentToSwapchain(Device::Impl& impl, const std::shared_ptr<Texture>& texture,
+Result<std::uint64_t> PresentToSwapchain(Device::Impl& impl, const std::shared_ptr<Texture>& texture, const Rect& shown,
                                          Device::Origin origin) {
     if (!impl.swapchain) {
         return Fail(Errc::kInvalidArgument, "a presentation to a swapchain without a surface");
@@ -3696,6 +3699,7 @@ Result<std::uint64_t> PresentToSwapchain(Device::Impl& impl, const std::shared_p
         chain.next = (chain.next + 1) % chain.acquired.size();
         chain.stale = result == VK_SUBOPTIMAL_KHR;
         const ToSwapchain present{.texture = texture,
+                                  .shown = shown,
                                   .origin = origin,
                                   .image = chain.images[index],
                                   .extent = chain.extent,
@@ -3728,18 +3732,26 @@ Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const Comma
     return SubmitLocked(*impl_, lists, nullptr);
 }
 
-Result<std::uint64_t> Device::Present(const std::shared_ptr<Texture>& texture, Origin origin) {
+Result<std::uint64_t> Device::Present(const std::shared_ptr<Texture>& texture, Origin origin,
+                                      const std::optional<Rect>& crop) {
+    const TextureDesc& desc = texture->desc();
+    Rect shown{.width = desc.width, .height = desc.height};
+    if (crop && crop->x < desc.width && crop->y < desc.height && crop->width != 0 && crop->height != 0) {
+        shown = {.x = crop->x,
+                 .y = crop->y,
+                 .width = std::min(crop->width, desc.width - crop->x),
+                 .height = std::min(crop->height, desc.height - crop->y)};
+    }
     if (impl_->swapchain) {
         const std::scoped_lock lock(impl_->mutex);
-        Result<std::uint64_t> number = PresentToSwapchain(*impl_, texture, origin);
+        Result<std::uint64_t> number = PresentToSwapchain(*impl_, texture, shown, origin);
         if (number) {
             impl_->last_present = *number;
             ++impl_->presents;
         }
         return number;
     }
-    const TextureDesc& desc = texture->desc();
-    const std::uint64_t size = std::uint64_t{desc.width} * desc.height * TexelBytes(desc.format);
+    const std::uint64_t size = std::uint64_t{shown.width} * shown.height * TexelBytes(desc.format);
     std::shared_ptr<Pool> frame;
     {
         const std::scoped_lock lock(impl_->mutex);
@@ -3749,8 +3761,10 @@ Result<std::uint64_t> Device::Present(const std::shared_ptr<Texture>& texture, O
     const std::array<std::shared_ptr<const CommandList>, 1> lists = {
         std::make_shared<const CommandList>(CommandList{.commands = {CopyTextureToBuffer{
                                                             .texture = texture,
-                                                            .width = desc.width,
-                                                            .height = desc.height,
+                                                            .x = shown.x,
+                                                            .y = shown.y,
+                                                            .width = shown.width,
+                                                            .height = shown.height,
                                                             .pool = frame,
                                                             .bottom_up = origin == Origin::kLowerLeft,
                                                         }}})};
@@ -3760,8 +3774,8 @@ Result<std::uint64_t> Device::Present(const std::shared_ptr<Texture>& texture, O
     }
     const std::scoped_lock lock(impl_->mutex);
     impl_->display = std::move(frame);
-    impl_->display_width = desc.width;
-    impl_->display_height = desc.height;
+    impl_->display_width = shown.width;
+    impl_->display_height = shown.height;
     impl_->last_present = *number;
     ++impl_->presents;
     return number;

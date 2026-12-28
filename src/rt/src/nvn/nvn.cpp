@@ -274,3 +274,16 @@ extern "C" void biwa_nv_initialize_graphics(BiwaCpu* /*c*/, uint64_t /*ret*/) {}
 extern "C" void biwa_nv_finalize_graphics(BiwaCpu* /*c*/, uint64_t /*ret*/) {}
 extern "C" void biwa_nv_set_graphics_allocator(BiwaCpu* /*c*/, uint64_t /*ret*/) {}
 extern "C" void biwa_nv_set_graphics_devtools_allocator(BiwaCpu* /*c*/, uint64_t /*ret*/) {}
+
+extern "C" void biwa_vi_set_layer_crop(BiwaCpu* c, uint64_t /*ret*/) {
+    biwa::rt::nvn::State& state = biwa::rt::nvn::Current().state();
+    const biwa::gpu::Rect crop{.x = static_cast<std::uint32_t>(c->x[1]),
+                               .y = static_cast<std::uint32_t>(c->x[2]),
+                               .width = static_cast<std::uint32_t>(c->x[3]),
+                               .height = static_cast<std::uint32_t>(c->x[4])};
+    const std::scoped_lock lock(state.mutex);
+    state.crop.reset();
+    if (crop.width != 0 && crop.height != 0) {
+        state.crop = crop;
+    }
+}

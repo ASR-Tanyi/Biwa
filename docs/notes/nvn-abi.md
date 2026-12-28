@@ -40,6 +40,11 @@ void* user)` and `void* (*)(void* memory, size_t size, void* user)`. The symbols
 these declarations and not yet checked against a game's SDK module: a game that exports them
 under other names, or in another namespace, runs the SDK's own code and stops at `nvdrv`.
 
+`nn::vi::SetLayerCrop(Layer*, int x, int y, int width, int height)`
+(`_ZN2nn2vi12SetLayerCropEPNS0_5LayerEiiii`) is taken over too (`biwa_vi_set_layer_crop`). The SDK's
+own puts the rectangle in the layer's native window (Android's `NATIVE_WINDOW_SET_CROP`), where
+NVIDIA's driver finds it when it presents; it never reaches a service.
+
 ## Objects
 
 Sizes are NVN's published object sizes, or smaller where a game's own SDK allocates less (an older

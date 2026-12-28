@@ -357,6 +357,21 @@ TEST_F(NvnTest, GivesEachNameOneSlot) {
     EXPECT_EQ(nvn_->ProcAddress("nvnNoSuchFunction"), unknown);
 }
 
+// The SDK's layer crop is what presentations show of the window's textures.
+TEST_F(NvnTest, KeepsTheLayersCrop) {
+    BiwaCpu c{};
+    c.x[3] = 1280;
+    c.x[4] = 720;
+    biwa_vi_set_layer_crop(&c, kRet);
+    const std::optional<biwa::gpu::Rect>& crop = nvn_->state().crop;
+    EXPECT_EQ(crop.value_or(biwa::gpu::Rect{.x = 1}).x, 0U);
+    EXPECT_EQ(crop.value_or(biwa::gpu::Rect{}).width, 1280U);
+    EXPECT_EQ(crop.value_or(biwa::gpu::Rect{}).height, 720U);
+    c.x[4] = 0;
+    biwa_vi_set_layer_crop(&c, kRet);
+    EXPECT_FALSE(crop);
+}
+
 TEST_F(NvnTest, StopsAtANameItDoesNotImplement) {
     const std::uint64_t slot = nvn_->ProcAddress("nvnNoSuchFunction");
     BiwaCpu c{};

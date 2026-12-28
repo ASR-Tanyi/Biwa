@@ -120,10 +120,12 @@ class Device {
     // Which of a presented texture's rows is shown at the top: its first (kUpperLeft) or its last
     // (kLowerLeft: the window origin of OpenGL, and NVN's default, where row 0 is the bottom).
     enum class Origin : std::uint8_t { kUpperLeft, kLowerLeft };
-    // Presents `texture`, after everything submitted before: to the surface, letterboxed at the
-    // window's size (nothing while the window is minimized), or, headless, as the device's last
-    // frame. The presentation's number, as a submission's.
-    Result<std::uint64_t> Present(const std::shared_ptr<Texture>& texture, Origin origin = Origin::kUpperLeft);
+    // Presents `texture`, or what `crop` leaves of it (in its texels, whichever way up it is shown),
+    // after everything submitted before: to the surface, letterboxed at the window's size (nothing
+    // while the window is minimized), or, headless, as the device's last frame. The presentation's
+    // number, as a submission's.
+    Result<std::uint64_t> Present(const std::shared_ptr<Texture>& texture, Origin origin = Origin::kUpperLeft,
+                                  const std::optional<Rect>& crop = std::nullopt);
 
     struct Frame {
         std::uint32_t width = 0;

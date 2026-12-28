@@ -87,6 +87,7 @@ TEST_F(PresentTest, PresentsFramesToASurface) {
         ASSERT_TRUE(number) << number.error();
         EXPECT_EQ(*number, device_->submitted());
     }
+    ASSERT_TRUE(device_->Present(texture, Device::Origin::kLowerLeft, biwa::gpu::Rect{.width = 16, .height = 9}));
     size_ = {100, 30};  // resized
     ASSERT_TRUE(device_->Present(texture, Device::Origin::kLowerLeft));
     const std::uint64_t before = device_->submitted();
@@ -103,7 +104,7 @@ TEST_F(PresentTest, PresentsFramesToASurface) {
 
     const biwa::Result<Device::Frame> frame = device_->LastFrame();
     ASSERT_TRUE(frame) << frame.error();
-    EXPECT_EQ(frame->presents, 8U);
+    EXPECT_EQ(frame->presents, 9U);
     EXPECT_TRUE(frame->texels.empty());
 }
 

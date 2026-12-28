@@ -1570,9 +1570,9 @@ void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t i
         Stop(std::format("{}: texture {} of a window of {}", kFunction, index, presented_to.presented.size()));
     }
     const bool lower_left = state.Get<Device>(Kind::kDevice, presented_to.device, kFunction).window_origin == 0;
-    Result<std::uint64_t> number =
-        state.Gpu(kFunction).Present(presented_to.presented[static_cast<std::size_t>(index)],
-                                     lower_left ? gpu::Device::Origin::kLowerLeft : gpu::Device::Origin::kUpperLeft);
+    Result<std::uint64_t> number = state.Gpu(kFunction).Present(
+        presented_to.presented[static_cast<std::size_t>(index)],
+        lower_left ? gpu::Device::Origin::kLowerLeft : gpu::Device::Origin::kUpperLeft, state.crop);
     if (!number) {
         Stop(std::format("{}: {}", kFunction, number.error().message()));
     }

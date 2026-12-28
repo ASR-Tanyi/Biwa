@@ -400,6 +400,25 @@ TEST_F(SubmitTest, PresentsLowerLeftFramesFromTheirLastRow) {
     EXPECT_EQ(row(*frame, 0), kRedRow);
     EXPECT_EQ(row(*frame, 3), kBlueRow);
 
+    // Cropped to its first two rows and three columns: the red row is still the bottom one. A crop
+    // past the texture is cut to it.
+    ASSERT_TRUE(device_->Present(texture_, Device::Origin::kLowerLeft, biwa::gpu::Rect{.width = 3, .height = 2}));
+    frame = device_->LastFrame();
+    ASSERT_TRUE(frame) << frame.error();
+    EXPECT_EQ(frame->width, 3U);
+    EXPECT_EQ(frame->height, 2U);
+    std::array<std::uint32_t, 6> cropped{};
+    ASSERT_EQ(frame->texels.size(), sizeof cropped);
+    std::memcpy(cropped.data(), frame->texels.data(), sizeof cropped);
+    EXPECT_EQ(cropped,
+              (std::array<std::uint32_t, 6>{kBlueTexel, kBlueTexel, kBlueTexel, kRedTexel, kRedTexel, kRedTexel}));
+    ASSERT_TRUE(device_->Present(texture_, Device::Origin::kUpperLeft,
+                                 biwa::gpu::Rect{.x = 1, .y = 3, .width = 9, .height = 9}));
+    frame = device_->LastFrame();
+    ASSERT_TRUE(frame) << frame.error();
+    EXPECT_EQ(frame->width, 3U);
+    EXPECT_EQ(frame->height, 1U);
+
     // Rows 0 to 1 of columns 1 to 2, bottom up: row 1 (blue), then row 0 (red).
     Finish(Submit({List({CopyTextureToBuffer{.texture = texture_,
                                              .x = 1,

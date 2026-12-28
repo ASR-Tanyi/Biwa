@@ -17,15 +17,17 @@ namespace {
 // The runtime's own takeovers (docs/design/06-gpu-nvn-vulkan.md): symbol, then the runtime's C
 // function that takes it over. After NVN's loader, the SDK's graphics memory for NVIDIA's driver
 // (nv::InitializeGraphics and its kin, docs/notes/nvn-abi.md), which Biwa's NVN does not need:
-// taken over, no nvdrv session is ever opened. Then the SDK's movie decoder (movie::DecoderImpl,
+// taken over, no nvdrv session is ever opened. Then nn::vi::SetLayerCrop, whose rectangle NVIDIA's
+// driver would find in the SDK's window. Then the SDK's movie decoder (movie::DecoderImpl,
 // docs/notes/sdk-movie.md), which would decode through it: each decoder ends at once.
-constexpr std::array<std::pair<std::string_view, std::string_view>, 27> kCoreTakeovers = {{
+constexpr std::array<std::pair<std::string_view, std::string_view>, 28> kCoreTakeovers = {{
     {"nvnBootstrapLoader", "biwa_nvn_bootstrap_loader"},
     {"_ZN2nv18InitializeGraphicsEPvm", "biwa_nv_initialize_graphics"},
     {"_ZN2nv16FinalizeGraphicsEv", "biwa_nv_finalize_graphics"},
     {"_ZN2nv20SetGraphicsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_", "biwa_nv_set_graphics_allocator"},
     {"_ZN2nv28SetGraphicsDevtoolsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_",
      "biwa_nv_set_graphics_devtools_allocator"},
+    {"_ZN2nn2vi12SetLayerCropEPNS0_5LayerEiiii", "biwa_vi_set_layer_crop"},
     {"_ZN5movie11DecoderImplC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeEi",
      "biwa_movie_decoder_create"},
     {"_ZN5movie11DecoderImplC2ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeEi",

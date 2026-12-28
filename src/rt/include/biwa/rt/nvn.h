@@ -95,3 +95,9 @@ extern "C" void biwa_nv_initialize_graphics(BiwaCpu* c, uint64_t ret);
 extern "C" void biwa_nv_finalize_graphics(BiwaCpu* c, uint64_t ret);
 extern "C" void biwa_nv_set_graphics_allocator(BiwaCpu* c, uint64_t ret);
 extern "C" void biwa_nv_set_graphics_devtools_allocator(BiwaCpu* c, uint64_t ret);
+
+// The runtime's takeover of nn::vi::SetLayerCrop(Layer*, int x, int y, int width, int height), which
+// leaves the rectangle in the SDK's own window for NVIDIA's driver to present with: what NVN shows of
+// the window's textures from now on (all of them, for an empty one). A game that renders 1280 x 720
+// into its 1920 x 1080 textures in handheld mode shows only that part.
+extern "C" void biwa_vi_set_layer_crop(BiwaCpu* c, uint64_t ret);

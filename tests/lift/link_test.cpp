@@ -153,6 +153,7 @@ TEST(LinkTest, PlacesTheRuntimesTakeovers) {
         Export("_ZN2nv20SetGraphicsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_", 0x720, kBindingGlobal));
     modules.sdk.symbols.push_back(
         Export("_ZN2nv28SetGraphicsDevtoolsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_", 0x730, kBindingGlobal));
+    modules.sdk.symbols.push_back(Export("_ZN2nn2vi12SetLayerCropEPNS0_5LayerEiiii", 0x740, kBindingGlobal));
     const biwa::Result<biwa::lift::Linked> linked = biwa::lift::Link(modules.map, Port{});
     ASSERT_TRUE(linked) << linked.error();
     EXPECT_EQ(linked->takeovers, (std::map<std::uint64_t, std::string>{
@@ -161,6 +162,7 @@ TEST(LinkTest, PlacesTheRuntimesTakeovers) {
                                      {kSdk + 0x710, "biwa_nv_finalize_graphics"},
                                      {kSdk + 0x720, "biwa_nv_set_graphics_allocator"},
                                      {kSdk + 0x730, "biwa_nv_set_graphics_devtools_allocator"},
+                                     {kSdk + 0x740, "biwa_vi_set_layer_crop"},
                                  }));
     Port port;
     port.takeovers = {PortTakeover{.symbol = "nvnBootstrapLoader", .at = std::nullopt, .with = "port_nvn"}};
@@ -181,7 +183,7 @@ TEST(LinkTest, PlacesTheRuntimesTakeovers) {
     ASSERT_TRUE(movie) << movie.error();
     EXPECT_EQ(movie->takeovers.at(kSdk + 0x800), "biwa_movie_decoder_create");
     EXPECT_EQ(movie->takeovers.at(kSdk + 0x840), "biwa_movie_decoder_start");
-    EXPECT_EQ(movie->takeovers.size(), 7U);
+    EXPECT_EQ(movie->takeovers.size(), 8U);
 }
 
 }  // namespace

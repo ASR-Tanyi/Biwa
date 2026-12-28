@@ -274,6 +274,8 @@ class State {
     // Where game programs' translations are kept between runs (none: translated each time).
     std::shared_ptr<shader::TranslationCache> shader_cache;
 
+    // What is shown of the window's textures (biwa_vi_set_layer_crop); none: all.
+    std::optional<gpu::Rect> crop;
     // The vsync the last presentation was shown at, on the host's clock (NextVsync).
     std::chrono::steady_clock::time_point vsync{};
     // For --stats: the presentations at each present interval the game asked for (0, 1, 2, more),
