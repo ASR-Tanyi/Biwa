@@ -3743,6 +3743,12 @@ Result<std::uint64_t> PresentToSwapchain(Device::Impl& impl, const std::shared_p
 
 }  // namespace
 
+void Device::ImportAhead(Pool& pool) const {
+    if (!pool.backing && !pool.update_only()) {
+        pool.backing = ImportPool(impl_->core, pool);
+    }
+}
+
 Result<std::uint64_t> Device::Submit(std::span<const std::shared_ptr<const CommandList>> lists) {
     const std::scoped_lock lock(impl_->mutex);
     return SubmitLocked(*impl_, lists, nullptr);

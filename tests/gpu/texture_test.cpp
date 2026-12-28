@@ -19,6 +19,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1272,6 +1273,29 @@ TEST_F(TextureTest, CountsWhatItHolds) {
     EXPECT_EQ(after.texture_views, 1U);
     EXPECT_EQ(after.imported_bytes, before.imported_bytes);
     EXPECT_TRUE(after.device_memory_budget != 0 || after.device_memory_used == 0);
+}
+
+// A pool imported ahead of the submission that names it, on another thread: the submission makes
+// nothing for it.
+TEST_F(TextureTest, ImportsAPoolAhead) {
+    const std::uint64_t before = device_->stats().imported_bytes;
+    const PageMemory memory(0x4000);
+    const auto pool = std::make_shared<Pool>(memory.span());
+    std::thread([&] { device_->ImportAhead(*pool); }).join();
+    const std::uint64_t imported = device_->stats().imported_bytes - before;
+    EXPECT_EQ(imported, pool->backing ? 0x4000U : 0U);  // where the device can
+    const std::uint64_t allocations = device_->host_times().allocations;
+    device_->ImportAhead(*pool);  // once
+    const std::vector<std::byte> bytes(4, std::byte{0x5A});
+    const std::vector<std::shared_ptr<const CommandList>> lists = {std::make_shared<const CommandList>(
+        CommandList{.commands = {biwa::gpu::UpdateBuffer{.pool = pool, .offset = 0, .data = bytes}}})};
+    const biwa::Result<std::uint64_t> number = device_->Submit(lists);
+    ASSERT_TRUE(number) << number.error();
+    ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    EXPECT_EQ(memory.span()[3], std::byte{0x5A});
+    if (imported != 0) {
+        EXPECT_EQ(device_->host_times().allocations, allocations);
+    }
 }
 
 // Textures share the driver's allocations of memory: a scene's hundreds take a few.

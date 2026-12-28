@@ -468,8 +468,6 @@ Address MemoryPoolBuilderGetMemory(Nvn& /*nvn*/, Address builder) { return Load<
 std::uint64_t MemoryPoolBuilderGetSize(Nvn& /*nvn*/, Address builder) { return Load<std::uint64_t>(builder + 0x10); }
 
 std::int32_t MemoryPoolInitialize(Nvn& nvn, Address pool, Address builder) {
-    const Lock lock(StateOf(nvn).mutex);
-    BuilderDevice(StateOf(nvn), builder, "nvnMemoryPoolInitialize");
     MemoryPool settings{.storage = Load<Address>(builder + 0x8),
                         .size = Load<std::uint64_t>(builder + 0x10),
                         .flags = Load<std::uint32_t>(builder + 0x18)};
@@ -477,6 +475,15 @@ std::int32_t MemoryPoolInitialize(Nvn& nvn, Address pool, Address builder) {
         Stop(std::format("nvnMemoryPoolInitialize: storage of {:#x} bytes at {:#x}, which is not whole 4 KiB pages",
                          settings.size, settings.storage));
     }
+    settings.gpu = std::make_shared<gpu::Pool>(
+        std::span(static_cast<std::byte*>(sem_host(settings.storage)), settings.size), CpuAccessOf(settings.flags));
+    // The device takes its memory here, without the lock: a scene that loads makes dozens of pools on
+    // a thread of its own, which would else stop the frame that first draws with them.
+    if (const gpu::Device* const device = StateOf(nvn).gpu_made.load()) {
+        device->ImportAhead(*settings.gpu);
+    }
+    const Lock lock(StateOf(nvn).mutex);
+    BuilderDevice(StateOf(nvn), builder, "nvnMemoryPoolInitialize");
     // Its GPU address is its storage's guest address: no two pools may share memory.
     auto& by_address = StateOf(nvn).pools_by_address;
     const auto next = by_address.lower_bound(settings.storage);
@@ -489,8 +496,6 @@ std::int32_t MemoryPoolInitialize(Nvn& nvn, Address pool, Address builder) {
         Stop(std::format("nvnMemoryPoolInitialize: storage at {:#x} overlaps the memory pool at {:#x}",
                          settings.storage, std::prev(next)->first));
     }
-    settings.gpu = std::make_shared<gpu::Pool>(
-        std::span(static_cast<std::byte*>(sem_host(settings.storage)), settings.size), CpuAccessOf(settings.flags));
     by_address.emplace(settings.storage, settings.gpu);
     StateOf(nvn).Add(Kind::kMemoryPool, pool, std::move(settings));
     return 1;

@@ -100,6 +100,11 @@ class Device {
     [[nodiscard]] std::uint64_t uniform_alignment() const;
     [[nodiscard]] const FloatControls& float_controls() const;
 
+    // Makes a pool's memory the device's where it can (as the first submission that names the pool
+    // would, in the middle of a frame): a driver takes some 20 ms for each. For a pool that nothing
+    // else uses yet; takes no lock, so other threads submit meanwhile.
+    void ImportAhead(Pool& pool) const;
+
     // Runs `lists`, in order, after everything submitted before, and gives the submission's number
     // (from 1). Each pool the lists name is copied into the GPU's buffer for it first. Commands the
     // device cannot run yet fail with Errc::kUnsupported, commands that cannot run at all with
