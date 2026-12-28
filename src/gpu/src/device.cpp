@@ -433,6 +433,28 @@ std::vector<std::byte> DeviceIdentity(VkPhysicalDevice physical) {
     return {bytes.begin(), bytes.end()};
 }
 
+// What the record of pipelines must be kept for: this Biwa, the GPU, and what the device has of the
+// features that translated shaders and pipelines use. Not the driver: a record is what to make, not
+// what a driver made of it, so a new driver makes the same pipelines before the draws need them, and
+// one it refuses is made again as a draw needs it.
+std::vector<std::byte> RecordIdentity(const Core& core, const VkPhysicalDeviceProperties& device,
+                                      const VkPhysicalDeviceFeatures& features, bool variable_pointers) {
+    const FloatControls& floats = core.float_controls;
+    std::string text =
+        std::format("biwa {}; vendor {:#x}, device {:#x}; depth {}; floats {:d}{:d}{:d}{:d}{:d}, pointers {:d}; ",
+                    Version(), device.vendorID, device.deviceID, static_cast<int>(core.depth_stencil_format),
+                    floats.denorm_flush_32, floats.denorm_preserve_32, floats.signed_zero_inf_nan_32,
+                    floats.separate_denorms, floats.separate_rounding, variable_pointers);
+    // Every feature that a device may lack and Biwa enables: a flag each.
+    std::array<VkBool32, sizeof features / sizeof(VkBool32)> flags{};
+    std::memcpy(flags.data(), &features, sizeof features);
+    for (const VkBool32 flag : flags) {
+        text += flag == VK_TRUE ? '1' : '0';
+    }
+    const auto bytes = std::as_bytes(std::span(text));
+    return {bytes.begin(), bytes.end()};
+}
+
 // Makes the device's pipeline cache: from its file in `dir` when the file is this Biwa's, device's
 // and driver's, else empty.
 Status OpenPipelineCache(Device::Impl& impl, VkPhysicalDevice physical,
@@ -664,7 +686,9 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     const unsigned threads =
         options.compile_threads != 0 ? options.compile_threads : std::max(std::thread::hardware_concurrency() / 2, 1U);
     impl->workers = std::make_unique<Workers>(threads);
-    core->pipelines = std::make_unique<PipelineStore>(*core, options.cache_dir, DeviceIdentity(best->device), threads);
+    core->pipelines = std::make_unique<PipelineStore>(
+        *core, options.cache_dir, RecordIdentity(*core, best->properties, features.features, best->variable_pointers),
+        threads);
     if (const std::string problem = core->pipelines->problem(); !problem.empty()) {
         impl->cache_problem += std::format("{}{}", impl->cache_problem.empty() ? "" : "; ", problem);
     }
@@ -723,6 +747,11 @@ std::string Device::cache_problem() const {
 const std::string& Device::description() const { return impl_->description; }
 
 std::uint64_t Device::uniform_alignment() const { return impl_->core->uniform_alignment; }
+Device::Ahead Device::pipelines_ahead() const {
+    const PipelineStore::Stats stats = impl_->core->pipelines->stats();
+    return {.made = stats.ahead + stats.ahead_failed, .recorded = stats.recorded};
+}
+
 const FloatControls& Device::float_controls() const { return impl_->core->float_controls; }
 
 }  // namespace biwa::gpu

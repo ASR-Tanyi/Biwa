@@ -296,6 +296,13 @@ class Device {
     void SaveCaches();
     // What went wrong with the cache files, if anything ("" when nothing did): for people.
     [[nodiscard]] std::string cache_problem() const;
+    // How far the workers are with the record's pipelines: those tried, of all there are. Takes no
+    // lock that a submission holds.
+    struct Ahead {
+        std::uint64_t made = 0;
+        std::uint64_t recorded = 0;
+    };
+    [[nodiscard]] Ahead pipelines_ahead() const;
     // Waits until the workers have made every recorded pipeline.
     void WaitForPipelinesAhead();
 

@@ -31,4 +31,10 @@ inline std::string LiveText(const std::array<std::uint64_t, 4>& by_interval, dou
                        static_cast<double>(gpu_ns) / 1e6 / static_cast<double>(frames));
 }
 
+// What the window's title says while the last runs' pipelines are made ahead of the draws, `made` of
+// `recorded` so far; nothing once all are. Until then a scene may stutter.
+inline std::string PreparingText(std::uint64_t made, std::uint64_t recorded) {
+    return made < recorded ? std::format("preparing shaders {} of {}", made, recorded) : std::string();
+}
+
 }  // namespace biwa::rt::nvn

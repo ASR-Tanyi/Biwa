@@ -165,6 +165,90 @@ class DeviceOutput final : public AudioOutput {
     std::unique_ptr<window::AudioDevice> device_;
 };
 
+// The window's title beside the game's name: how many of the last runs' pipelines are made while the
+// workers make them, and with --stats, each second, how the game runs where the player is and the
+// run's time, by which the log's lines are found. The window's own thread sets it (SetTitle).
+class TitleReporter {
+   public:
+    TitleReporter(nvn::Nvn& graphics, window::Window& shown, std::string name, bool stats)
+        : graphics_(graphics), window_(shown), name_(std::move(name)), stats_(stats), thread_([this] { Report(); }) {}
+    ~TitleReporter() {
+        {
+            const std::scoped_lock lock(mutex_);
+            stopping_ = true;
+        }
+        wake_.notify_all();
+        thread_.join();
+    }
+    TitleReporter(const TitleReporter&) = delete;
+    TitleReporter& operator=(const TitleReporter&) = delete;
+    TitleReporter(TitleReporter&&) = delete;
+    TitleReporter& operator=(TitleReporter&&) = delete;
+
+   private:
+    static constexpr std::chrono::milliseconds kEvery{250};
+    static constexpr std::chrono::seconds kLiveEvery{1};
+
+    struct Live {
+        std::chrono::steady_clock::time_point at;
+        std::array<std::uint64_t, 4> by_interval{};
+        std::uint64_t gpu_ns = 0;
+    };
+    // How the game ran since `last`, which becomes now.
+    [[nodiscard]] std::string Running(Live& last) const {
+        Live now{.at = std::chrono::steady_clock::now()};
+        {
+            nvn::State& state = graphics_.state();
+            const std::scoped_lock lock(state.mutex);
+            now.by_interval = state.presents_by_interval;
+            now.gpu_ns = state.gpu ? state.gpu->stats().gpu_ns : 0;
+        }
+        std::array<std::uint64_t, 4> shown{};
+        std::ranges::transform(now.by_interval, last.by_interval, shown.begin(), std::minus{});
+        std::string text = std::format(
+            "{} | {}",
+            nvn::LiveText(shown, std::chrono::duration<double>(now.at - last.at).count(), now.gpu_ns - last.gpu_ns),
+            nvn::RunTime(now.at - start_));
+        last = now;
+        return text;
+    }
+
+    void Report() {
+        Live live{.at = start_};
+        std::string running;
+        std::string shown = name_;
+        std::unique_lock lock(mutex_);
+        while (!wake_.wait_for(lock, kEvery, [this] { return stopping_; })) {
+            const gpu::Device* const device = graphics_.state().gpu_made.load();
+            const gpu::Device::Ahead ahead = device != nullptr ? device->pipelines_ahead() : gpu::Device::Ahead{};
+            if (stats_ && std::chrono::steady_clock::now() - live.at >= kLiveEvery) {
+                running = Running(live);
+            }
+            std::string title = name_;
+            for (const std::string& part : {nvn::PreparingText(ahead.made, ahead.recorded), running}) {
+                title += part.empty() ? "" : " | " + part;
+            }
+            if (title != shown) {
+                window_.SetTitle(title);
+                shown = std::move(title);
+            }
+            if (!stats_ && device != nullptr && ahead.made >= ahead.recorded) {
+                return;  // the name alone from now on
+            }
+        }
+    }
+
+    nvn::Nvn& graphics_;
+    window::Window& window_;
+    const std::string name_;
+    const bool stats_;
+    const std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    bool stopping_ = false;  // guarded by mutex_
+    std::thread thread_;     // last: it reads the members above
+};
+
 // --stats: every 5 seconds, what the run did in them, on the error output: the frames presented
 // (the game's speed against the console's 60 a second), what the GPU device did (submissions, the
 // host time waiting for the last submission before the next, the pools' bytes copied in before
@@ -172,10 +256,8 @@ class DeviceOutput final : public AudioOutput {
 // second in real time) with the audio device's queue and the samples it dropped.
 class StatsReporter {
    public:
-    // `title`: tells the window's title from now on.
-    StatsReporter(nvn::Nvn& graphics, const window::AudioDevice* device, std::function<void(std::string)> title,
-                  std::ostream& err)
-        : graphics_(graphics), device_(device), title_(std::move(title)), err_(err), thread_([this] { Report(); }) {
+    StatsReporter(nvn::Nvn& graphics, const window::AudioDevice* device, std::ostream& err)
+        : graphics_(graphics), device_(device), err_(err), thread_([this] { Report(); }) {
         CallTimes::Get().Start();
     }
     ~StatsReporter() {
@@ -193,7 +275,6 @@ class StatsReporter {
 
    private:
     static constexpr std::chrono::seconds kEvery{5};
-    static constexpr std::chrono::seconds kTitleEvery{1};
 
     [[nodiscard]] gpu::Device::Stats GpuStats() const {
         nvn::State& state = graphics_.state();
@@ -227,46 +308,15 @@ class StatsReporter {
                 .frame_parts = std::exchange(state.frame_parts, {})};
     }
 
-    // The window's title, a second after the last: how the game runs where the player is, and the
-    // run's time, by which the log's lines are found.
-    struct Live {
-        std::chrono::steady_clock::time_point at;
-        std::array<std::uint64_t, 4> by_interval{};
-        std::uint64_t gpu_ns = 0;
-    };
-    void UpdateTitle(Live& last) {
-        const std::uint64_t gpu_ns = GpuStats().gpu_ns;
-        Live now{.at = std::chrono::steady_clock::now(), .gpu_ns = gpu_ns};
-        {
-            nvn::State& state = graphics_.state();
-            const std::scoped_lock lock(state.mutex);
-            now.by_interval = state.presents_by_interval;
-        }
-        std::array<std::uint64_t, 4> shown{};
-        std::ranges::transform(now.by_interval, last.by_interval, shown.begin(), std::minus{});
-        title_(std::format(
-            "{} | {}",
-            nvn::LiveText(shown, std::chrono::duration<double>(now.at - last.at).count(), now.gpu_ns - last.gpu_ns),
-            nvn::RunTime(now.at - start_)));
-        last = now;
-    }
-
     void Report() {
-        Live live{.at = start_};
         gpu::Device::Stats gpu_before = GpuStats();
         Presents presents_before = PresentStats();
         std::uint64_t audio_before = AudioFramesRendered();
         std::uint64_t dropped_before = device_ != nullptr ? device_->dropped() : 0;
         auto before = std::chrono::steady_clock::now();
         std::unique_lock lock(mutex_);
-        while (!wake_.wait_for(lock, kTitleEvery, [this] { return stopping_; })) {
+        while (!wake_.wait_for(lock, kEvery, [this] { return stopping_; })) {
             const auto now = std::chrono::steady_clock::now();
-            if (title_) {
-                UpdateTitle(live);
-            }
-            if (now - before < kEvery) {
-                continue;
-            }
             const double seconds = std::chrono::duration<double>(now - before).count();
             const gpu::Device::Stats gpu_now = GpuStats();
             const Presents presents_now = PresentStats();
@@ -392,7 +442,6 @@ class StatsReporter {
 
     nvn::Nvn& graphics_;
     const window::AudioDevice* const device_;
-    const std::function<void(std::string)> title_;
     std::ostream& err_;
     const std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
     std::mutex mutex_;
@@ -602,13 +651,11 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
     }
     std::optional<StatsReporter> reporter;
     if (stats) {
-        std::function<void(std::string)> title;
-        if (shown) {
-            title = [&window = *shown, name = game_name](const std::string& now) {
-                window.SetTitle(std::format("{} | {}", name, now));
-            };
-        }
-        reporter.emplace(**graphics, audio_device, std::move(title), err);
+        reporter.emplace(**graphics, audio_device, err);
+    }
+    std::optional<TitleReporter> title;
+    if (shown) {
+        title.emplace(**graphics, *shown, game_name, stats);
     }
     Code code = tables.code;
     if (interpret) {

@@ -17,6 +17,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -203,6 +204,8 @@ TEST(PipelineCacheTest, MakesRecordedPipelinesAheadOfTheDraws) {
         EXPECT_EQ(stats.pipelines_recorded, 2U);
         EXPECT_EQ(stats.pipelines_ahead, 2U);
         EXPECT_EQ(stats.pipelines_ahead_failed, 0U);
+        EXPECT_EQ(device->pipelines_ahead().made, 2U);
+        EXPECT_EQ(device->pipelines_ahead().recorded, 2U);
         EXPECT_EQ(DrawTriangle(*device), listed);
         EXPECT_EQ(DrawTriangle(*device, biwa::gpu::Primitive::kTriangleStrip), strip);
         stats = device->stats();
@@ -220,6 +223,15 @@ TEST(PipelineCacheTest, MakesRecordedPipelinesAheadOfTheDraws) {
     const std::filesystem::path file = dir.path() / "pipelines.bin";
     biwa::Result<std::vector<std::byte>> bytes = biwa::ReadFileBytes(file);
     ASSERT_TRUE(bytes);
+    // Another driver makes them again (Vulkan's own cache is one driver's): none is named.
+    const auto names_a_driver = [](std::span<const std::byte> of) {
+        const std::string_view text(reinterpret_cast<const char*>(of.data()), of.size());
+        return text.substr(0, 256).contains("driver");
+    };
+    EXPECT_FALSE(names_a_driver(*bytes));
+    const biwa::Result<std::vector<std::byte>> vulkans = biwa::ReadFileBytes(dir.path() / "pipeline_cache.bin");
+    ASSERT_TRUE(vulkans);
+    EXPECT_TRUE(names_a_driver(*vulkans));
     std::vector<std::byte> stray(1 + 32 + 8, std::byte{0});
     stray.front() = static_cast<std::byte>('P');
     const std::vector<std::byte> framed = biwa::RecordFile::Framed(stray);

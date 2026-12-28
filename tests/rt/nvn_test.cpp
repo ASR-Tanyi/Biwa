@@ -3013,6 +3013,9 @@ TEST(LiveTextTest, TellsTheFramesOfThoseAskedFor) {
     EXPECT_EQ(nvn::LiveText({}, 1.0, 5), "no frames");
     EXPECT_EQ(nvn::RunTime(std::chrono::seconds(754)), "12:34");
     EXPECT_EQ(nvn::RunTime(std::chrono::seconds(3605)), "60:05");
+    EXPECT_EQ(nvn::PreparingText(1200, 2264), "preparing shaders 1200 of 2264");
+    EXPECT_EQ(nvn::PreparingText(2264, 2264), "");
+    EXPECT_EQ(nvn::PreparingText(0, 0), "");
 }
 
 // The GPU's time by pass, a frame of the two that made them.

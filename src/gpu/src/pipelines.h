@@ -74,7 +74,7 @@ Result<VkPipeline> MakeComputePipeline(const Core& core, const ShapeBacking& sha
 class PipelineStore {
    public:
     // With a cache folder: reads its record of shapes and pipelines (pipelines.bin, kept only for
-    // the same Biwa, device and driver: `identity`), makes the shapes, and starts `threads` workers
+    // the same Biwa, GPU and features: `identity`), makes the shapes, and starts `threads` workers
     // making the pipelines. Without one, nothing is recorded.
     PipelineStore(Core& core, const std::optional<std::filesystem::path>& dir, std::span<const std::byte> identity,
                   unsigned threads);
