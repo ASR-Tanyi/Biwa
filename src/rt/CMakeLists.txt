@@ -76,4 +76,4 @@ endforeach()
 foreach(library IN LISTS CMAKE_DL_LIBS)  # volk opens the Vulkan loader with dlopen
     string(APPEND biwa_runtime_lines "-l${library}\n")
 endforeach()
-file(GENERATE OUTPUT ${BIWA_RUNTIME_RSP} CONTENT "${biwa_runtime_lines}")
+file(GENERATE OUTPUT ${BIWA_RUNTIME_RSP} CONTENT "${biwa_runtime_lines}" NEWLINE_STYLE UNIX)

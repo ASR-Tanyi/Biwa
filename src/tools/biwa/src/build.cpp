@@ -293,7 +293,10 @@ Result<RuntimeLink> ReadRuntime(const fs::path& file) {
     }
     RuntimeLink link;
     for (const auto range : std::views::split(*text, '\n')) {
-        const std::string_view line(range.begin(), range.end());
+        std::string_view line(range.begin(), range.end());
+        if (line.ends_with('\r')) {  // a file written on Windows
+            line.remove_suffix(1);
+        }
         if (line.size() > 2 && line.front() == '"' && line.back() == '"') {
             const fs::path name(std::u8string(line.begin() + 1, line.end() - 1));
             link.libraries.push_back(name.has_root_directory() ? name : file.parent_path() / name);

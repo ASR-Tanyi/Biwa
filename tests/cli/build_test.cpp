@@ -164,7 +164,7 @@ TEST_F(BuildTest, WritesTheCAndTheNinjaFile) {
 // runtime's start in gen/main.c, lifted.a and the runtime. The hooks get full debug info, lifted
 // code line tables only with --debug-lifted.
 TEST_F(BuildTest, LinksTheGameExecutable) {
-    Write(work_ / "runtime.rsp", "-lsomething\n\"/lib/one.a\"\n\"two.a\"\n");
+    Write(work_ / "runtime.rsp", "-lsomething\r\n\"/lib/one.a\"\n\"two.a\"\r\n");  // either line end
     const auto r = RunBiwa({"build", "--no-ninja", "--runtime", PathText(work_ / "runtime.rsp"), "--debug-lifted",
                             PathText(port_.path()), PathText(work_.path())});
     ASSERT_EQ(r.code, biwa::cli::kExitOk) << r.err;

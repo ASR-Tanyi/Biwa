@@ -48,15 +48,17 @@ set(guest_game 0100000000001000${CMAKE_EXECUTABLE_SUFFIX})  # the test port's ti
 function(biwa_lifted target port work)
     cmake_parse_arguments(PARSE_ARGV 3 ARG "KEEP_COVERAGE" "" "")
     set(lifted ${work}/build/lifted.a)
+    set(logged ${CMAKE_COMMAND} -DLOG=${work}/build.log -P ${CMAKE_CURRENT_SOURCE_DIR}/logged.cmake --)
     set(clear ${CMAKE_COMMAND} -E rm -rf ${work}/coverage)
     if(ARG_KEEP_COVERAGE)
         set(clear ${CMAKE_COMMAND} -E true)
     endif()
     add_custom_command(OUTPUT ${lifted} ${work}/build/${guest_game}
         COMMAND ${clear}
-        COMMAND ${run_built} $<TARGET_FILE:biwa> build --no-ninja --cc ${CMAKE_C_COMPILER} --cxx ${CMAKE_CXX_COMPILER}
-                --ar ${CMAKE_AR} --cflags "${guest_cflags}" ${port} ${work} > ${work}/build.log
-        COMMAND ${CMAKE_MAKE_PROGRAM} -C ${work}/build >> ${work}/build.log
+        COMMAND ${CMAKE_COMMAND} -E rm -f ${work}/build.log
+        COMMAND ${logged} ${run_built} $<TARGET_FILE:biwa> build --no-ninja --cc ${CMAKE_C_COMPILER}
+                --cxx ${CMAKE_CXX_COMPILER} --ar ${CMAKE_AR} --cflags "${guest_cflags}" ${port} ${work}
+        COMMAND ${logged} ${CMAKE_MAKE_PROGRAM} -C ${work}/build
         COMMAND ${CMAKE_COMMAND} -E touch ${lifted}
         DEPENDS biwa ${ARG_UNPARSED_ARGUMENTS}
         COMMENT "Lifting ${target}"
