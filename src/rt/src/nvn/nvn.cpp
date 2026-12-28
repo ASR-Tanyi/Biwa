@@ -181,6 +181,7 @@ gpu::Device* State::GpuIfAny() {
         if (made) {
             gpu = std::move(*made);
             gpu_made = gpu.get();
+            submissions = std::make_unique<Submissions>(*gpu);
             platform::WriteError(std::format("biwa: gpu: {}\n", gpu->description()));
             if (const std::string problem = gpu->cache_problem(); !problem.empty()) {
                 platform::WriteError(std::format("biwa: pipeline cache: {}\n", problem));

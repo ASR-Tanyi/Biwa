@@ -213,13 +213,16 @@ class TestService final : public ServiceObject {
             }
             case 17: {  // (B texels) -> u32 width, u32 height, u64 presents: the GPU's last frame presented
                 gpu::Device* device = nullptr;
+                nvn::Submissions* submissions = nullptr;
                 if (nvn::Nvn* const graphics = nvn::InstalledNvn(); graphics != nullptr) {
                     const std::scoped_lock lock(graphics->state().mutex);
                     device = graphics->state().gpu.get();
+                    submissions = graphics->state().submissions.get();
                 }
                 gpu::Device::Frame frame;
                 if (device != nullptr) {
-                    Result<gpu::Device::Frame> last = device->LastFrame();
+                    const Status all = submissions->Finish();
+                    Result<gpu::Device::Frame> last = all ? device->LastFrame() : std::unexpected(all.error());
                     if (!last) {
                         StopRequest(std::format("biwatest: the last frame: {}", last.error().message()));
                     }

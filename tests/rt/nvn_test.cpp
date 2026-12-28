@@ -1704,6 +1704,7 @@ TEST_F(NvnTest, WritesTexelsIntoAGamesTexture) {
         std::make_shared<const biwa::gpu::CommandList>(
             biwa::gpu::CommandList{.commands = {biwa::gpu::CopyTextureToBuffer{
                                        .texture = GpuTexture(texture), .width = 4, .height = 2, .pool = pool}}})};
+    ASSERT_TRUE(nvn_->state().submissions->Finish());
     const biwa::Result<std::uint64_t> number = gpu->Submit(lists);
     ASSERT_TRUE(number) << number.error();
     ASSERT_TRUE(gpu->WaitFor(*number, ~std::uint64_t{0}));
@@ -2953,6 +2954,89 @@ TEST(FrameTimesTest, SummarisesTheFramesSinceTheLastLook) {
     EXPECT_EQ(frames.Take().p99, milliseconds(0));
 }
 
+// What the game submits is recorded in order on the device's own thread, and known by its number.
+class SubmissionsTest : public testing::Test {
+   protected:
+    void SetUp() override {
+        biwa::Result<std::unique_ptr<biwa::gpu::Device>> made = biwa::gpu::Device::Create();
+        if (!made) {
+            GTEST_SKIP() << made.error();
+        }
+        device_ = std::move(*made);
+    }
+    static std::vector<std::shared_ptr<const biwa::gpu::CommandList>> Lists(std::vector<biwa::gpu::Command> commands) {
+        return {
+            std::make_shared<const biwa::gpu::CommandList>(biwa::gpu::CommandList{.commands = std::move(commands)})};
+    }
+    // Writes `value` over the pool's first byte.
+    [[nodiscard]] std::vector<std::shared_ptr<const biwa::gpu::CommandList>> Write(int value) const {
+        return Lists({biwa::gpu::UpdateBuffer{
+            .pool = pool_, .offset = 0, .data = std::vector<std::byte>(4, static_cast<std::byte>(value))}});
+    }
+
+    static constexpr std::uint64_t kForever = ~std::uint64_t{0};
+    std::shared_ptr<biwa::gpu::Pool> pool_ = std::make_shared<biwa::gpu::Pool>(std::size_t{16});
+    std::unique_ptr<biwa::gpu::Device> device_;
+};
+
+TEST_F(SubmissionsTest, RunInOrderAndAreWaitedForByNumber) {
+    using Wait = biwa::gpu::Device::Wait;
+    nvn::Submissions submissions(*device_);
+    EXPECT_EQ(submissions.last(), 0U);
+    EXPECT_EQ(submissions.WaitFor(0, 0).value_or(Wait::kTimedOut), Wait::kAlreadyDone);
+    EXPECT_EQ(submissions.WaitFor(1, 1'000'000).value_or(Wait::kDone), Wait::kTimedOut);  // not given yet
+    constexpr int kMany = 200;
+    for (int i = 1; i <= kMany; ++i) {
+        const biwa::Result<std::uint64_t> number = submissions.Submit(Write(i), "test");
+        ASSERT_TRUE(number) << number.error();
+        EXPECT_EQ(*number, static_cast<std::uint64_t>(i));
+    }
+    ASSERT_NE(submissions.WaitFor(kMany, kForever).value_or(Wait::kTimedOut), Wait::kTimedOut);
+    EXPECT_EQ(pool_->storage()[0], static_cast<std::byte>(kMany));
+    EXPECT_NE(submissions.WaitFor(1, 0).value_or(Wait::kTimedOut), Wait::kTimedOut);  // long done
+    EXPECT_EQ(submissions.last(), static_cast<std::uint64_t>(kMany));
+    EXPECT_TRUE(submissions.Finish());
+    EXPECT_EQ(device_->submitted(), static_cast<std::uint64_t>(kMany));
+}
+
+// Presentations and submissions are one order; what is given is done before the thread ends.
+TEST_F(SubmissionsTest, PresentWhatWasDrawnBefore) {
+    const auto texture = std::make_shared<biwa::gpu::Texture>(biwa::gpu::TextureDesc{.width = 4, .height = 4});
+    {
+        nvn::Submissions submissions(*device_);
+        for (int i = 1; i <= 10; ++i) {
+            const float red = static_cast<float>(i) / 10;
+            ASSERT_TRUE(submissions.Submit(
+                Lists({biwa::gpu::ClearTexture{.texture = texture, .color = {red, 0.0F, 0.0F, 1.0F}}}), "test"));
+            ASSERT_TRUE(submissions.Present(texture, biwa::gpu::Device::Origin::kUpperLeft, {}, "test"));
+        }
+        ASSERT_TRUE(submissions.Finish());
+        EXPECT_GT(submissions.host_times().record_ns, 0U);
+        ASSERT_TRUE(submissions.Present(texture, biwa::gpu::Device::Origin::kUpperLeft, {}, "test"));
+    }
+    const biwa::Result<biwa::gpu::Device::Frame> frame = device_->LastFrame();
+    ASSERT_TRUE(frame) << frame.error();
+    EXPECT_EQ(frame->presents, 11U);
+    EXPECT_EQ(frame->texels.at(0), std::byte{0xFF});
+}
+
+// What the device cannot do is told by the calls after it, by the function it was for.
+TEST_F(SubmissionsTest, TellLaterWhatWentWrong) {
+    nvn::Submissions submissions(*device_);
+    ASSERT_TRUE(submissions.Submit(Write(7), "nvnFirst"));
+    const biwa::Result<std::uint64_t> wrong = submissions.Submit(
+        Lists({biwa::gpu::UpdateBuffer{.pool = pool_, .offset = 16, .data = std::vector<std::byte>(4)}}), "nvnSecond");
+    ASSERT_TRUE(wrong);
+    const biwa::Result<biwa::gpu::Device::Wait> waited = submissions.WaitFor(*wrong, kForever);
+    ASSERT_FALSE(waited);
+    EXPECT_EQ(waited.error().code(), biwa::Errc::kInvalidArgument);
+    EXPECT_TRUE(waited.error().message().starts_with("nvnSecond: ")) << waited.error();
+    EXPECT_EQ(submissions.Finish().error(), waited.error());
+    EXPECT_EQ(submissions.Submit(Write(8), "nvnThird").error(), waited.error());
+    EXPECT_EQ(submissions.Present(nullptr, biwa::gpu::Device::Origin::kUpperLeft, {}, "nvnFourth").error(),
+              waited.error());
+}
+
 // What --stats says of one slow frame: the submissions' parts since the one before, and the calls of
 // the thread that presents and of the others, the longest first.
 TEST(SlowFrameTest, SaysWhereTheTimeWent) {
@@ -2977,7 +3061,8 @@ TEST(SlowFrameTest, SaysWhereTheTimeWent) {
                                              .kept_bytes = 1'000'000};
     EXPECT_EQ(
         nvn::SlowFrame(milliseconds(650), milliseconds(50), before, after, times.Take(), std::this_thread::get_id()),
-        "biwa: slow frame: 650 ms; submissions: recording 100 ms (40 of it waiting for pipelines), making images "
+        "biwa: slow frame: 650 ms; submissions: recording on their own thread 100 ms (40 of it waiting for "
+        "pipelines), making images "
         "and buffers 0 (creating images 0, binding them 0), waiting for textures 0, handing over 0, letting go 7, "
         "waiting for the GPU 0; "
         "9 memory allocations 3 ms, 0 freed 0 ms; 5 pipelines made, 10 textures uploaded (1.5 MB, 0.4 of it decoded, "

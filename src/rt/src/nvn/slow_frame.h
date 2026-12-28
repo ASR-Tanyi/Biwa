@@ -138,7 +138,8 @@ inline std::string SlowFrame(std::chrono::steady_clock::duration took, std::chro
         return static_cast<double>(after.*bytes - before.*bytes) / 1e6;
     };
     std::string text = std::format(
-        "biwa: slow frame: {:.0f} ms; submissions: recording {:.0f} ms ({:.0f} of it waiting for pipelines), making "
+        "biwa: slow frame: {:.0f} ms; submissions: recording on their own thread {:.0f} ms ({:.0f} of it waiting for "
+        "pipelines), making "
         "images and buffers {:.0f} (creating images {:.0f}, binding them {:.0f}), waiting for textures {:.0f}, handing "
         "over {:.0f}, letting go {:.0f}, waiting for "
         "the GPU {:.0f}; {} memory allocations {:.0f} ms, {} freed {:.0f} ms; {} pipelines made, {} textures uploaded "

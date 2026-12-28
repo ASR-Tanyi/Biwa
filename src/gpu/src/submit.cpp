@@ -3471,6 +3471,8 @@ void Device::Impl::Retire(std::uint64_t completed) {
         }
         retired = done.number;
         pending.pop_front();
+        const auto next = std::ranges::find_if(pending, &Pending::copies_back);
+        first_to_copy = next == pending.end() ? kNoCopies : next->number;
     }
 }
 
@@ -3677,6 +3679,12 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
         return drop(VulkanError("vkQueueSubmit2", result));
     }
     impl.submit_ns += Nanoseconds(std::chrono::steady_clock::now() - submitting);
+    submission.copies_back = std::ranges::any_of(submission.write_backs, [](const WriteBack& write) {
+        return write.red_and_blue_swapped || !static_cast<const PoolBacking&>(*write.pool->backing).imported;
+    });
+    if (submission.copies_back && impl.first_to_copy == Device::Impl::kNoCopies) {
+        impl.first_to_copy = submission.number;
+    }
     impl.submitted = submission.number;
     for (PoolBacking* const buffer : buffers) {
         buffer->last_use = submission.number;
@@ -3974,22 +3982,15 @@ Device::HostTimes Device::host_times() const {
             .kept_bytes = impl_->stats.kept_bytes};
 }
 
-std::uint64_t Device::submitted() const {
-    const std::scoped_lock lock(impl_->mutex);
-    return impl_->submitted;
-}
+std::uint64_t Device::submitted() const { return impl_->submitted; }
 
 Result<Device::Wait> Device::WaitFor(std::uint64_t number, std::uint64_t timeout_ns) {
     Impl& impl = *impl_;
-    {
-        const std::scoped_lock lock(impl.mutex);
-        if (number > impl.submitted) {
-            return Fail(Errc::kInvalidArgument,
-                        std::format("a wait for submission {}, past the last ({})", number, impl.submitted));
-        }
-        if (number <= impl.retired) {
-            return Wait::kAlreadyDone;
-        }
+    if (const std::uint64_t last = impl.submitted; number > last) {
+        return Fail(Errc::kInvalidArgument, std::format("a wait for submission {}, past the last ({})", number, last));
+    }
+    if (number <= impl.retired) {
+        return Wait::kAlreadyDone;
     }
     // Waiting without the lock: other threads submit and wait meanwhile.
     const VkSemaphoreWaitInfo wait{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
@@ -4003,7 +4004,14 @@ Result<Device::Wait> Device::WaitFor(std::uint64_t number, std::uint64_t timeout
     if (result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkWaitSemaphores", result));
     }
-    const std::scoped_lock lock(impl.mutex);
+    // Another submission may be recorded now, for milliseconds: it is waited for only if there is
+    // something to copy back, and what is done is let go with the next.
+    std::unique_lock lock(impl.mutex, std::defer_lock);
+    if (impl.first_to_copy <= number) {
+        lock.lock();
+    } else if (!lock.try_lock()) {
+        return Wait::kDone;
+    }
     impl.Retire(number);
     return Wait::kDone;
 }

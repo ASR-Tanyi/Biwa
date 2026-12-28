@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <type_traits>
 
 #include "biwa/gpu/commands.h"
@@ -22,6 +23,7 @@ void Pool::Written(std::uint64_t offset, std::uint64_t size) {
     if (cpu_access_ != CpuAccess::kNone || size == 0 || offset >= storage_.size()) {
         return;
     }
+    const std::scoped_lock lock(written_mutex_);
     if (written_.empty()) {
         written_.resize((storage_.size() + kPage - 1) / kPage);
     }
@@ -35,6 +37,7 @@ bool Pool::Constant(std::uint64_t offset, std::uint64_t size) const {
     if (cpu_access_ != CpuAccess::kNone) {
         return false;
     }
+    const std::scoped_lock lock(written_mutex_);
     if (written_.empty() || size == 0) {
         return true;
     }

@@ -84,7 +84,7 @@ The device (`biwa/gpu/device.h`) is a discrete GPU if the machine has one, else 
 
 ## Threads
 
-The first version translates on the thread that submits. A dedicated GPU thread comes when profiles show submission costs frame time.
+Submissions and presentations are recorded and handed to the driver in order by a thread of their own (`Submissions` in `src/rt/src/nvn/submissions.h`): recording a frame of 500 draws takes some 3 ms, which the thread that submits, under NVN's lock, took from the game's frame and from the other threads recording commands. `nvnQueueSubmitCommands` and `nvnQueuePresentTexture` return at once with a number, by which syncs, `nvnQueueFinish` and the wait for a window's texture know the submission; a wait is first for the thread, then for the GPU, and does not wait for another submission's recording. The thread reads the game's memory (textures' texels) as it records, as the console's GPU reads it after the submission: a game leaves it alone until a sync says the GPU is done. A third presentation waits while two are not recorded yet. What the device cannot do stops the game at its next submission, presentation or wait, or as it ends, with the name of the function it was for.
 
 ## Tests
 

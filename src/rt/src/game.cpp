@@ -201,8 +201,10 @@ class TitleReporter {
             nvn::State& state = graphics_.state();
             const std::scoped_lock lock(state.mutex);
             now.by_interval = state.presents_by_interval;
-            now.gpu_ns = state.gpu ? state.gpu->stats().gpu_ns : 0;
         }
+        // Not under NVN's lock: the device's own may be held while a submission is recorded.
+        const gpu::Device* const device = graphics_.state().gpu_made.load();
+        now.gpu_ns = device != nullptr ? device->stats().gpu_ns : 0;
         std::array<std::uint64_t, 4> shown{};
         std::ranges::transform(now.by_interval, last.by_interval, shown.begin(), std::minus{});
         std::string text = std::format(
@@ -277,25 +279,24 @@ class StatsReporter {
     static constexpr std::chrono::seconds kEvery{5};
 
     [[nodiscard]] gpu::Device::Stats GpuStats() const {
-        nvn::State& state = graphics_.state();
-        const std::scoped_lock lock(state.mutex);
-        return state.gpu ? state.gpu->stats() : gpu::Device::Stats{};
+        const gpu::Device* const device = graphics_.state().gpu_made.load();
+        return device != nullptr ? device->stats() : gpu::Device::Stats{};
     }
     // The passes since the last look: none the first time, from when they are timed.
     [[nodiscard]] std::vector<gpu::Device::Pass> GpuPasses() const {
-        nvn::State& state = graphics_.state();
-        const std::scoped_lock lock(state.mutex);
-        if (!state.gpu) {
+        gpu::Device* const device = graphics_.state().gpu_made.load();
+        if (device == nullptr) {
             return {};
         }
-        if (const Status timed = state.gpu->TimePasses(); !timed) {
+        if (const Status timed = device->TimePasses(); !timed) {
             err_ << "biwa: " << timed.error().message() << '\n';
         }
-        return state.gpu->TakePasses();
+        return device->TakePasses();
     }
     struct Presents {
         std::array<std::uint64_t, 4> by_interval{};
         std::uint64_t sleep_ns = 0;
+        std::uint64_t behind_ns = 0;           // Submissions::waited_ns
         nvn::FrameTimes::Summary frame_times;  // since the last look
         nvn::FrameParts frame_parts;
     };
@@ -304,6 +305,7 @@ class StatsReporter {
         const std::scoped_lock lock(state.mutex);
         return {.by_interval = state.presents_by_interval,
                 .sleep_ns = state.vsync_sleep_ns.load(),
+                .behind_ns = state.submissions ? state.submissions->waited_ns() : 0,
                 .frame_times = state.frame_times.Take(),
                 .frame_parts = std::exchange(state.frame_parts, {})};
     }
@@ -362,7 +364,8 @@ class StatsReporter {
             line += presents_now.frame_parts.Text(frames);
             line += presents_now.frame_parts.WaitText(frames);
             line += std::format(
-                "; GPU busy {:.0f} ms/s (and {:.0f} waiting for the window's image), recording {:.0f} ms/s, hashing "
+                "; GPU busy {:.0f} ms/s (and {:.0f} waiting for the window's image), recording {:.0f} ms/s on its "
+                "own thread (which the game waited for {:.0f} ms/s), hashing "
                 "textures {:.0f} ms/s ({:.0f} MB/s, and {:.0f} MB/s in constant pools not hashed), {} of them changed; "
                 "a frame: "
                 "{:.0f} draws, {:.0f} dispatches, {:.0f} renderings, {:.0f} barriers, {:.1f} copies of render targets "
@@ -372,6 +375,7 @@ class StatsReporter {
                 per_second(gpu_now.gpu_ns, gpu_before.gpu_ns) / 1e6,
                 per_second(gpu_now.image_wait_ns, gpu_before.image_wait_ns) / 1e6,
                 per_second(gpu_now.record_ns, gpu_before.record_ns) / 1e6,
+                per_second(presents_now.behind_ns, presents_before.behind_ns) / 1e6,
                 per_second(gpu_now.hash_ns, gpu_before.hash_ns) / 1e6,
                 per_second(gpu_now.hashed_bytes, gpu_before.hashed_bytes) / 1e6,
                 per_second(gpu_now.constant_bytes, gpu_before.constant_bytes) / 1e6,
@@ -687,6 +691,21 @@ int RunGame(const GameTables& tables, std::span<const std::string_view> args, st
         } else if (stop.kind != GuestStop::Kind::kExit) {
             ReportText text;
             WriteStopReport(text, stop, c, CurrentThreadId());
+            err << text.view();
+            code_out = kExitStopped;
+        }
+    }
+    // What the device could not do of the last submissions, which no later call was there to tell.
+    if (code_out != kExitStopped) {
+        nvn::Submissions* submissions = nullptr;
+        {
+            const std::scoped_lock lock((*graphics)->state().mutex);
+            submissions = (*graphics)->state().submissions.get();
+        }
+        if (const Status all = submissions != nullptr ? submissions->Finish() : Status{}; !all) {
+            ReportText text;
+            WriteStopReport(text, GuestStop(GuestStop::Kind::kNvn, 0, c.pc, "[nvn] " + all.error().message()), c,
+                            CurrentThreadId());
             err << text.view();
             code_out = kExitStopped;
         }

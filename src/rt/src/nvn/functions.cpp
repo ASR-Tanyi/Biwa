@@ -343,8 +343,17 @@ void QueueFinalize(Nvn& nvn, Address queue) {
     StateOf(nvn).Remove(Kind::kQueue, queue, "nvnQueueFinalize");
 }
 
-// Submitting runs the lists on the device at once (nvnQueueFlush has nothing left to do); waiting
-// happens without the state's lock, so other threads go on calling NVN meanwhile.
+// What Submissions gives, or the Stop for what the device could not do of this call or one before.
+template <class T>
+T NumberOf(Result<T> result) {
+    if (!result) {
+        Stop(result.error().message());
+    }
+    return *std::move(result);
+}
+
+// Submitting hands the lists to the device's thread at once (Submissions; nvnQueueFlush has nothing
+// left to do); waiting happens without the state's lock, so other threads go on calling NVN meanwhile.
 void QueueSubmitCommands(Nvn& nvn, Address queue, std::int32_t count, Address handles) {
     constexpr std::string_view kFunction = "nvnQueueSubmitCommands";
     const Lock lock(StateOf(nvn).mutex);
@@ -359,40 +368,32 @@ void QueueSubmitCommands(Nvn& nvn, Address queue, std::int32_t count, Address ha
         }
         lists.push_back(found->second);
     }
-    Result<std::uint64_t> number = state.Gpu(kFunction).Submit(lists);
-    if (!number) {
-        Stop(std::format("{}: {}", kFunction, number.error().message()));
-    }
-    submitting.submitted = *number;
+    state.Gpu(kFunction);
+    submitting.submitted = NumberOf(state.submissions->Submit(std::move(lists), kFunction));
 }
 void QueueFlush(Nvn& nvn, Address queue) {
     const Lock lock(StateOf(nvn).mutex);
     StateOf(nvn).Get<Queue>(Kind::kQueue, queue, "nvnQueueFlush");
 }
 
-// Waits for submission `number` of `device` (none: nothing to wait for).
-gpu::Device::Wait WaitForGpu(gpu::Device* device, std::uint64_t number, std::uint64_t timeout_ns,
-                             std::string_view function) {
-    if (device == nullptr || number == 0) {
+// Waits for submission `number` (none without a device: nothing to wait for).
+gpu::Device::Wait WaitForGpu(Submissions* submissions, std::uint64_t number, std::uint64_t timeout_ns) {
+    if (submissions == nullptr) {
         return gpu::Device::Wait::kAlreadyDone;
     }
-    Result<gpu::Device::Wait> waited = device->WaitFor(number, timeout_ns);
-    if (!waited) {
-        Stop(std::format("{}: {}", function, waited.error().message()));
-    }
-    return *waited;
+    return NumberOf(submissions->WaitFor(number, timeout_ns));
 }
 
 void QueueFinish(Nvn& nvn, Address queue) {
     constexpr std::string_view kFunction = "nvnQueueFinish";
     std::uint64_t number = 0;
-    gpu::Device* device = nullptr;
+    Submissions* submissions = nullptr;
     {
         const Lock lock(StateOf(nvn).mutex);
         number = StateOf(nvn).Get<Queue>(Kind::kQueue, queue, kFunction).submitted;
-        device = StateOf(nvn).gpu.get();
+        submissions = StateOf(nvn).submissions.get();
     }
-    WaitForGpu(device, number, kWaitForever, kFunction);
+    WaitForGpu(submissions, number, kWaitForever);
 }
 
 // NVNsyncCondition: ALL_GPU_COMMANDS_COMPLETE, GRAPHICS_WORLD_SPACE_COMPLETE (pending confirmation);
@@ -419,7 +420,7 @@ constexpr std::int32_t kTimeoutExpired = 2;
 std::int32_t SyncWait(Nvn& nvn, Address sync, std::uint64_t timeout_ns) {
     constexpr std::string_view kFunction = "nvnSyncWait";
     std::uint64_t number = 0;
-    gpu::Device* device = nullptr;
+    Submissions* submissions = nullptr;
     {
         const Lock lock(StateOf(nvn).mutex);
         const Sync& waited = StateOf(nvn).Get<Sync>(Kind::kSync, sync, kFunction);
@@ -427,9 +428,9 @@ std::int32_t SyncWait(Nvn& nvn, Address sync, std::uint64_t timeout_ns) {
             Stop(std::format("{}: the sync was never fenced, so nothing would signal it", kFunction));
         }
         number = waited.submission;
-        device = StateOf(nvn).gpu.get();
+        submissions = StateOf(nvn).submissions.get();
     }
-    switch (WaitForGpu(device, number, timeout_ns, kFunction)) {
+    switch (WaitForGpu(submissions, number, timeout_ns)) {
         case gpu::Device::Wait::kAlreadyDone:
             return kAlreadySignaled;
         case gpu::Device::Wait::kDone:
@@ -1552,7 +1553,7 @@ std::int32_t WindowAcquireTexture(Nvn& nvn, Address window, Address sync, Addres
     Sync& available = state.Get<Sync>(Kind::kSync, sync, kFunction);
     Store(index, static_cast<std::int32_t>(acquired.next));
     acquired.next = (acquired.next + 1) % acquired.presented.size();
-    available = {.fenced = true, .submission = state.gpu ? state.gpu->submitted() : 0};
+    available = {.fenced = true, .submission = state.submissions ? state.submissions->last() : 0};
     return kAcquired;
 }
 
@@ -1568,8 +1569,8 @@ void QueueWaitSync(Nvn& nvn, Address queue, Address sync) {
 }
 
 // The texture is shown at the window's next vsync on the host's clock (NextVsync), for which the
-// next nvnWindowAcquireTexture waits; this returns at once (though a swapchain in FIFO mode may wait
-// for the host's display). The display's vsync event is signalled at every vsync, presented at or
+// next nvnWindowAcquireTexture waits; this returns at once (a swapchain in FIFO mode may wait for the
+// host's display, but on the device's thread). The display's vsync event is signalled at every vsync, presented at or
 // not (Kernel::StartVsync).
 void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t index) {
     constexpr std::string_view kFunction = "nvnQueuePresentTexture";
@@ -1582,18 +1583,15 @@ void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t i
         Stop(std::format("{}: texture {} of a window of {}", kFunction, index, presented_to.presented.size()));
     }
     const bool lower_left = state.Get<Device>(Kind::kDevice, presented_to.device, kFunction).window_origin == 0;
-    Result<std::uint64_t> number = state.Gpu(kFunction).Present(
+    state.Gpu(kFunction);
+    presenting.submitted = NumberOf(state.submissions->Present(
         presented_to.presented[static_cast<std::size_t>(index)],
-        lower_left ? gpu::Device::Origin::kLowerLeft : gpu::Device::Origin::kUpperLeft, state.crop);
-    if (!number) {
-        Stop(std::format("{}: {}", kFunction, number.error().message()));
-    }
-    presenting.submitted = *number;
+        lower_left ? gpu::Device::Origin::kLowerLeft : gpu::Device::Origin::kUpperLeft, state.crop, kFunction));
     const auto now = std::chrono::steady_clock::now();
     state.vsync = NextVsync(state.vsync, now, presented_to.present_interval);
     state.frame_times.Shown(std::max(state.vsync, now));  // at the vsync, or late
     if (CallTimes::Get().on()) {
-        const gpu::Device::HostTimes times = state.Gpu(kFunction).host_times();
+        const gpu::Device::HostTimes times = state.submissions->host_times();
         CallTimes::Taken calls = CallTimes::Get().Take();
         // From the end of the last presentation to this one's, as the calls are.
         const auto took = state.presented == std::chrono::steady_clock::time_point{}
@@ -4124,17 +4122,16 @@ Status WriteTexture(Nvn& nvn, std::uint64_t texture, std::vector<std::byte> texe
     }
     auto pool = std::make_shared<gpu::Pool>(texels.size());
     std::memcpy(pool->storage().data(), texels.data(), texels.size());
-    const std::vector<std::shared_ptr<const gpu::CommandList>> lists = {std::make_shared<const gpu::CommandList>(
+    auto list = std::make_shared<const gpu::CommandList>(
         gpu::CommandList{.commands = {gpu::CopyBufferToTexture{.pool = std::move(pool),
                                                                .row_length = row_length,
                                                                .texture = found->gpu,
                                                                .width = width,
-                                                               .height = height}}})};
-    gpu::Device* device = state.GpuIfAny();
-    if (device == nullptr) {
+                                                               .height = height}}});
+    if (state.GpuIfAny() == nullptr) {
         return Failf(Errc::kUnsupported, "no GPU device: {}", state.gpu_error);
     }
-    return device->Submit(lists).transform([](std::uint64_t) {});
+    return state.submissions->Submit({std::move(list)}, "a movie's frame").transform([](std::uint64_t) {});
 }
 
 }  // namespace biwa::rt::nvn

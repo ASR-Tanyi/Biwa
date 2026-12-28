@@ -27,6 +27,7 @@
 #include "biwa/shader/cache.h"
 #include "frame_times.h"
 #include "slow_frame.h"
+#include "submissions.h"
 
 // The NVN objects the game initialised, and their recorded commands (docs/notes/nvn-abi.md).
 
@@ -268,6 +269,7 @@ class State {
     // The same, made if it can be, or none (for what can go on without one).
     gpu::Device* GpuIfAny();
     std::unique_ptr<gpu::Device> gpu;             // once made, kept until the run ends
+    std::unique_ptr<Submissions> submissions;     // made with it: what submits and presents to it
     std::atomic<gpu::Device*> gpu_made{nullptr};  // the same, for what reads it without the lock
     std::string gpu_error;                        // why none could be made
     gpu::DeviceOptions gpu_options;               // what the device is made with: the window's surface, if any

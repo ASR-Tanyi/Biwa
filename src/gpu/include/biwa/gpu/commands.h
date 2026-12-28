@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <utility>
@@ -277,8 +278,7 @@ class Pool {
     // something writes to it all the same. What does says so with Written (the device for commands
     // that write to a pool; NVN's own writes of texels, and a flush, which says the game wrote),
     // and from then on those bytes, in whole 4 KiB pages, may change at any time: the GPU's writes
-    // come later than the submission that makes them. Not to be called while a submission that
-    // names the pool is made.
+    // come later than the submission that makes them. On any thread.
     void Written(std::uint64_t offset, std::uint64_t size);
     [[nodiscard]] bool Constant(std::uint64_t offset, std::uint64_t size) const;
 
@@ -289,6 +289,7 @@ class Pool {
     std::span<std::byte> storage_;
     bool update_only_ = false;
     CpuAccess cpu_access_ = CpuAccess::kReadWrite;
+    mutable std::mutex written_mutex_;
     std::vector<bool> written_;  // the pages Written, in a pool the CPU does not reach; empty before any
 };
 

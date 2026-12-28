@@ -251,6 +251,7 @@ struct Pending {
     std::uint32_t first_pass = 0;
     std::vector<std::shared_ptr<const CommandList>> lists;
     std::vector<WriteBack> write_backs;
+    bool copies_back = false;                           // some of them are not made in place (Impl::Retire)
     std::vector<std::unique_ptr<PoolBacking>> staging;  // textures' texels on their way up (Impl::free_staging)
     std::vector<std::shared_ptr<Pool>> versions;       // buffers' bytes as single draws read them (Impl::free_versions)
     std::vector<std::unique_ptr<PoolBacking>> locals;  // copies dispatches work on (Impl::free_locals)
@@ -286,8 +287,13 @@ struct Device::Impl {
     std::map<Device::Pass::Key, Device::Pass> passes;
     void AddPasses(Pending& done, std::uint64_t start);
     [[nodiscard]] std::uint64_t ToNanoseconds(std::uint64_t ticks) const;
-    std::uint64_t submitted = 0;
-    std::uint64_t retired = 0;  // the last submission whose writes were copied back
+    // Written under the lock; a wait reads them without it (Device::WaitFor), which a submission holds
+    // while it is recorded.
+    std::atomic<std::uint64_t> submitted = 0;
+    std::atomic<std::uint64_t> retired = 0;  // the last submission whose writes were copied back
+    // The first submission not retired whose writes are to be copied, or kNoCopies.
+    static constexpr std::uint64_t kNoCopies = ~std::uint64_t{0};
+    std::atomic<std::uint64_t> first_to_copy = kNoCopies;
     std::deque<Pending> pending;
     // The state commands set, which lasts from list to list and submission to submission, as the
     // GPU's state does (a submission refused keeps none of what it set).
