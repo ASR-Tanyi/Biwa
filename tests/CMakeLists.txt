@@ -20,8 +20,8 @@ endfunction()
 
 # Tests that use a Vulkan device keep its driver loaded until they end. The Vulkan loader unloads
 # the driver in vkDestroyInstance; LeakSanitizer then finds what the driver's threads allocated
-# without the pointers to it, which lived in the driver's memory, and reports it as leaked. Biwa's
-# own leak checks stay as they are.
+# without the pointers to it, which lived in the driver's memory, and reports it as leaked (as it does
+# what lavapipe keeps of an AMD CPU's caches). Biwa's own leak checks stay as they are.
 set(biwa_vulkan_test_environment VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1)
 
 biwa_add_test(core_test
@@ -138,7 +138,8 @@ biwa_add_test(platform_test
 biwa_add_test(rt_address_space_test
     SOURCES rt/address_space_test.cpp rt/kernel_test.cpp rt/kernel_memory_test.cpp rt/loader_test.cpp rt/nvn_test.cpp
             rt/report_test.cpp
-    DEPS rt)
+    DEPS rt
+    ENVIRONMENT ${biwa_vulkan_test_environment})
 target_include_directories(rt_address_space_test PRIVATE ${PROJECT_SOURCE_DIR}/src/rt/src)  # "nvn/state.h"
 
 biwa_add_test(rt_test
