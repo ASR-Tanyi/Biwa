@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -23,6 +24,40 @@
 #include "biwa/gpu/device.h"
 
 namespace biwa::rt::nvn {
+
+// Tells when the display's queue has filled. A swapchain in FIFO mode holds a few frames; where the
+// display is a little slower than the console's 60 a second (59.94, most often) they add up, until
+// each presentation waits for the display to be done with one. The game then meets that wait in the
+// middle of its frame, where it may take it for work and present every second vsync, and every
+// frame is shown as late as the queue is long. A frame begun a vsync later leaves the queue one
+// frame shorter, for a quarter of a minute at 59.94 (WindowAcquireTexture).
+class DisplayQueue {
+   public:
+    // After each presentation, with how long it waited for the window's next image and how long
+    // handing the frame to the display took: whether the queue has just filled. Drivers wait in either,
+    // and in either some always take their time: so only a wait after some presentations without one
+    // tells, of each by itself. Where a frame less does not end the waits, one more would only slow
+    // the game.
+    bool Filled(std::chrono::nanoseconds image, std::chrono::nanoseconds handing) {
+        const bool no_image = Began(image, without_image_wait_);
+        const bool no_room = Began(handing, without_handing_wait_);
+        return no_image || no_room;
+    }
+
+   private:
+    static constexpr std::chrono::milliseconds kWait{1};
+    static constexpr int kSome = 2;
+    static bool Began(std::chrono::nanoseconds took, int& without) {
+        const bool waited = took > kWait;
+        const bool began = waited && without >= kSome;
+        without = waited ? 0 : std::min(without + 1, kSome);
+        return began;
+    }
+
+    // The presentations in a row without a wait, up to kSome.
+    int without_image_wait_ = kSome;
+    int without_handing_wait_ = kSome;
+};
 
 // What the game submits and presents, which the device records and runs in order on a thread of its
 // own: recording a frame of hundreds of draws takes milliseconds, which the console's CPU does not
@@ -55,6 +90,9 @@ class Submissions {
     [[nodiscard]] std::uint64_t last() const;
     // Waits until all given so far are with the device.
     Status Finish();
+
+    // Whether the display's queue has filled since the last call (DisplayQueue).
+    bool TakeDisplayFilled() { return display_filled_.exchange(false); }
 
     // For --stats: the device's times after the last presentation, and how long the game has waited
     // for this thread.
@@ -90,6 +128,8 @@ class Submissions {
     std::deque<std::pair<std::uint64_t, std::uint64_t>> device_numbers_;
     std::optional<Error> problem_;
     gpu::Device::HostTimes host_times_;
+    DisplayQueue display_queue_;
+    std::atomic<bool> display_filled_{false};
     std::atomic<std::uint64_t> waited_ns_{0};
     std::thread thread_;  // last: started once the rest is made
 };

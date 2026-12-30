@@ -239,6 +239,8 @@ class Device {
         std::uint64_t submit_ns = 0;         // handing them to the driver
         std::uint64_t retire_ns = 0;         // letting go of what those done used
         std::uint64_t wait_ns = 0;           // waiting for one before
+        std::uint64_t display_wait_ns = 0;   // waiting for the window's next image (a FIFO full of frames)
+        std::uint64_t show_ns = 0;           // and handing it to the display once drawn
         std::uint64_t allocate_ns = 0;       // allocating memory (most of it making images and buffers)
         std::uint64_t allocations = 0;
         std::uint64_t free_ns = 0;  // and freeing it

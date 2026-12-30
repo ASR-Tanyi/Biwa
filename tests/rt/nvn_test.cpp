@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -3052,6 +3053,8 @@ TEST(SlowFrameTest, SaysWhereTheTimeWent) {
     const biwa::gpu::Device::HostTimes after{.record_ns = 101'000'000,
                                              .pipeline_wait_ns = 40'000'000,
                                              .retire_ns = 7'000'000,
+                                             .display_wait_ns = 11'000'000,
+                                             .show_ns = 1'000'000,
                                              .allocate_ns = 3'000'000,
                                              .allocations = 9,
                                              .pipelines = 5,
@@ -3064,7 +3067,7 @@ TEST(SlowFrameTest, SaysWhereTheTimeWent) {
         "biwa: slow frame: 650 ms; submissions: recording on their own thread 100 ms (40 of it waiting for "
         "pipelines), making images "
         "and buffers 0 (creating images 0, binding them 0), waiting for textures 0, handing over 0, letting go 7, "
-        "waiting for the GPU 0; "
+        "waiting for the GPU 0, for the display 12; "
         "9 memory allocations 3 ms, 0 freed 0 ms; 5 pipelines made, 10 textures uploaded (1.5 MB, 0.4 of it decoded, "
         "1.0 "
         "decoded before); presenting 50 ms; "
@@ -3193,6 +3196,105 @@ TEST(GpuPassesTest, NamesTheLongest) {
         "000000ab (7.0) 12345678 (3.0); 0.50 ms: 1.0 x compute, 2.0 dispatches of 128 workgroups, 1.00M invocations, "
         "0.002 MB of buffers copied, 1.0 buffers of 8.0 MB left in the game's memory, shaders "
         "00000007; 0.25 ms: to the window");
+}
+
+// The queue has filled when a presentation waits for the display after some that did not; where the
+// waits go on, it is not told again.
+TEST(DisplayQueueTest, TellsOnceWhenItFills) {
+    using std::chrono::milliseconds;
+    constexpr milliseconds kNone{0};
+    nvn::DisplayQueue queue;
+    EXPECT_FALSE(queue.Filled(std::chrono::microseconds(900), std::chrono::microseconds(900)));
+    EXPECT_TRUE(queue.Filled(milliseconds(2), kNone));
+    for (int i = 0; i < 100; ++i) {
+        EXPECT_FALSE(queue.Filled(milliseconds(5), kNone));
+    }
+    EXPECT_FALSE(queue.Filled(kNone, kNone));
+    EXPECT_FALSE(queue.Filled(milliseconds(5), kNone));  // one that did not wait is not enough
+    EXPECT_FALSE(queue.Filled(kNone, kNone));
+    EXPECT_FALSE(queue.Filled(kNone, kNone));
+    EXPECT_TRUE(queue.Filled(milliseconds(5), kNone));
+
+    // Handing frames over always takes a while: told once, and the waits for an image all the same.
+    EXPECT_TRUE(queue.Filled(kNone, milliseconds(4)));
+    EXPECT_FALSE(queue.Filled(kNone, milliseconds(4)));
+    EXPECT_FALSE(queue.Filled(kNone, milliseconds(4)));
+    EXPECT_TRUE(queue.Filled(milliseconds(2), milliseconds(4)));
+}
+
+// Ten minutes of a game with 12 ms of work a frame, paced as WindowAcquireTexture does it, on a FIFO
+// swapchain of three images and a display of `display`'s period.
+struct Paced {
+    int over = 0;             // frames whose work, with the waits for the display in it, took a vsync or more
+    int twice = 0;            // vsyncs of the display that showed a frame again
+    double latency_ms = 0.0;  // from a frame's begin to the display, on average
+};
+Paced Pace(std::chrono::nanoseconds display, bool shortens) {
+    using std::chrono::steady_clock;
+    using Time = steady_clock::time_point;
+    using std::chrono::milliseconds;
+    constexpr milliseconds kRecording{2};
+    constexpr milliseconds kDrawing{6};
+    constexpr int kFrames = 36'000;
+    Paced paced;
+    nvn::DisplayQueue queue;
+    Time vsync{std::chrono::seconds(100)};
+    Time begun = vsync;
+    std::array<Time, 2> shown{};  // the last two frames
+    std::optional<Time> filled;   // when the game can know it
+    std::chrono::nanoseconds in_work{0};
+    std::chrono::nanoseconds latency{0};
+    for (int frame = 0; frame < kFrames; ++frame) {
+        // Work of 11 to 13 ms, and what of the last presentation's wait came after the frame began.
+        const std::chrono::nanoseconds work = milliseconds(11 + (frame * 7 % 3)) + in_work;
+        paced.over += work >= nvn::kVsyncPeriod ? 1 : 0;
+        const Time presented = begun + work;
+        const Time recorded = presented + kRecording;
+        const Time acquired = std::max(recorded, shown[0]);  // the image of three frames before is free
+        const Time drawn = std::max<Time>(acquired + kDrawing, shown[1] + (display / 2));
+        const auto periods = (drawn.time_since_epoch() + display - std::chrono::nanoseconds(1)) / display;
+        const Time at = Time(periods * display);
+        paced.twice += frame > 2 && at - shown[1] > display * 3 / 2 ? 1 : 0;
+        latency += at - begun;
+        shown = {shown[1], at};
+        if (queue.Filled(acquired - recorded, {})) {
+            filled = acquired;
+        }
+        vsync = nvn::NextVsync(vsync, presented, 1);
+        begun = std::max(presented, vsync);
+        if (shortens && filled && *filled <= begun) {
+            vsync = std::max(vsync, begun) + nvn::kVsyncPeriod;
+            begun = vsync;
+            filled.reset();
+        }
+        in_work = acquired > recorded ? std::max<std::chrono::nanoseconds>(acquired - begun, {}) : milliseconds(0);
+    }
+    paced.latency_ms = std::chrono::duration<double, std::milli>(latency).count() / kFrames;
+    return paced;
+}
+
+// A display a little slower than the console's: its waits stay out of the game's work, frames are
+// shown sooner than with a full queue, and none is shown twice for it. On others nothing changes.
+TEST(DisplayQueueTest, KeepsTheDisplaysWaitsOutOfTheGamesWork) {
+    for (const double hertz : {59.94, 59.0}) {
+        SCOPED_TRACE(hertz);
+        const auto period = std::chrono::nanoseconds(std::llround(1e9 / hertz));
+        const Paced full = Pace(period, false);
+        const Paced shortened = Pace(period, true);
+        EXPECT_GT(full.over, 1000);
+        EXPECT_EQ(shortened.over, 0);
+        EXPECT_LT(shortened.latency_ms, full.latency_ms - 5.0);
+        EXPECT_EQ(shortened.twice, 0);
+    }
+    for (const double hertz : {60.05, 144.0}) {
+        SCOPED_TRACE(hertz);
+        const auto period = std::chrono::nanoseconds(std::llround(1e9 / hertz));
+        const Paced without = Pace(period, false);
+        const Paced with = Pace(period, true);
+        EXPECT_EQ(with.over, 0);
+        EXPECT_EQ(with.twice, without.twice);
+        EXPECT_EQ(with.latency_ms, without.latency_ms);
+    }
 }
 
 // Presentations are shown at the console's vsyncs on the host's clock: `interval` vsyncs after the

@@ -378,6 +378,8 @@ struct Device::Impl {
     std::uint64_t presents = 0;
     Device::Stats stats;          // all but submissions and presents, kept above
     std::uint64_t submit_ns = 0;  // Device::HostTimes'
+    std::uint64_t display_wait_ns = 0;
+    std::uint64_t show_ns = 0;
     std::uint64_t retire_ns = 0;
 
     // With a surface: its swapchain, made at the first presentation and again when the window's

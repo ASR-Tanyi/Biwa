@@ -296,16 +296,24 @@ class StatsReporter {
     struct Presents {
         std::array<std::uint64_t, 4> by_interval{};
         std::uint64_t sleep_ns = 0;
-        std::uint64_t behind_ns = 0;           // Submissions::waited_ns
+        std::uint64_t behind_ns = 0;        // Submissions::waited_ns
+        std::uint64_t display_wait_ns = 0;  // Device::HostTimes'
+        std::uint64_t show_ns = 0;
+        std::uint64_t display_filled = 0;      // State's
         nvn::FrameTimes::Summary frame_times;  // since the last look
         nvn::FrameParts frame_parts;
     };
     [[nodiscard]] Presents PresentStats() const {
         nvn::State& state = graphics_.state();
         const std::scoped_lock lock(state.mutex);
+        const gpu::Device::HostTimes times =
+            state.submissions ? state.submissions->host_times() : gpu::Device::HostTimes{};
         return {.by_interval = state.presents_by_interval,
                 .sleep_ns = state.vsync_sleep_ns.load(),
                 .behind_ns = state.submissions ? state.submissions->waited_ns() : 0,
+                .display_wait_ns = times.display_wait_ns,
+                .show_ns = times.show_ns,
+                .display_filled = state.display_filled,
                 .frame_times = state.frame_times.Take(),
                 .frame_parts = std::exchange(state.frame_parts, {})};
     }
@@ -355,6 +363,13 @@ class StatsReporter {
                                 presents_now.by_interval[2] - presents_before.by_interval[2],
                                 presents_now.by_interval[3] - presents_before.by_interval[3],
                                 per_second(presents_now.sleep_ns, presents_before.sleep_ns) / 1e6);
+            // The host's display: what its queue holds up, and the frames begun later to shorten it.
+            line += std::format(
+                "; waiting for the display {:.1f} ms/s, and handing it frames {:.1f} ms/s; {} frames begun a vsync "
+                "later as its queue was full",
+                per_second(presents_now.display_wait_ns, presents_before.display_wait_ns) / 1e6,
+                per_second(presents_now.show_ns, presents_before.show_ns) / 1e6,
+                presents_now.display_filled - presents_before.display_filled);
             // Where a frame's time goes: the GPU's running and the host's recording and hashing, in
             // ms/s, and what a frame asks of the GPU.
             const double frames = std::max(presents * seconds, 1.0);

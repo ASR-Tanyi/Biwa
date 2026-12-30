@@ -142,12 +142,13 @@ inline std::string SlowFrame(std::chrono::steady_clock::duration took, std::chro
         "pipelines), making "
         "images and buffers {:.0f} (creating images {:.0f}, binding them {:.0f}), waiting for textures {:.0f}, handing "
         "over {:.0f}, letting go {:.0f}, waiting for "
-        "the GPU {:.0f}; {} memory allocations {:.0f} ms, {} freed {:.0f} ms; {} pipelines made, {} textures uploaded "
+        "the GPU {:.0f}, for the display {:.0f}; {} memory allocations {:.0f} ms, {} freed {:.0f} ms; {} pipelines "
+        "made, {} textures uploaded "
         "({:.1f} MB, {:.1f} of it decoded, {:.1f} decoded before); presenting {:.0f} ms",
         in_ms(took), of(&Times::record_ns), of(&Times::pipeline_wait_ns), of(&Times::make_ns), of(&Times::create_ns),
         of(&Times::bind_ns), of(&Times::upload_wait_ns), of(&Times::submit_ns), of(&Times::retire_ns),
-        of(&Times::wait_ns), after.allocations - before.allocations, of(&Times::allocate_ns),
-        after.frees - before.frees, of(&Times::free_ns), after.pipelines - before.pipelines,
+        of(&Times::wait_ns), of(&Times::display_wait_ns) + of(&Times::show_ns), after.allocations - before.allocations,
+        of(&Times::allocate_ns), after.frees - before.frees, of(&Times::free_ns), after.pipelines - before.pipelines,
         after.uploads - before.uploads, megabytes(&Times::upload_bytes), megabytes(&Times::decoded_bytes),
         megabytes(&Times::kept_bytes), in_ms(presenting));
     // The longest calls first, those of a millisecond or more.

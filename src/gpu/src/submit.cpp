@@ -3716,9 +3716,11 @@ Result<std::uint64_t> PresentToSwapchain(Device::Impl& impl, const std::shared_p
         }
         VkSemaphore acquired = chain.acquired[chain.next];
         std::uint32_t index = 0;
+        const auto acquiring = std::chrono::steady_clock::now();
         const VkResult result =
             vk.vkAcquireNextImageKHR(impl.core->device, chain.handle, std::numeric_limits<std::uint64_t>::max(),
                                      acquired, VK_NULL_HANDLE, &index);
+        impl.display_wait_ns += Nanoseconds(std::chrono::steady_clock::now() - acquiring);
         if (result == VK_ERROR_OUT_OF_DATE_KHR && attempt == 0) {
             chain.stale = true;
             continue;
@@ -3745,7 +3747,9 @@ Result<std::uint64_t> PresentToSwapchain(Device::Impl& impl, const std::shared_p
                                     .swapchainCount = 1,
                                     .pSwapchains = &chain.handle,
                                     .pImageIndices = &index};
+        const auto showing = std::chrono::steady_clock::now();
         const VkResult presented = vk.vkQueuePresentKHR(impl.core->queue, &info);
+        impl.show_ns += Nanoseconds(std::chrono::steady_clock::now() - showing);
         if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR) {
             chain.stale = true;
         } else if (presented != VK_SUCCESS) {
@@ -3971,6 +3975,8 @@ Device::HostTimes Device::host_times() const {
             .submit_ns = impl_->submit_ns,
             .retire_ns = impl_->retire_ns,
             .wait_ns = impl_->stats.wait_ns,
+            .display_wait_ns = impl_->display_wait_ns,
+            .show_ns = impl_->show_ns,
             .allocate_ns = impl_->core->live.allocate_ns,
             .allocations = impl_->core->live.allocations,
             .free_ns = impl_->core->live.free_ns,

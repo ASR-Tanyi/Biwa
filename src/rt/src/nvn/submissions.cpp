@@ -96,6 +96,11 @@ void Submissions::Run() {
             }
             if (item.presentation) {
                 --presents_waiting_;
+                const std::chrono::nanoseconds image(times->display_wait_ns - host_times_.display_wait_ns);
+                const std::chrono::nanoseconds handing(times->show_ns - host_times_.show_ns);
+                if (display_queue_.Filled(image, handing)) {
+                    display_filled_ = true;
+                }
                 host_times_ = *times;
             }
             lock.unlock();  // what the item was the last to hold goes without it

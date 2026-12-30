@@ -1531,22 +1531,37 @@ constexpr std::int32_t kAcquired = 0;
 // the last presentation is shown (State::vsync), which paces the game at the console's rate whatever
 // the host display's. It waits here, as the console does, and not in presenting: a game may take
 // the time spent here for its spare time and all the rest for work, and present every second vsync
-// when that is too much.
+// when that is too much. For the same reason a frame begins a vsync later here when the host
+// display's queue has filled (DisplayQueue), rather than each waiting for the display further on.
 std::int32_t WindowAcquireTexture(Nvn& nvn, Address window, Address sync, Address index) {
     constexpr std::string_view kFunction = "nvnWindowAcquireTexture";
     State& state = StateOf(nvn);
+    const auto sleep_until = [&](std::chrono::steady_clock::time_point shown) {
+        if (const auto now = std::chrono::steady_clock::now(); shown > now) {
+            std::this_thread::sleep_until(shown);  // without the lock: other threads go on
+            const auto woke = std::chrono::steady_clock::now();
+            state.vsync_sleep_ns += Waited::Ns(woke - now);
+            if (CallTimes::Get().on()) {
+                CallTimes::Wait({.timed = Waited::Ns(shown - now), .late = Waited::Ns(woke - shown), .times = 1});
+            }
+        }
+    };
     std::chrono::steady_clock::time_point shown;
+    Submissions* submissions = nullptr;
     {
         const Lock lock(state.mutex);
         shown = state.vsync;
+        submissions = state.submissions.get();
     }
-    if (const auto now = std::chrono::steady_clock::now(); shown > now) {
-        std::this_thread::sleep_until(shown);  // without the lock: other threads go on
-        const auto woke = std::chrono::steady_clock::now();
-        state.vsync_sleep_ns += Waited::Ns(woke - now);
-        if (CallTimes::Get().on()) {
-            CallTimes::Wait({.timed = Waited::Ns(shown - now), .late = Waited::Ns(woke - shown), .times = 1});
+    sleep_until(shown);
+    if (submissions != nullptr && submissions->TakeDisplayFilled()) {
+        {
+            const Lock lock(state.mutex);
+            state.vsync = std::max(state.vsync, std::chrono::steady_clock::now()) + kVsyncPeriod;
+            shown = state.vsync;
         }
+        ++state.display_filled;
+        sleep_until(shown);
     }
     const Lock lock(state.mutex);
     Window& acquired = state.Get<Window>(Kind::kWindow, window, kFunction);

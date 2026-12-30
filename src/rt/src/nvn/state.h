@@ -284,6 +284,7 @@ class State {
     // and the time nvnWindowAcquireTexture slept until their vsyncs.
     std::array<std::uint64_t, 4> presents_by_interval{};
     std::atomic<std::uint64_t> vsync_sleep_ns{0};
+    std::atomic<std::uint64_t> display_filled{0};  // frames begun a vsync later for the display's queue
     FrameTimes frame_times;
     gpu::Device::HostTimes host_times;                  // at the last presentation (SlowFrame)
     std::chrono::steady_clock::time_point presented{};  // when that was
