@@ -28,6 +28,7 @@
 #define XXH_INLINE_ALL
 #include <xxhash.h>
 
+#include "astc.h"
 #include "biwa/gpu/device.h"
 #include "pipelines.h"
 #include "timed.h"
@@ -532,13 +533,24 @@ struct Staged {
 };
 // The textures a submission uploads, kept should it be recorded again.
 struct Uploads {
+    // A level of a layer in ASTC blocks, for the device to decode.
+    struct Blocks {
+        VkImageSubresourceLayers level{};
+        std::uint32_t width = 0;  // texels
+        std::uint32_t height = 0;
+        std::uint32_t columns = 0;  // blocks
+        std::uint32_t rows = 0;
+        std::uint32_t first = 0;  // the first of them in `staged`
+    };
     struct Upload {
         Staged staged;
         std::vector<VkBufferImageCopy> regions;
+        std::array<std::uint32_t, 2> block{};  // or, decoded by the device: a block's texels, across and down
+        std::vector<Blocks> blocks;
         std::uint64_t hash = 0;  // of the storage's bytes
     };
     std::map<const TextureBacking*, Upload> made;
-    // Those decoded, to be kept once the workers are done.
+    // Those the workers decode, to be kept once they are done.
     std::vector<std::pair<DecodedTextures::Key, std::shared_ptr<const DecodedTextures::Texels>>> decoded;
     PoolBacking* staging = nullptr;  // the staging buffer with room left, and how much is taken
     std::uint64_t used = 0;
@@ -2637,8 +2649,18 @@ class Translator {
                         std::format("an ASTC texture of {} slices, blocks of {} x {} texels and {} bytes", desc.depth,
                                     across, down, tiled.bytes));
         }
+        // ASTC blocks go up as they are where the device decodes them, else the workers' texels do.
+        const auto blocks_size = [&] {
+            std::uint64_t size = 0;
+            for (const LevelLayout& level : std::span(layout->levels).first(tiled.levels)) {
+                size += std::uint64_t{level.columns} * level.rows * kAstcBlockBytes * tiled.layers;
+            }
+            return size;
+        };
+        const bool on_device = image.decoded && DeviceDecodes(blocks_size());
+        const bool by_workers = image.decoded && !on_device;
         // What a level's texels are in the buffer: its rows of blocks as they are, or rows of RGBA8
-        // texels where they are decoded.
+        // texels where the workers decode them.
         struct Rows {
             std::uint32_t width = 0;
             std::uint32_t height = 0;
@@ -2649,8 +2671,8 @@ class Translator {
             const LevelLayout& shape = layout->levels[level];
             Rows rows{.width = std::max(desc.width >> level, 1U), .height = std::max(desc.height >> level, 1U)};
             rows.bytes =
-                image.decoded ? std::uint64_t{rows.width} * kRgba8Bytes : std::uint64_t{shape.columns} * tiled.bytes;
-            rows.count = image.decoded ? rows.height : shape.rows;
+                by_workers ? std::uint64_t{rows.width} * kRgba8Bytes : std::uint64_t{shape.columns} * tiled.bytes;
+            rows.count = by_workers ? rows.height : shape.rows;
             return rows;
         };
         std::uint64_t total = 0;
@@ -2662,10 +2684,10 @@ class Translator {
         if (!staged) {
             return std::unexpected(std::move(staged).error());
         }
-        // An ASTC texture's texels as decoded before, or room to keep them as they are decoded now.
+        // The texels as the workers decoded them before, or room to keep them as they do now.
         std::shared_ptr<const DecodedTextures::Texels> known;
         std::shared_ptr<DecodedTextures::Texels> kept;
-        if (image.decoded) {
+        if (by_workers) {
             const DecodedTextures::Key key{.hash = *hash, .size = bytes.size(), .format = desc.format, .layout = tiled};
             known = impl_.decoded.Find(key);
             if (known == nullptr && impl_.decoded.Keeps(total)) {
@@ -2678,14 +2700,14 @@ class Translator {
             const std::uint64_t size = std::min(kPieceBytes, total - from);
             Add({.to = staged->bytes.subspan(from, size), .known = known, .at = from});
         }
-        std::vector<VkBufferImageCopy> regions;
+        Uploads::Upload upload{.staged = *staged, .block = {across, down}, .hash = *hash};
         std::uint64_t at = 0;
         for (std::uint32_t layer = 0; layer < tiled.layers; ++layer) {
             for (std::uint32_t level = 0; level < tiled.levels; ++level) {
                 const LevelLayout& shape = layout->levels[level];
                 const Rows rows = rows_of(level);
                 // Some rows of blocks at a time, for the workers to share a large level.
-                const std::uint64_t block_row = rows.bytes * (image.decoded ? down : 1);
+                const std::uint64_t block_row = rows.bytes * (by_workers ? down : 1);
                 const auto most = static_cast<std::uint32_t>(std::max<std::uint64_t>(kPieceBytes / block_row, 1));
                 for (std::uint32_t slice = 0; slice < shape.slices; ++slice) {
                     for (std::uint32_t row = 0; known == nullptr && row < shape.rows; row += most) {
@@ -2698,7 +2720,7 @@ class Translator {
                                     .from = bytes,
                                     .red_and_blue_swapped = image.red_and_blue_swapped};
                         std::uint64_t size = block_row * taken;
-                        if (image.decoded) {
+                        if (by_workers) {
                             piece.width = rows.width;
                             piece.height = std::min(taken * down, rows.height - (row * down));
                             size = rows.bytes * piece.height;
@@ -2709,23 +2731,58 @@ class Translator {
                         Add(std::move(piece));
                     }
                 }
-                regions.push_back({.bufferOffset = staged->offset + at,
-                                   .bufferRowLength = image.decoded ? 0 : shape.columns * tiled.block,
-                                   .bufferImageHeight = image.decoded ? 0 : shape.rows * down,
-                                   .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                                                        .mipLevel = level,
-                                                        .baseArrayLayer = layer,
-                                                        .layerCount = 1},
-                                   .imageExtent = {rows.width, rows.height, shape.slices}});
+                const VkImageSubresourceLayers place{.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                                     .mipLevel = level,
+                                                     .baseArrayLayer = layer,
+                                                     .layerCount = 1};
+                if (on_device) {
+                    upload.blocks.push_back({.level = place,
+                                             .width = rows.width,
+                                             .height = rows.height,
+                                             .columns = shape.columns,
+                                             .rows = shape.rows,
+                                             .first = static_cast<std::uint32_t>(at / kAstcBlockBytes)});
+                    impl_.stats.device_decoded_bytes += std::uint64_t{rows.width} * rows.height * kRgba8Bytes;
+                } else {
+                    upload.regions.push_back({.bufferOffset = staged->offset + at,
+                                              .bufferRowLength = by_workers ? 0 : shape.columns * tiled.block,
+                                              .bufferImageHeight = by_workers ? 0 : shape.rows * down,
+                                              .imageSubresource = place,
+                                              .imageExtent = {rows.width, rows.height, shape.slices}});
+                }
                 at += rows.bytes * rows.count * shape.slices;
             }
         }
-        CopyUp(image, uploads_.made[&image] = {.staged = *staged, .regions = std::move(regions), .hash = *hash});
+        CopyUp(image, uploads_.made[&image] = std::move(upload));
         return {};
     }
 
-    // Texels on their way to a texture: untiled, and decoded if they are ASTC (`width` not 0: that
-    // many RGBA8 texels in each of `height` rows; yuzu's decoder, third_party/yuzu/UPSTREAM.md).
+    // Whether the device decodes an ASTC texture of so many bytes of blocks. The first one has its
+    // decoder begun, and is decoded by the workers, as are those that come before it is there.
+    bool DeviceDecodes(std::uint64_t size) {
+        if (!impl_.astc_on_device || size > impl_.core->storage_range) {
+            return false;
+        }
+        if (impl_.astc == nullptr) {
+            impl_.astc = std::make_unique<AstcDecoder>(*impl_.core);
+            return false;
+        }
+        if (!impl_.astc->Ready()) {
+            return false;
+        }
+        if (impl_.astc_texels == nullptr) {
+            Result<std::unique_ptr<PoolBacking>> made = MakeBuffer(impl_.core, Device::Impl::kAstcTexelsSize, true);
+            if (!made) {  // no room for it: the workers go on
+                impl_.astc_on_device = false;
+                return false;
+            }
+            impl_.astc_texels = *std::move(made);
+        }
+        return true;
+    }
+
+    // Texels on their way to a texture: untiled, and decoded if the workers decode them (`width` not 0:
+    // that many RGBA8 texels in each of `height` rows; yuzu's decoder, third_party/yuzu/UPSTREAM.md).
     static constexpr std::uint64_t kAstcBlockBytes = 16;
     static constexpr std::uint64_t kRgba8Bytes = 4;
     // ASTC's 2D block sizes, across x down.
@@ -2835,17 +2892,77 @@ class Translator {
         return Staged{
             .buffer = uploads_.staging->buffer, .offset = at, .bytes = std::span(uploads_.staging->mapped + at, size)};
     }
-    // Copies a texture's texels from the staging buffer into it.
+    // Copies a texture's texels from the staging buffer into it, decoded on the way if they are blocks
+    // for the device to decode.
     void CopyUp(TextureBacking& image, const Uploads::Upload& upload) {
         EndRendering(Restart::kTransfer);
         Mark({.kind = Pass::Kind::kUpload});
         Transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        vk_.vkCmdCopyBufferToImage(commands_, upload.staged.buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                   static_cast<std::uint32_t>(upload.regions.size()), upload.regions.data());
+        if (upload.blocks.empty()) {
+            vk_.vkCmdCopyBufferToImage(commands_, upload.staged.buffer, image.image,
+                                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                       static_cast<std::uint32_t>(upload.regions.size()), upload.regions.data());
+        } else {
+            DecodeUp(image, upload);
+        }
         ++impl_.stats.uploads;
         impl_.stats.upload_bytes += upload.staged.bytes.size();
         Remember(image);
         image.uploaded = upload.hash;
+    }
+
+    // Decodes blocks into the device's buffer for texels, and copies them from there into the texture:
+    // so a texture is an image like any other, which shaders only sample. The textures of a
+    // submission fill the buffer one after another; once it is full it is filled again from its start,
+    // after the copies out of it, and so it is by the next submission. A level larger than what is left
+    // of it goes in parts, some rows of blocks at a time.
+    void DecodeUp(TextureBacking& image, const Uploads::Upload& upload) {
+        constexpr std::uint64_t kSize = Device::Impl::kAstcTexelsSize;
+        VkBuffer texels = impl_.astc_texels->buffer;
+        impl_.astc->Bind(
+            commands_,
+            {.buffer = upload.staged.buffer, .offset = upload.staged.offset, .range = upload.staged.bytes.size()},
+            {.buffer = texels, .range = kSize});
+        std::vector<VkBufferImageCopy> decoded;
+        const auto copy_out = [&] {
+            if (decoded.empty()) {
+                return;
+            }
+            MemoryBarrier({VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT},
+                          {VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT});
+            vk_.vkCmdCopyBufferToImage(commands_, texels, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                       static_cast<std::uint32_t>(decoded.size()), decoded.data());
+            decoded.clear();
+        };
+        for (const Uploads::Blocks& level : upload.blocks) {
+            const std::uint32_t down = upload.block[1];
+            const std::uint64_t row = level.width * kRgba8Bytes;
+            for (std::uint32_t first = 0; first < level.rows;) {
+                const std::uint64_t left = row * (level.height - (std::uint64_t{first} * down));
+                if (astc_used_ + std::min(left, kSize) > kSize) {
+                    copy_out();
+                    MemoryBarrier({VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
+                                   VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT},
+                                  {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT});
+                    astc_used_ = 0;
+                }
+                const std::uint32_t taken =
+                    left <= kSize ? level.rows - first : static_cast<std::uint32_t>(kSize / (row * down));
+                const std::uint32_t height = std::min(taken * down, level.height - (first * down));
+                impl_.astc->Decode(commands_, {.block = upload.block,
+                                               .blocks = {level.columns, taken},
+                                               .size = {level.width, height},
+                                               .first_block = level.first + (first * level.columns),
+                                               .first_texel = static_cast<std::uint32_t>(astc_used_ / kRgba8Bytes)});
+                decoded.push_back({.bufferOffset = astc_used_,
+                                   .imageSubresource = level.level,
+                                   .imageOffset = {.y = static_cast<std::int32_t>(first * down)},
+                                   .imageExtent = {level.width, height, 1}});
+                astc_used_ += row * height;
+                first += taken;
+            }
+        }
+        copy_out();
     }
 
     // A linear texture (one level, one layer): its rows of blocks `pitch` bytes apart, copied as they
@@ -2886,7 +3003,8 @@ class Translator {
                                        .bufferImageHeight = rows * BlockDown(tiled),
                                        .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
                                        .imageExtent = {tiled.width, tiled.height, 1}};
-        CopyUp(image, uploads_.made[&image] = {.staged = *staged, .regions = {region}, .hash = *hash});
+        CopyUp(image, uploads_.made[&image] = {
+                          .staged = *staged, .regions = {region}, .block = {}, .blocks = {}, .hash = *hash});
         return {};
     }
 
@@ -3303,6 +3421,7 @@ class Translator {
     Pending& pending_;
     Uploads& uploads_;
     std::vector<PipelineStore::Future> missing_;
+    std::uint64_t astc_used_ = Device::Impl::kAstcTexelsSize;  // of Impl::astc_texels, which others filled before
     bool rendering_ = false;
     // The last rendering: its targets, and what ended it.
     std::vector<std::shared_ptr<Texture>> last_targets_;
@@ -3633,6 +3752,7 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
         impl.stats.hashed_bytes = first.hashed_bytes;
         impl.stats.hash_ns = first.hash_ns;
         impl.stats.textures_changed = first.textures_changed;
+        impl.stats.device_decoded_bytes = first.device_decoded_bytes;
         impl.stats.decoded_bytes = first.decoded_bytes;
         impl.stats.kept_bytes = first.kept_bytes;
         submission.write_backs.clear();
@@ -3647,8 +3767,12 @@ Result<std::uint64_t> SubmitLocked(Device::Impl& impl, std::span<const std::shar
     impl.stats.record_ns += Nanoseconds(recorded - recording);
     impl.workers->Finish();
     impl.stats.upload_wait_ns += Nanoseconds(std::chrono::steady_clock::now() - recorded);
-    for (auto& [key, texels] : uploads.decoded) {
-        impl.decoded.Keep(key, std::move(texels));
+    if (impl.astc_texels != nullptr) {
+        impl.decoded.Clear();  // the device decodes from now on, faster than they are worth their memory
+    } else {
+        for (auto& [key, texels] : uploads.decoded) {
+            impl.decoded.Keep(key, std::move(texels));
+        }
     }
     if (const VkResult result = vk.vkEndCommandBuffer(submission.commands); result != VK_SUCCESS) {
         return drop(VulkanError("vkEndCommandBuffer", result));
@@ -3984,6 +4108,7 @@ Device::HostTimes Device::host_times() const {
             .pipelines = pipelines.at_draws,
             .uploads = impl_->stats.uploads,
             .upload_bytes = impl_->stats.upload_bytes,
+            .device_decoded_bytes = impl_->stats.device_decoded_bytes,
             .decoded_bytes = impl_->stats.decoded_bytes,
             .kept_bytes = impl_->stats.kept_bytes};
 }

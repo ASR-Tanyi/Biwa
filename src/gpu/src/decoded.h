@@ -65,6 +65,11 @@ class DecodedTextures {
             kept_.pop_back();
         }
     }
+    void Clear() {
+        by_key_.clear();
+        kept_.clear();
+        bytes_ = 0;
+    }
     [[nodiscard]] std::uint64_t bytes() const { return bytes_; }
 
    private:

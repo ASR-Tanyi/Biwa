@@ -3060,6 +3060,7 @@ TEST(SlowFrameTest, SaysWhereTheTimeWent) {
                                              .pipelines = 5,
                                              .uploads = 13,
                                              .upload_bytes = 1'500'000,
+                                             .device_decoded_bytes = 9'000'000,
                                              .decoded_bytes = 400'000,
                                              .kept_bytes = 1'000'000};
     EXPECT_EQ(
@@ -3070,7 +3071,7 @@ TEST(SlowFrameTest, SaysWhereTheTimeWent) {
         "waiting for the GPU 0, for the display 12; "
         "9 memory allocations 3 ms, 0 freed 0 ms; 5 pipelines made, 10 textures uploaded (1.5 MB, 0.4 of it decoded, "
         "1.0 "
-        "decoded before); presenting 50 ms; "
+        "decoded before; 9.0 MB decoded by the GPU); presenting 50 ms; "
         "this thread's calls: WaitSynchronization 200 ms "
         "(1), nvnTextureInitialize 50 ms (2); its own code 350 ms; other threads': SendSyncRequest 90 ms (1); "
         "2.5 MB read from the RomFS\n");

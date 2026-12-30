@@ -67,6 +67,9 @@ struct DeviceOptions {
     // How many worker threads make recorded pipelines (0: half the host's hardware threads, at
     // least one).
     unsigned compile_threads = 0;
+    // ASTC textures decoded by a compute shader, once the device has made its pipeline (begun at the
+    // first such texture); off, and until then: by worker threads.
+    bool astc_on_device = true;
 };
 
 // Where a frame of `width` x `height` is shown in a window of `window_width` x `window_height`: as
@@ -197,9 +200,10 @@ class Device {
         std::uint64_t uniforms_unbound = 0;  // read as zeros by a draw or dispatch: none was bound
         std::uint64_t uploads = 0;
         std::uint64_t upload_bytes = 0;
-        std::uint64_t decoded_bytes = 0;   // of those, decoded
-        std::uint64_t kept_bytes = 0;      // and taken as decoded before (decoded_held_bytes)
-        std::uint64_t upload_wait_ns = 0;  // recording done, for the threads that untile and decode them
+        std::uint64_t device_decoded_bytes = 0;  // the texels the device decoded from ASTC
+        std::uint64_t decoded_bytes = 0;         // those threads decoded (these are uploaded)
+        std::uint64_t kept_bytes = 0;            // and those taken as decoded before (decoded_held_bytes)
+        std::uint64_t upload_wait_ns = 0;        // recording done, for the threads that untile and decode them
         std::uint64_t hashed_bytes = 0;
         std::uint64_t hash_ns = 0;
         // The bytes of textures sampled that needed no look, being in pools the game's CPU does not
@@ -248,8 +252,9 @@ class Device {
         std::uint64_t pipelines = 0;  // made for draws
         std::uint64_t uploads = 0;
         std::uint64_t upload_bytes = 0;
-        std::uint64_t decoded_bytes = 0;  // of those, decoded
-        std::uint64_t kept_bytes = 0;     // and taken as decoded before
+        std::uint64_t device_decoded_bytes = 0;  // the texels the device decoded from ASTC
+        std::uint64_t decoded_bytes = 0;         // those threads decoded (these are uploaded)
+        std::uint64_t kept_bytes = 0;            // and those taken as decoded before
     };
     [[nodiscard]] HostTimes host_times() const;
 
@@ -308,7 +313,7 @@ class Device {
         std::uint64_t recorded = 0;
     };
     [[nodiscard]] Ahead pipelines_ahead() const;
-    // Waits until the workers have made every recorded pipeline.
+    // Waits until the workers have made every recorded pipeline, and ASTC's is made if it was begun.
     void WaitForPipelinesAhead();
 
     struct Impl;  // in src/gpu/src/vulkan.h

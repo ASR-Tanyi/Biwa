@@ -116,7 +116,7 @@ biwa_add_test(gpu_test
     DEPS gpu shader platform
     ENVIRONMENT ${biwa_vulkan_test_environment})
 target_include_directories(gpu_test PRIVATE ${PROJECT_SOURCE_DIR}/src/gpu/src)  # "shaders.h"
-target_compile_definitions(gpu_test PRIVATE BIWA_SHADER_SOURCES="${PROJECT_SOURCE_DIR}/src/gpu/shaders")
+target_compile_definitions(gpu_test PRIVATE BIWA_SOURCES="${PROJECT_SOURCE_DIR}")
 
 biwa_add_test(window_test SOURCES window/editor_test.cpp window/input_test.cpp window/window_test.cpp DEPS window)
 target_include_directories(window_test PRIVATE ${PROJECT_SOURCE_DIR}/src/window/src)  # "editor.h"

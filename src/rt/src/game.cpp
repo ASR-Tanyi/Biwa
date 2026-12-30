@@ -386,7 +386,8 @@ class StatsReporter {
                 "{:.0f} draws, {:.0f} dispatches, {:.0f} renderings, {:.0f} barriers, {:.1f} copies of render targets "
                 "({:.1f} of depth, {:.1f} MB), {:.1f} depth targets sampled in place, {:.1f} uploads ({:.1f} MB, "
                 "{:.1f} "
-                "of it decoded, {:.1f} decoded before), {:.1f} uniform buffers read with none bound",
+                "of it decoded, {:.1f} decoded before; {:.1f} MB decoded by the GPU), {:.1f} uniform buffers read with "
+                "none bound",
                 per_second(gpu_now.gpu_ns, gpu_before.gpu_ns) / 1e6,
                 per_second(gpu_now.image_wait_ns, gpu_before.image_wait_ns) / 1e6,
                 per_second(gpu_now.record_ns, gpu_before.record_ns) / 1e6,
@@ -405,6 +406,7 @@ class StatsReporter {
                 per_frame(gpu_now.upload_bytes, gpu_before.upload_bytes) / 1e6,
                 per_frame(gpu_now.decoded_bytes, gpu_before.decoded_bytes) / 1e6,
                 per_frame(gpu_now.kept_bytes, gpu_before.kept_bytes) / 1e6,
+                per_frame(gpu_now.device_decoded_bytes, gpu_before.device_decoded_bytes) / 1e6,
                 per_frame(gpu_now.uniforms_unbound, gpu_before.uniforms_unbound));
             // Renderings that only go on with the last one's targets, by what ended it.
             const auto restarts = [&](gpu::Device::Stats::Restart why) {

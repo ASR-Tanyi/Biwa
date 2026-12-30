@@ -14,6 +14,8 @@ biwa_add_module(shader LAYER 2
 file(GLOB_RECURSE biwa_translator_sources CONFIGURE_DEPENDS
     ${PROJECT_SOURCE_DIR}/src/shader/src/*.cpp ${PROJECT_SOURCE_DIR}/src/shader/include/*.h
     ${PROJECT_SOURCE_DIR}/third_party/yuzu/src/* ${PROJECT_SOURCE_DIR}/third_party/yuzu/biwa/*)
+# (A shader of the GPU's, src/gpu/src/shaders.inc: no part of the translator.)
+list(FILTER biwa_translator_sources EXCLUDE REGEX "/host_shaders/")
 list(APPEND biwa_translator_sources ${PROJECT_SOURCE_DIR}/cmake/Dependencies.cmake)  # sirit's version
 list(SORT biwa_translator_sources)
 list(JOIN biwa_translator_sources "\n" biwa_translator_list)

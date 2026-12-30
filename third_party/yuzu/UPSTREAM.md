@@ -14,8 +14,9 @@ lines.
 
 Each file here is at the same path under `src/` upstream. Taken: `src/shader_recompiler/` without
 the GLSL and GLASM back ends (`backend/glsl/`, `backend/glasm/`), its `CMakeLists.txt` and
-`precompiled_headers.h`; the `src/common/` headers it includes; and the ASTC decoder,
-`src/video_core/textures/astc.cpp` and `astc.h`. The SHA-256 is of the file as taken, before any
+`precompiled_headers.h`; the `src/common/` headers it includes; the ASTC decoder,
+`src/video_core/textures/astc.cpp` and `astc.h`; and the one for the GPU,
+`src/video_core/host_shaders/astc_decoder.comp`. The SHA-256 is of the file as taken, before any
 change listed below.
 
 | File | SHA-256 |
@@ -220,6 +221,7 @@ change listed below.
 | `src/shader_recompiler/shader_info.h` | `912f5228b9ad7c0fd2dcac0edd68b4263d94c12f330f17a82740f1c28ac51972` |
 | `src/shader_recompiler/stage.h` | `6f50eafd32df622328adb633de31ed5469c8e8c3f2118429832088cebda1619f` |
 | `src/shader_recompiler/varying_state.h` | `087abc450bf11ad4efcbfb27419b178003628d7fb2b6af9570535e97f7ab2d5b` |
+| `src/video_core/host_shaders/astc_decoder.comp` | `fef0ce5ea40ce89d41a52d9868739b59fd2758460d597db6a8839096a458b376` |
 | `src/video_core/textures/astc.cpp` | `f75ad0d034c0ad4ad10c2651f2ebf8b09d0f84ff9a8f6d911507c107371094b7` |
 | `src/video_core/textures/astc.h` | `5a7ae2b28afd4f162ac092f7751c25b1826a0d0352a077e37f85729633ab0675` |
 
@@ -252,6 +254,15 @@ change listed below.
 - `video_core/textures/astc.h` includes the headers it uses (`<cstdint>`, `<span>`), and
   `video_core/textures/astc.cpp`'s `Decompress` decodes its rows of blocks in the calling thread,
   one after another, instead of queueing them to yuzu's worker threads (`workers.h`, not taken).
+- `video_core/host_shaders/astc_decoder.comp`, for Vulkan only, reads blocks in rows, already out of
+  their block-linear layout (upstream untiles them itself), and writes RGBA8 texels to a buffer
+  (upstream to an image), those past the texture's edges left out. Its texels are the CPU decoder's
+  (`textures/astc.cpp`), bit for bit: weights are spread over the block with integers (upstream's
+  floats round some down), those of plain bits get the step from 0..63 to 0..64 as the others do
+  (upstream leaves it out), and colors are rounded to 8 bits as there. A block the format reserves
+  is all zeros: one with more than 64 weights, or weights of under 24 or over 96 bits, with more
+  than 18 color values or too few bits for them, or with endpoints of a high dynamic range, any of
+  which upstream decodes, past its arrays' ends for some.
 - Biwa's own files, in `biwa/` (GPL-3.0-or-later), stand in for the yuzu files not taken:
   `common/logging/log.h` (the `LOG_*` macros, written to a sink Biwa sets; the log class is
   dropped), `common/settings.h` (the four values the recompiler reads, at yuzu's defaults: no
@@ -261,4 +272,5 @@ change listed below.
 - `CMakeLists.txt` here is Biwa's: it builds the files taken (the sources of yuzu's own list, less
   the GLSL and GLASM back ends) as `biwa_yuzu_shader`, with yuzu's `-fbracket-depth=1024` and
   warnings off, against fmt, Boost Container and Intrusive, and sirit (`cmake/Dependencies.cmake`).
-  It builds the ASTC decoder as `biwa_yuzu_astc`, warnings off, against Boost Container.
+  It builds the ASTC decoder as `biwa_yuzu_astc`, warnings off, against Boost Container. The shader
+  is compiled by `cmake/BiwaShaders.cmake` into `src/gpu/src/shaders.inc`.

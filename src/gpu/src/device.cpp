@@ -26,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "astc.h"
 #include "biwa/core/file.h"
 #include "biwa/core/record_file.h"
 #include "biwa/core/version.h"
@@ -626,6 +627,7 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     BIWA_RETURN_IF_ERROR(core->MakeAllocator());
     core->uniform_alignment = best->properties.limits.minUniformBufferOffsetAlignment;
     core->storage_alignment = best->properties.limits.minStorageBufferOffsetAlignment;
+    core->storage_range = best->properties.limits.maxStorageBufferRange;
     core->bc = best->bc;
     core->max_anisotropy = best->anisotropy ? best->properties.limits.maxSamplerAnisotropy : 1.0F;
     core->storage_images = best->storage_images;
@@ -686,6 +688,7 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     const unsigned threads =
         options.compile_threads != 0 ? options.compile_threads : std::max(std::thread::hardware_concurrency() / 2, 1U);
     impl->workers = std::make_unique<Workers>(threads);
+    impl->astc_on_device = options.astc_on_device;
     core->pipelines = std::make_unique<PipelineStore>(
         *core, options.cache_dir, RecordIdentity(*core, best->properties, features.features, best->variable_pointers),
         threads);
@@ -737,7 +740,13 @@ void Device::SaveCaches() {
     }
 }
 
-void Device::WaitForPipelinesAhead() { impl_->core->pipelines->WaitAhead(); }
+void Device::WaitForPipelinesAhead() {
+    impl_->core->pipelines->WaitAhead();
+    const std::scoped_lock lock(impl_->mutex);
+    if (impl_->astc != nullptr) {
+        impl_->astc->Wait();
+    }
+}
 
 std::string Device::cache_problem() const {
     const std::scoped_lock lock(impl_->cache_mutex);

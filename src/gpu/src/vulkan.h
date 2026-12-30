@@ -40,6 +40,7 @@ std::string_view ResultName(VkResult result);
 // An Errc::kIo error for a failed Vulkan call: "<what>: VK_ERROR_... (<n>)".
 Error VulkanError(std::string_view what, VkResult result);
 
+class AstcDecoder;
 class PipelineStore;
 struct ShapeBacking;
 
@@ -57,6 +58,7 @@ struct Core {
     VmaAllocator allocator = VK_NULL_HANDLE;
     VkDeviceSize uniform_alignment = 256;  // minUniformBufferOffsetAlignment
     VkDeviceSize storage_alignment = 256;  // minStorageBufferOffsetAlignment
+    VkDeviceSize storage_range = 0;        // maxStorageBufferRange: 128 MiB or more
     // Depth-stencil textures' format: D24S8 where the device renders to it, else D32FS8 (every
     // device renders to one of the two).
     VkFormat depth_stencil_format = VK_FORMAT_D24_UNORM_S8_UINT;
@@ -357,7 +359,15 @@ struct Device::Impl {
     // it), and what guards them: not the device's lock, which a submission holds as it is recorded.
     std::mutex blocks_mutex;
     std::map<const std::byte*, std::shared_ptr<const PoolBacking>> blocks;
-    // Threads that untile and decode textures as a submission is recorded, and the last decoded.
+    // Decodes ASTC textures on the device (none until the first one, or where the options have it
+    // off), into a buffer in the device's own memory their texels are then copied from: made once the
+    // decoder is there, and used by every submission in turn.
+    bool astc_on_device = false;
+    std::unique_ptr<AstcDecoder> astc;
+    static constexpr std::uint64_t kAstcTexelsSize = std::uint64_t{64} * 1024 * 1024;
+    std::unique_ptr<PoolBacking> astc_texels;
+    // Threads that untile textures as a submission is recorded, and decode them where the device does
+    // not, and the last they decoded.
     std::unique_ptr<Workers> workers;
     DecodedTextures decoded{std::uint64_t{256} * 1024 * 1024};
     // Copies of render targets that draws sample (TargetCopy), one for each target, kept while their

@@ -17,12 +17,14 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include "astc_blocks.h"
 #include "biwa/core/error.h"
 #include "biwa/gpu/block_linear.h"
 #include "biwa/gpu/commands.h"
@@ -31,6 +33,7 @@
 #include "decoded.h"
 #include "page_memory.h"
 #include "shader/maxwell.h"
+#include "video_core/textures/astc.h"
 
 namespace {
 
@@ -61,6 +64,10 @@ using biwa::gpu::Texture;
 using biwa::gpu::TextureDesc;
 using biwa::gpu::VertexFormat;
 using biwa::gpu::ViewType;
+using biwa::test::AstcBlock;
+using biwa::test::kAstcBlockSizes;
+using biwa::test::RandomAstcBlock;
+using biwa::test::ValidAstc;
 using namespace biwa::test::maxwell;  // NOLINT(google-build-using-namespace): the encoders
 
 constexpr std::uint64_t kForever = ~std::uint64_t{0};
@@ -83,7 +90,7 @@ std::uint32_t Pattern(std::uint32_t x, std::uint32_t y, std::uint32_t layer) {
 class TextureTest : public ::testing::Test {
    protected:
     void SetUp() override {
-        biwa::Result<std::unique_ptr<Device>> made = Device::Create();
+        biwa::Result<std::unique_ptr<Device>> made = Device::Create(options_);
         if (!made) {
             ASSERT_EQ(made.error().code(), Errc::kUnsupported) << made.error();
             GTEST_SKIP() << made.error();
@@ -204,6 +211,7 @@ class TextureTest : public ::testing::Test {
                 .sampler = {.min = biwa::gpu::Filter::kNearest, .mag = biwa::gpu::Filter::kNearest}};
     }
 
+    biwa::gpu::DeviceOptions options_;
     std::unique_ptr<Device> device_;
     PageMemory memory_{0x4000};  // the device uses it as its own, where it can
     std::span<std::byte> storage_ = memory_.span();
@@ -553,8 +561,8 @@ TEST_F(TextureTest, SamplesAstcTextures) {
     }
 }
 
-// Textures of many pieces, which threads share: every texel of a plain one with levels and layers and
-// of one larger than a staging buffer, and an ASTC one whose last blocks are cut short, sampled.
+// Textures of many pieces, which threads share: every texel of one with levels and layers and of one
+// larger than a staging buffer.
 TEST_F(TextureTest, UploadsLargeTextures) {
     const auto stored = [](const TextureDesc& desc, BlockLinear layout, const auto& block) {
         const biwa::gpu::Layout levels = biwa::gpu::LayoutOf(layout);
@@ -630,8 +638,223 @@ TEST_F(TextureTest, UploadsLargeTextures) {
             EXPECT_EQ(wrong, 0U) << each.width << ", layer " << i / each.levels << ", level " << level;
         }
     }
+}
 
-    const auto extent = [](std::uint32_t x, std::uint32_t y, std::uint32_t /*z*/) {
+// ASTC textures, compared with yuzu's CPU decoder, called here.
+class AstcTest : public TextureTest {
+   protected:
+    // A texture of the blocks `block(x, y, level, layer)`, in a pool as a game has it and in rows.
+    struct Astc {
+        template <typename Make>
+        Astc(const BlockLinear& tiled, const Make& block) : layout(tiled) {
+            const biwa::gpu::Layout shape = LayoutOf(layout);
+            const auto pool = std::make_shared<Pool>(shape.size);
+            for (std::uint32_t layer = 0; layer < layout.layers; ++layer) {
+                for (std::uint32_t level = 0; level < layout.levels; ++level) {
+                    const biwa::gpu::LevelLayout& at = shape.levels.at(level);
+                    std::vector<AstcBlock>& blocks = rows.emplace_back();
+                    for (std::uint32_t y = 0; y < at.rows; ++y) {
+                        for (std::uint32_t x = 0; x < at.columns; ++x) {
+                            blocks.push_back(block(x, y, level, layer));
+                        }
+                    }
+                    EXPECT_TRUE(biwa::gpu::Tile(layout, shape, level, layer, {.width = at.columns, .height = at.rows},
+                                                std::as_bytes(std::span(blocks)), pool->storage()));
+                }
+            }
+            texture = std::make_shared<Texture>(TextureDesc{.width = layout.width,
+                                                            .height = layout.height,
+                                                            .format = Format::kAstcUnorm,
+                                                            .levels = layout.levels,
+                                                            .layers = layout.layers},
+                                                biwa::gpu::TextureStorage{.pool = pool, .layout = layout});
+        }
+        [[nodiscard]] std::uint32_t width(std::size_t i) const { return std::max(layout.width >> level(i), 1U); }
+        [[nodiscard]] std::uint32_t height(std::size_t i) const { return std::max(layout.height >> level(i), 1U); }
+        [[nodiscard]] std::uint32_t level(std::size_t i) const { return static_cast<std::uint32_t>(i % layout.levels); }
+        BlockLinear layout;
+        std::vector<std::vector<AstcBlock>> rows;  // of each level of each layer
+        std::shared_ptr<Texture> texture;
+    };
+
+    // The texels of every level of every layer, each drawn into a target of its size.
+    std::vector<std::vector<std::uint8_t>> Read(const Astc& astc) {
+        std::vector<biwa::gpu::Command> commands = {
+            BindProgram{.program = program_},
+            SetVertexAttributes{.attributes = {{.location = 0, .format = VertexFormat::kFloat2},
+                                               {.location = 1, .offset = 8, .format = VertexFormat::kFloat2}}},
+            SetVertexStreams{.streams = {{.stride = 16}}},
+            BindVertexBuffer{.stream = 0, .pool = pool_, .offset = kVertices, .size = 64}};
+        std::vector<std::shared_ptr<Pool>> pools;
+        for (std::uint32_t i = 0; i < astc.rows.size(); ++i) {
+            const std::uint32_t width = astc.width(i);
+            const std::uint32_t height = astc.height(i);
+            const auto target = std::make_shared<Texture>(TextureDesc{.width = width, .height = height});
+            pools.push_back(std::make_shared<Pool>(std::uint64_t{width} * height * 4));
+            commands.insert(
+                commands.end(),
+                {SetRenderTargets{.colors = {target}},
+                 SetViewport{.width = static_cast<std::int32_t>(width), .height = static_cast<std::int32_t>(height)},
+                 SetScissor{.width = static_cast<std::int32_t>(width), .height = static_cast<std::int32_t>(height)},
+                 Nearest(astc.texture, {.base_level = astc.level(i), .base_layer = i / astc.layout.levels}),
+                 DrawIndexed{.type = IndexType::kU16, .count = 6, .pool = pool_, .offset = kIndices},
+                 CopyTextureToBuffer{.texture = target, .width = width, .height = height, .pool = pools.back()}});
+        }
+        const std::vector<std::shared_ptr<const CommandList>> lists = {
+            std::make_shared<const CommandList>(CommandList{.commands = std::move(commands)})};
+        const biwa::Result<std::uint64_t> number = device_->Submit(lists);
+        std::vector<std::vector<std::uint8_t>> levels;
+        if (!number) {
+            ADD_FAILURE() << number.error();
+            return levels;
+        }
+        EXPECT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+        for (const std::shared_ptr<Pool>& pool : pools) {
+            const auto* const bytes = reinterpret_cast<const std::uint8_t*>(pool->storage().data());
+            levels.emplace_back(bytes, bytes + pool->storage().size());
+        }
+        return levels;
+    }
+
+    // Textures of every block size, with levels and layers whose last blocks are cut short, of blocks
+    // that use all of the format, are the CPU decoder's texels, byte for byte. How many bytes.
+    std::uint64_t CompareWithTheCpuDecoder() {
+        std::uint64_t compared = 0;
+        std::mt19937_64 random(20261230);  // NOLINT(bugprone-random-generator-seed): the same blocks each run
+        for (const auto& size : kAstcBlockSizes) {
+            const std::uint32_t across = size.first;
+            const std::uint32_t down = size.second;
+            const Astc astc({.width = (16 * across) - 1,
+                             .height = (16 * down) - 3,
+                             .levels = 3,
+                             .layers = 2,
+                             .block = across,
+                             .bytes = 16,
+                             .block_height = 1,
+                             .block_down = down},
+                            [&](auto...) { return RandomAstcBlock(random, across, down); });
+            const std::vector<std::vector<std::uint8_t>> levels = Read(astc);
+            EXPECT_EQ(levels.size(), astc.rows.size());
+            for (std::size_t i = 0; i < levels.size(); ++i) {
+                std::vector<std::uint8_t> expected(levels[i].size());
+                Tegra::Texture::ASTC::Decompress(
+                    std::span(astc.rows[i].front().data(), astc.rows[i].size() * sizeof(AstcBlock)), astc.width(i),
+                    astc.height(i), 1, across, down, expected);
+                EXPECT_TRUE(levels[i] == expected) << across << " x " << down << ", " << i;
+                compared += expected.size();
+            }
+        }
+        return compared;
+    }
+};
+
+// Decoded by threads, as on a device whose pipeline is not made.
+class AstcOnThreadsTest : public AstcTest {
+   protected:
+    AstcOnThreadsTest() { options_.astc_on_device = false; }
+};
+// Decoded by the device.
+class AstcOnDeviceTest : public AstcTest {
+   protected:
+    void SetUp() override {
+        AstcTest::SetUp();
+        if (IsSkipped() || HasFatalFailure()) {
+            return;
+        }
+        // The first ASTC texture has the pipeline begun, and is decoded by threads.
+        Read(Astc({.width = 8, .height = 8, .block = 4, .bytes = 16}, [](auto...) { return AstcBlock{0xFC, 0xFD}; }));
+        EXPECT_EQ(device_->stats().decoded_bytes, 256U);
+        device_->WaitForPipelinesAhead();
+    }
+};
+
+TEST_F(AstcOnThreadsTest, DecodesAsTheCpuDecoderDoes) {
+    const std::uint64_t bytes = CompareWithTheCpuDecoder();
+    EXPECT_EQ(device_->stats().decoded_bytes, bytes);
+    EXPECT_EQ(device_->stats().device_decoded_bytes, 0U);
+}
+
+TEST_F(AstcOnDeviceTest, DecodesAsTheCpuDecoderDoes) {
+    const std::uint64_t bytes = CompareWithTheCpuDecoder();
+    EXPECT_EQ(device_->stats().device_decoded_bytes, bytes);
+    EXPECT_EQ(device_->stats().decoded_bytes, 256U);     // the first
+    EXPECT_EQ(device_->stats().decoded_held_bytes, 0U);  // and it is not kept any more
+}
+
+// Blocks the profile does not have decode to zeros, and those beside them as they should.
+TEST_F(AstcOnDeviceTest, DecodesReservedBlocksToZeros) {
+    std::mt19937_64 random(7);  // NOLINT(bugprone-random-generator-seed): the same blocks each run
+    const Astc astc({.width = 384, .height = 384, .block = 6, .bytes = 16, .block_height = 2, .block_down = 6},
+                    [&](std::uint32_t x, std::uint32_t y, auto...) {
+                        if ((x + y) % 2 == 0) {
+                            return AstcBlock{0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                             1,    0x11, 2,    0x22, 3,    0x33, 4,    0x44};
+                        }
+                        AstcBlock block{};
+                        do {
+                            const std::array<std::uint64_t, 2> words = {random(), random()};
+                            std::memcpy(block.data(), words.data(), sizeof words);
+                        } while (ValidAstc(block, 6, 6));
+                        return block;
+                    });
+    const std::vector<std::vector<std::uint8_t>> levels = Read(astc);
+    ASSERT_EQ(levels.size(), 1U);
+    std::uint64_t wrong = 0;
+    for (std::uint32_t y = 0; y < 384; ++y) {
+        for (std::uint32_t x = 0; x < 384; ++x) {
+            std::uint32_t texel = 0;
+            std::memcpy(&texel, &levels[0][((std::uint64_t{y} * 384) + x) * 4], 4);
+            wrong += texel != (((x / 6) + (y / 6)) % 2 == 0 ? 0x4433'2211U : 0U) ? 1 : 0;
+        }
+    }
+    EXPECT_EQ(wrong, 0U);
+}
+
+// A texture whose texels are more than the device's buffer for them, decoded in parts, and others in
+// the same submission, one after another: a void extent's color says which block it is.
+TEST_F(AstcOnDeviceTest, DecodesMoreThanFitsAtOnce) {
+    const auto color = [](std::uint32_t x, std::uint32_t y, std::uint32_t level, std::uint32_t layer) {
+        return x | (y << 10) | (level << 20) | (layer << 28);
+    };
+    const Astc astc({.width = 5001,
+                     .height = 4003,
+                     .levels = 2,
+                     .layers = 2,
+                     .block = 10,
+                     .bytes = 16,
+                     .block_height = 4,
+                     .block_down = 10},
+                    [&](std::uint32_t x, std::uint32_t y, std::uint32_t level, std::uint32_t layer) {
+                        const std::uint32_t texel = color(x, y, level, layer);
+                        AstcBlock block{0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+                        for (std::uint32_t i = 0; i < 4; ++i) {
+                            block.at(9 + (2 * i)) = static_cast<std::uint8_t>(texel >> (8 * i));
+                        }
+                        return block;
+                    });
+    const std::vector<std::vector<std::uint8_t>> levels = Read(astc);
+    ASSERT_EQ(levels.size(), 4U);
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        const std::uint32_t width = 5001 >> (i % 2);
+        const std::uint32_t height = 4003 >> (i % 2);
+        std::uint64_t wrong = 0;
+        for (std::uint32_t y = 0; y < height; ++y) {
+            for (std::uint32_t x = 0; x < width; ++x) {
+                std::uint32_t texel = 0;
+                std::memcpy(&texel, &levels[i][((std::uint64_t{y} * width) + x) * 4], 4);
+                wrong += texel != color(x / 10, y / 10, i % 2, i / 2) ? 1 : 0;
+            }
+        }
+        EXPECT_EQ(wrong, 0U) << "layer " << i / 2 << ", level " << i % 2;
+    }
+    const std::uint64_t texels = 2 * ((std::uint64_t{5001} * 4003) + (std::uint64_t{2500} * 2001));
+    EXPECT_GE(device_->stats().device_decoded_bytes, texels * 4);
+}
+
+// A texture of many pieces, which threads share, its last blocks cut short: decoded, then taken as
+// decoded before.
+TEST_F(AstcOnThreadsTest, SharesALargeTexture) {
+    const auto extent = [](std::uint32_t x, std::uint32_t y, auto...) {
         std::array<std::uint8_t, 16> bytes{0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  // void extent, LDR
         bytes[9] = static_cast<std::uint8_t>(x);
         bytes[8] = bytes[9];
@@ -643,10 +866,9 @@ TEST_F(TextureTest, UploadsLargeTextures) {
     };
     // Decoded, then as decoded before.
     for (int time = 0; time < 2; ++time) {
-        const auto astc = stored(
-            {.width = 1273, .height = 1018, .format = Format::kAstcUnorm},
-            {.width = 1273, .height = 1018, .block = 5, .bytes = 16, .block_height = 4, .block_down = 4}, extent);
-        const biwa::Result<std::uint64_t> number = Draw(Nearest(astc));
+        const Astc astc({.width = 1273, .height = 1018, .block = 5, .bytes = 16, .block_height = 4, .block_down = 4},
+                        extent);
+        const biwa::Result<std::uint64_t> number = Draw(Nearest(astc.texture));
         ASSERT_TRUE(number) << number.error();
         EXPECT_EQ(device_->host_times().kept_bytes, time == 0 ? 0U : 1273U * 1018 * 4);
         for (std::uint32_t y = 0; y < kSize; ++y) {
@@ -661,7 +883,7 @@ TEST_F(TextureTest, UploadsLargeTextures) {
 
 // A texture made again with the bytes of one before is not decoded again, one whose bytes changed is,
 // and both are drawn as they are.
-TEST_F(TextureTest, KeepsDecodedTextures) {
+TEST_F(AstcOnThreadsTest, KeepsDecodedTextures) {
     const auto draw = [&](std::uint16_t green_blue) {
         const BlockLinear layout{.width = 8, .height = 8, .block = 4, .bytes = 16};
         Tile(layout, [&](std::uint32_t, std::uint32_t, std::uint32_t) {

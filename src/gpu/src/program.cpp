@@ -28,19 +28,17 @@ namespace {
 #include "shaders.inc"
 
 constexpr auto kShaders = std::to_array<BuiltinShader>({
-    {.id = Shader::kCornerTriangle,
-     .stage = Stage::kVertex,
-     .source = kCornerTriangleSource,
-     .sha256 = kCornerTriangleSha256,
-     .spirv = kCornerTriangleSpirv},
-    {.id = Shader::kUniformColor,
-     .stage = Stage::kFragment,
-     .source = kUniformColorSource,
-     .sha256 = kUniformColorSha256,
-     .spirv = kUniformColorSpirv,
-     .reads_uniforms = true,
-     .uniform_index = 0},
+    {{.source = kCornerTriangleSource, .sha256 = kCornerTriangleSha256, .spirv = kCornerTriangleSpirv},
+     Shader::kCornerTriangle,
+     Stage::kVertex},
+    {{.source = kUniformColorSource, .sha256 = kUniformColorSha256, .spirv = kUniformColorSpirv},
+     Shader::kUniformColor,
+     Stage::kFragment,
+     true,
+     0},
 });
+constexpr CompiledShader kAstcDecoder{
+    .source = kAstcDecoderSource, .sha256 = kAstcDecoderSha256, .spirv = kAstcDecoderSpirv};
 
 VkShaderStageFlags StageFlags(Stage stage) {
     switch (stage) {
@@ -169,6 +167,7 @@ Result<std::vector<StageSource>> SourcesOf(const Program& program) {
 }  // namespace
 
 std::span<const BuiltinShader> BuiltinShaders() { return kShaders; }
+const CompiledShader& AstcDecoderShader() { return kAstcDecoder; }
 
 std::optional<Stage> StageOf(Shader shader) {
     const BuiltinShader* const found = FindShader(shader);

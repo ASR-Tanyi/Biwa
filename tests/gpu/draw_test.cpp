@@ -756,9 +756,16 @@ TEST_F(DrawTest, RefusesDrawsItCannotMake) {
               "a draw before the viewport and the scissor were set");
 }
 
+// Every shader compiled into Biwa.
+std::vector<biwa::gpu::CompiledShader> Shaders() {
+    std::vector<biwa::gpu::CompiledShader> shaders(std::from_range, biwa::gpu::BuiltinShaders());
+    shaders.push_back(biwa::gpu::AstcDecoderShader());
+    return shaders;
+}
+
 TEST(ShaderTest, AreCompiledFromTheirSourcesAsTheyAreNow) {
-    for (const biwa::gpu::BuiltinShader& shader : biwa::gpu::BuiltinShaders()) {
-        std::ifstream file(std::filesystem::path(BIWA_SHADER_SOURCES) / shader.source, std::ios::binary);
+    for (const biwa::gpu::CompiledShader& shader : Shaders()) {
+        std::ifstream file(std::filesystem::path(BIWA_SOURCES) / shader.source, std::ios::binary);
         ASSERT_TRUE(file) << shader.source;
         std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
         std::erase(text, '\r');  // as the build hashed it: LF line ends
@@ -772,8 +779,8 @@ TEST(ShaderTest, AreCompiledFromTheirSourcesAsTheyAreNow) {
 TEST(ShaderTest, AreValidSpirv) {
     const std::filesystem::path directory = std::filesystem::temp_directory_path() / "biwa_shader_test";
     std::filesystem::create_directories(directory);
-    for (const biwa::gpu::BuiltinShader& shader : biwa::gpu::BuiltinShaders()) {
-        const std::filesystem::path path = directory / (std::string(shader.source) + ".spv");
+    for (const biwa::gpu::CompiledShader& shader : Shaders()) {
+        const std::filesystem::path path = directory / (std::string(shader.sha256) + ".spv");
         {
             std::ofstream out(path, std::ios::binary);
             out.write(reinterpret_cast<const char*>(shader.spirv.data()),
