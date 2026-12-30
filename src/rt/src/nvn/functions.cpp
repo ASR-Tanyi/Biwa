@@ -1603,22 +1603,25 @@ void QueuePresentTexture(Nvn& nvn, Address queue, Address window, std::int32_t i
         presented_to.presented[static_cast<std::size_t>(index)],
         lower_left ? gpu::Device::Origin::kLowerLeft : gpu::Device::Origin::kUpperLeft, state.crop, kFunction));
     const auto now = std::chrono::steady_clock::now();
+    const auto due = state.vsync + (std::max(presented_to.present_interval, 0) * kVsyncPeriod);
     state.vsync = NextVsync(state.vsync, now, presented_to.present_interval);
     state.frame_times.Shown(std::max(state.vsync, now));  // at the vsync, or late
     if (CallTimes::Get().on()) {
         const gpu::Device::HostTimes times = state.submissions->host_times();
         CallTimes::Taken calls = CallTimes::Get().Take();
         // From the end of the last presentation to this one's, as the calls are.
-        const auto took = state.presented == std::chrono::steady_clock::time_point{}
+        const bool first = state.presented == std::chrono::steady_clock::time_point{};
+        const auto took = first ? std::chrono::steady_clock::duration::zero() : now - state.presented;
+        const auto late = first || presented_to.present_interval <= 0
                               ? std::chrono::steady_clock::duration::zero()
-                              : now - state.presented;
+                              : std::max(now - due, std::chrono::steady_clock::duration::zero());
         state.presented = now;
         state.frame_parts.Add(took, now - called, calls, std::this_thread::get_id());
-        if (took >= kSlowFrame) {
-            std::fputs(
-                SlowFrame(took, now - called, state.host_times, times, std::move(calls), std::this_thread::get_id())
-                    .c_str(),
-                stderr);
+        if (state.slow_frames.Tells(now, took, late)) {
+            std::fputs(SlowFrame(took, late, now - called, state.host_times, times, std::move(calls),
+                                 std::this_thread::get_id())
+                           .c_str(),
+                       stderr);
         }
         state.host_times = times;
     }

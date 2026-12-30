@@ -286,6 +286,7 @@ class State {
     std::atomic<std::uint64_t> vsync_sleep_ns{0};
     std::atomic<std::uint64_t> display_filled{0};  // frames begun a vsync later for the display's queue
     FrameTimes frame_times;
+    SlowFrames slow_frames;
     gpu::Device::HostTimes host_times;                  // at the last presentation (SlowFrame)
     std::chrono::steady_clock::time_point presented{};  // when that was
     FrameParts frame_parts;                             // since --stats last looked

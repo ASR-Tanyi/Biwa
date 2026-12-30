@@ -19,11 +19,32 @@
 
 #include "../call_times.h"
 #include "biwa/gpu/device.h"
+#include "biwa/rt/system.h"
 
 namespace biwa::rt::nvn {
 
-// A frame that took longer than this is told of by itself, with --stats: a stall that a player sees.
-inline constexpr std::chrono::milliseconds kSlowFrame{100};
+// Which frames --stats tells of by themselves: each that took 100 ms or more, a stall any player sees;
+// and one presented more than half a vsync after the one it was due at, a stutter, but then none for
+// half a second, as the frames after it are late too until the game has caught up, and in a scene that
+// is slow all along every frame is (which the stats line says). A frame that nvnWindowAcquireTexture
+// began a vsync later (State::display_filled) was due a vsync later, so it is not late.
+class SlowFrames {
+   public:
+    using Clock = std::chrono::steady_clock;
+    [[nodiscard]] bool Tells(Clock::time_point presented, Clock::duration took, Clock::duration late) {
+        if (took < kLong && (late <= kLate || presented - told_ < kApart)) {
+            return false;
+        }
+        told_ = presented;
+        return true;
+    }
+
+   private:
+    static constexpr std::chrono::milliseconds kLong{100};
+    static constexpr Clock::duration kLate = kVsyncPeriod / 2;
+    static constexpr std::chrono::milliseconds kApart{500};
+    Clock::time_point told_{};
+};
 
 // Where the time of the thread that presents goes, added up over frames (--stats): the game's own
 // code (with the recording of its commands), NVN's functions that do more than that (submissions),
@@ -122,12 +143,12 @@ struct FrameParts {
     }
 };
 
-// Where such a frame's time went: `gpu` between it and the one before, `called` by the guest's
-// threads meanwhile, `presenter` being the one that presents (whose other time is the game's own
-// code). A call's time may hold a submission's.
-inline std::string SlowFrame(std::chrono::steady_clock::duration took, std::chrono::steady_clock::duration presenting,
-                             const gpu::Device::HostTimes& before, const gpu::Device::HostTimes& after,
-                             CallTimes::Taken called, std::thread::id presenter) {
+// Where such a frame's time went, `late` for its vsync: `gpu` between it and the one before, `called`
+// by the guest's threads meanwhile, `presenter` being the one that presents (whose other time is the
+// game's own code). A call's time may hold a submission's.
+inline std::string SlowFrame(std::chrono::steady_clock::duration took, std::chrono::steady_clock::duration late,
+                             std::chrono::steady_clock::duration presenting, const gpu::Device::HostTimes& before,
+                             const gpu::Device::HostTimes& after, CallTimes::Taken called, std::thread::id presenter) {
     const auto ms = [](std::uint64_t ns) { return static_cast<double>(ns) / 1e6; };
     const auto of = [&](std::uint64_t gpu::Device::HostTimes::* time) { return ms(after.*time - before.*time); };
     const auto in_ms = [](std::chrono::steady_clock::duration time) {
@@ -138,19 +159,21 @@ inline std::string SlowFrame(std::chrono::steady_clock::duration took, std::chro
         return static_cast<double>(after.*bytes - before.*bytes) / 1e6;
     };
     std::string text = std::format(
-        "biwa: slow frame: {:.0f} ms; submissions: recording on their own thread {:.0f} ms ({:.0f} of it waiting for "
+        "biwa: slow frame: {:.0f} ms, {:.0f} late; submissions: recording on their own thread {:.0f} ms ({:.0f} of it "
+        "waiting for "
         "pipelines), making "
         "images and buffers {:.0f} (creating images {:.0f}, binding them {:.0f}), waiting for textures {:.0f}, handing "
         "over {:.0f}, letting go {:.0f}, waiting for "
         "the GPU {:.0f}, for the display {:.0f}; {} memory allocations {:.0f} ms, {} freed {:.0f} ms; {} pipelines "
         "made, {} textures uploaded "
         "({:.1f} MB, {:.1f} of it decoded, {:.1f} decoded before; {:.1f} MB decoded by the GPU); presenting {:.0f} ms",
-        in_ms(took), of(&Times::record_ns), of(&Times::pipeline_wait_ns), of(&Times::make_ns), of(&Times::create_ns),
-        of(&Times::bind_ns), of(&Times::upload_wait_ns), of(&Times::submit_ns), of(&Times::retire_ns),
-        of(&Times::wait_ns), of(&Times::display_wait_ns) + of(&Times::show_ns), after.allocations - before.allocations,
-        of(&Times::allocate_ns), after.frees - before.frees, of(&Times::free_ns), after.pipelines - before.pipelines,
-        after.uploads - before.uploads, megabytes(&Times::upload_bytes), megabytes(&Times::decoded_bytes),
-        megabytes(&Times::kept_bytes), megabytes(&Times::device_decoded_bytes), in_ms(presenting));
+        in_ms(took), in_ms(late), of(&Times::record_ns), of(&Times::pipeline_wait_ns), of(&Times::make_ns),
+        of(&Times::create_ns), of(&Times::bind_ns), of(&Times::upload_wait_ns), of(&Times::submit_ns),
+        of(&Times::retire_ns), of(&Times::wait_ns), of(&Times::display_wait_ns) + of(&Times::show_ns),
+        after.allocations - before.allocations, of(&Times::allocate_ns), after.frees - before.frees,
+        of(&Times::free_ns), after.pipelines - before.pipelines, after.uploads - before.uploads,
+        megabytes(&Times::upload_bytes), megabytes(&Times::decoded_bytes), megabytes(&Times::kept_bytes),
+        megabytes(&Times::device_decoded_bytes), in_ms(presenting));
     // The longest calls first, those of a millisecond or more.
     constexpr std::size_t kMost = 8;
     std::ranges::sort(called.calls, std::ranges::greater{}, &CallTimes::Call::ns);

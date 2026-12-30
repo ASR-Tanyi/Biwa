@@ -3064,8 +3064,9 @@ TEST(SlowFrameTest, SaysWhereTheTimeWent) {
                                              .decoded_bytes = 400'000,
                                              .kept_bytes = 1'000'000};
     EXPECT_EQ(
-        nvn::SlowFrame(milliseconds(650), milliseconds(50), before, after, times.Take(), std::this_thread::get_id()),
-        "biwa: slow frame: 650 ms; submissions: recording on their own thread 100 ms (40 of it waiting for "
+        nvn::SlowFrame(milliseconds(650), milliseconds(633), milliseconds(50), before, after, times.Take(),
+                       std::this_thread::get_id()),
+        "biwa: slow frame: 650 ms, 633 late; submissions: recording on their own thread 100 ms (40 of it waiting for "
         "pipelines), making images "
         "and buffers 0 (creating images 0, binding them 0), waiting for textures 0, handing over 0, letting go 7, "
         "waiting for the GPU 0, for the display 12; "
@@ -3076,6 +3077,21 @@ TEST(SlowFrameTest, SaysWhereTheTimeWent) {
         "(1), nvnTextureInitialize 50 ms (2); its own code 350 ms; other threads': SendSyncRequest 90 ms (1); "
         "2.5 MB read from the RomFS\n");
     EXPECT_TRUE(times.Take().calls.empty());
+}
+
+// Which frames are told of: every long one, and the first late one, not those late after it.
+TEST(SlowFrameTest, TellsOfStallsAndOfAStuttersFirstFrame) {
+    using std::chrono::milliseconds;
+    nvn::SlowFrames frames;
+    const std::chrono::steady_clock::time_point start{std::chrono::seconds(100)};
+    EXPECT_FALSE(frames.Tells(start, milliseconds(17), milliseconds(0)));
+    EXPECT_FALSE(frames.Tells(start, milliseconds(34), milliseconds(1)));  // due then: begun a vsync later, or at 30
+    EXPECT_TRUE(frames.Tells(start, milliseconds(30), milliseconds(13)));
+    EXPECT_FALSE(frames.Tells(start + milliseconds(15), milliseconds(15), milliseconds(11)));  // catching up
+    EXPECT_FALSE(frames.Tells(start + milliseconds(499), milliseconds(50), milliseconds(33)));
+    EXPECT_TRUE(frames.Tells(start + milliseconds(499), milliseconds(100), milliseconds(83)));
+    EXPECT_FALSE(frames.Tells(start + milliseconds(998), milliseconds(30), milliseconds(13)));
+    EXPECT_TRUE(frames.Tells(start + milliseconds(999), milliseconds(30), milliseconds(13)));
 }
 
 // What it says of the thread that presents, over the frames since the last look.
