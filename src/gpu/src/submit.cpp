@@ -4007,6 +4007,10 @@ Device::Stats Device::stats() const {
     stats.pipelines_ahead = pipelines.ahead;
     stats.pipelines_ahead_failed = pipelines.ahead_failed;
     stats.pipelines_at_draws = pipelines.at_draws;
+    stats.pipelines_linked = pipelines.linked;
+    stats.stages_ahead = pipelines.stages;
+    stats.stages_ahead_ns = pipelines.stages_ns;
+    stats.stages_left = pipelines.stages_left;
     stats.pipeline_compile_ns = pipelines.compile_ns;
     stats.pipeline_wait_ns = pipelines.wait_ns;
     const Core& core = *impl_->core;

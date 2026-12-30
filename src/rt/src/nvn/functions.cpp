@@ -2019,6 +2019,9 @@ std::int32_t SetShaders(Nvn& nvn, Address program, std::int32_t count, Address s
     for (std::int32_t i = 0; i < count; ++i) {
         if (control_of(i).magic != kShaderMagic) {
             entry.gpu = GameProgram(StateOf(nvn), entry.device, count, stages, stride, function);
+            if (gpu::Device* const device = StateOf(nvn).GpuIfAny(); device != nullptr) {
+                device->MakeAhead(*entry.gpu);
+            }
             return 1;
         }
     }

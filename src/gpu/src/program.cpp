@@ -179,20 +179,14 @@ const BuiltinShader* FindShader(Shader id) {
     return found != kShaders.end() ? &*found : nullptr;
 }
 
-Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& program) {
-    if (program.backing) {
-        auto* backing = dynamic_cast<ProgramBacking*>(program.backing.get());
-        if (backing == nullptr || backing->core != core) {
-            return Fail(Errc::kInternal, "a program with modules of another device");
-        }
-        return backing;
-    }
+namespace {
+
+// What a program's pipelines are made from, and what its descriptors are bound from (into `backing`).
+Result<Shape> ShapeOf(const Core& core, const Program& program, ProgramBacking& backing) {
     Result<std::vector<StageSource>> sources = SourcesOf(program);
     if (!sources) {
         return std::unexpected(std::move(sources).error());
     }
-    auto backing = std::make_unique<ProgramBacking>();
-    backing->core = core;
     Shape shape;
     const auto take = [&](std::uint32_t binding, Stage stage,
                           VkDescriptorType type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) -> Status {
@@ -208,27 +202,27 @@ Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& pr
             if (Status taken = take(uniform.binding, source.stage); !taken) {
                 return std::unexpected(std::move(taken).error());
             }
-            backing->uniforms.push_back(uniform);
+            backing.uniforms.push_back(uniform);
         }
         for (const StageConstants& constants : source.constants) {
             if (Status taken = take(constants.binding, source.stage); !taken) {
                 return std::unexpected(std::move(taken).error());
             }
-            backing->constants.push_back(constants);
+            backing.constants.push_back(constants);
         }
         for (const StageStorage& storage : source.storage) {
             if (Status taken = take(storage.binding, source.stage, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER); !taken) {
                 return std::unexpected(std::move(taken).error());
             }
-            backing->storage.push_back({.stage = source.stage, .storage = storage});
+            backing.storage.push_back({.stage = source.stage, .storage = storage});
         }
         for (const StageTexture& texture : source.textures) {
             if (Status taken = take(texture.binding, source.stage, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER); !taken) {
                 return std::unexpected(std::move(taken).error());
             }
-            backing->textures.push_back({.stage = source.stage, .texture = texture});
+            backing.textures.push_back({.stage = source.stage, .texture = texture});
         }
-        if (!source.images.empty() && !core->storage_images) {
+        if (!source.images.empty() && !core.storage_images) {
             return Fail(
                 Errc::kUnsupported,
                 std::format("a {} storing to images, which the device does not do without a format", source.name));
@@ -237,11 +231,37 @@ Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& pr
             if (Status taken = take(image.binding, source.stage, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE); !taken) {
                 return std::unexpected(std::move(taken).error());
             }
-            backing->images.push_back({.stage = source.stage, .image = image});
+            backing.images.push_back({.stage = source.stage, .image = image});
         }
     }
-    backing->inputs.assign(sources->front().inputs.begin(), sources->front().inputs.end());
-    Result<std::shared_ptr<ShapeBacking>> made = core->pipelines->ShapeFor(shape);
+    backing.inputs.assign(sources->front().inputs.begin(), sources->front().inputs.end());
+    return shape;
+}
+
+}  // namespace
+
+void MakeAhead(const Core& core, const Program& program) {
+    ProgramBacking unused;
+    if (Result<Shape> shape = ShapeOf(core, program, unused); shape) {  // a draw says what is wrong with it
+        core.pipelines->MakeAhead(*std::move(shape));
+    }
+}
+
+Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& program) {
+    if (program.backing) {
+        auto* backing = dynamic_cast<ProgramBacking*>(program.backing.get());
+        if (backing == nullptr || backing->core != core) {
+            return Fail(Errc::kInternal, "a program with modules of another device");
+        }
+        return backing;
+    }
+    auto backing = std::make_unique<ProgramBacking>();
+    backing->core = core;
+    const Result<Shape> shape = ShapeOf(*core, program, *backing);
+    if (!shape) {
+        return std::unexpected(shape.error());
+    }
+    Result<std::shared_ptr<ShapeBacking>> made = core->pipelines->ShapeFor(*shape);
     if (!made) {
         return std::unexpected(std::move(made).error());
     }
@@ -420,19 +440,28 @@ VkPrimitiveTopology Topology(Primitive primitive) {
     return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 }
 
-Result<VkPipeline> MakeGraphicsPipeline(const Core& core, const ShapeBacking& program, const PipelineKey& key) {
+Result<VkPipeline> MakeGraphicsPipeline(const Core& core, const ShapeBacking* program, const PipelineKey& key,
+                                        VkGraphicsPipelineLibraryFlagsEXT parts) {
+    const auto has = [&](VkGraphicsPipelineLibraryFlagBitsEXT part) { return parts == 0 || (parts & part) != 0; };
+    const bool reads_vertices = has(VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT);
+    const bool runs_vertices = has(VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT);
+    const bool runs_fragments = has(VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT);
+    const bool writes_targets = has(VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT);
     const std::vector<VkFormat>& formats = key.formats;
     const auto targets = static_cast<std::uint32_t>(formats.size());
-    const std::array<VkPipelineShaderStageCreateInfo, 2> stages = {{
-        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-         .stage = VK_SHADER_STAGE_VERTEX_BIT,
-         .module = program.vertex,
-         .pName = "main"},
-        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-         .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-         .module = program.fragment,
-         .pName = "main"},
-    }};
+    std::vector<VkPipelineShaderStageCreateInfo> stages;
+    if (runs_vertices) {
+        stages.push_back({.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                          .stage = VK_SHADER_STAGE_VERTEX_BIT,
+                          .module = program->vertex,
+                          .pName = "main"});
+    }
+    if (runs_fragments) {
+        stages.push_back({.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                          .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+                          .module = program->fragment,
+                          .pName = "main"});
+    }
     std::vector<VkVertexInputBindingDescription> vertex_bindings;
     vertex_bindings.reserve(key.vertex.streams.size());
     for (const auto& [binding, stream] : key.vertex.streams) {
@@ -550,24 +579,43 @@ Result<VkPipeline> MakeGraphicsPipeline(const Core& core, const ShapeBacking& pr
                                                   .pColorAttachmentFormats = formats.data(),
                                                   .depthAttachmentFormat = key.depth_stencil,
                                                   .stencilAttachmentFormat = key.depth_stencil};
+    const VkGraphicsPipelineLibraryCreateInfoEXT library{
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT, .pNext = &rendering, .flags = parts};
     const VkGraphicsPipelineCreateInfo info{.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-                                            .pNext = &rendering,
+                                            .pNext = parts != 0 ? static_cast<const void*>(&library) : &rendering,
+                                            .flags = parts != 0 ? VK_PIPELINE_CREATE_LIBRARY_BIT_KHR : 0U,
                                             .stageCount = static_cast<std::uint32_t>(stages.size()),
                                             .pStages = stages.data(),
-                                            .pVertexInputState = &vertex_input,
-                                            .pInputAssemblyState = &assembly,
-                                            .pViewportState = &viewport,
-                                            .pRasterizationState = &rasterization,
-                                            .pMultisampleState = &multisample,
-                                            .pDepthStencilState = &depth_stencil,
-                                            .pColorBlendState = &blend,
+                                            .pVertexInputState = reads_vertices ? &vertex_input : nullptr,
+                                            .pInputAssemblyState = reads_vertices ? &assembly : nullptr,
+                                            .pViewportState = runs_vertices ? &viewport : nullptr,
+                                            .pRasterizationState = runs_vertices ? &rasterization : nullptr,
+                                            .pMultisampleState = writes_targets ? &multisample : nullptr,
+                                            .pDepthStencilState = runs_fragments ? &depth_stencil : nullptr,
+                                            .pColorBlendState = writes_targets ? &blend : nullptr,
                                             .pDynamicState = &dynamic,
-                                            .layout = program.layout};
+                                            .layout = program != nullptr ? program->layout : VK_NULL_HANDLE};
     VkPipeline pipeline = VK_NULL_HANDLE;
     if (const VkResult result =
             core.vk.vkCreateGraphicsPipelines(core.device, core.pipeline_cache, 1, &info, nullptr, &pipeline);
         result != VK_SUCCESS) {
         return std::unexpected(VulkanError("vkCreateGraphicsPipelines", result));
+    }
+    return pipeline;
+}
+
+Result<VkPipeline> LinkGraphicsPipeline(const Core& core, const ShapeBacking& program,
+                                        std::span<const VkPipeline> libraries) {
+    const VkPipelineLibraryCreateInfoKHR linked{.sType = VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR,
+                                                .libraryCount = static_cast<std::uint32_t>(libraries.size()),
+                                                .pLibraries = libraries.data()};
+    const VkGraphicsPipelineCreateInfo info{
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &linked, .layout = program.layout};
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    if (const VkResult result =
+            core.vk.vkCreateGraphicsPipelines(core.device, core.pipeline_cache, 1, &info, nullptr, &pipeline);
+        result != VK_SUCCESS) {
+        return std::unexpected(VulkanError("vkCreateGraphicsPipelines, linking", result));
     }
     return pipeline;
 }

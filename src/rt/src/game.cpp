@@ -442,11 +442,15 @@ class StatsReporter {
                                     static_cast<double>(shaders.translate_ns) / 1e6, shaders.hits);
             }
             line += std::format(
-                "; pipelines (so far): {} of {} recorded made ahead ({} failed), {} made for draws in {:.0f} ms of "
-                "threads' time, draws waited {:.0f} ms for pipelines",
+                "; pipelines (so far): {} of {} recorded made ahead ({} failed), {} made for draws ({} linked) in "
+                "{:.0f} ms of "
+                "threads' time, draws waited {:.0f} ms for pipelines; shader stages compiled ahead: {} in {:.0f} ms of "
+                "threads' time, {} to come",
                 gpu_now.pipelines_ahead, gpu_now.pipelines_recorded, gpu_now.pipelines_ahead_failed,
-                gpu_now.pipelines_at_draws, static_cast<double>(gpu_now.pipeline_compile_ns) / 1e6,
-                static_cast<double>(gpu_now.pipeline_wait_ns) / 1e6);
+                gpu_now.pipelines_at_draws, gpu_now.pipelines_linked,
+                static_cast<double>(gpu_now.pipeline_compile_ns) / 1e6,
+                static_cast<double>(gpu_now.pipeline_wait_ns) / 1e6, gpu_now.stages_ahead,
+                static_cast<double>(gpu_now.stages_ahead_ns) / 1e6, gpu_now.stages_left);
             line += '\n';
             // By pass where the GPU takes half of a frame at the console's 60 a second or more.
             const std::vector<gpu::Device::Pass> passes = GpuPasses();

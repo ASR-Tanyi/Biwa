@@ -76,6 +76,9 @@ struct Candidate {
     bool logic_ops = false;          // logicOp
     bool independent_blend = false;  // independentBlend
     bool statistics = false;         // pipelineStatisticsQuery
+    // VK_EXT_graphics_pipeline_library, where it links quickly and libraries need not agree on how
+    // varyings are interpolated (translated vertex stages do not know).
+    bool pipeline_libraries = false;
     // What translated shaders that read storage buffers ask for (docs/design/07-shaders.md):
     bool variable_pointers = false;  // variablePointersStorageBuffer
     bool vertex_storage = false;     // vertexPipelineStoresAndAtomics
@@ -166,6 +169,19 @@ std::expected<Candidate, std::string> Examine(VkPhysicalDevice device, VkSurface
     };
     const bool host_import = has(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     candidate.memory_budget = has(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    if (has(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) && has(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME)) {
+        VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT libraries{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
+        VkPhysicalDeviceFeatures2 with{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &libraries};
+        vkGetPhysicalDeviceFeatures2(device, &with);
+        VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT linking{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT};
+        VkPhysicalDeviceProperties2 of{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &linking};
+        vkGetPhysicalDeviceProperties2(device, &of);
+        candidate.pipeline_libraries = libraries.graphicsPipelineLibrary == VK_TRUE &&
+                                       linking.graphicsPipelineLibraryFastLinking == VK_TRUE &&
+                                       linking.graphicsPipelineLibraryIndependentInterpolationDecoration == VK_TRUE;
+    }
     VkPhysicalDeviceExternalMemoryHostPropertiesEXT host_memory{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
     VkPhysicalDeviceSubgroupProperties subgroups{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
@@ -565,8 +581,13 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
                                              .queueFamilyIndex = best->queue_family,
                                              .queueCount = 1,
                                              .pQueuePriorities = &priority};
+    core->pipeline_libraries = best->pipeline_libraries && options.link_pipelines;
+    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT libraries{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT,
+        .graphicsPipelineLibrary = VK_TRUE};
     // (Vulkan 1.3 devices all demote: how translated shaders discard fragments.)
     VkPhysicalDeviceVulkan13Features features13{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+                                                .pNext = core->pipeline_libraries ? &libraries : nullptr,
                                                 .shaderDemoteToHelperInvocation = VK_TRUE,
                                                 .synchronization2 = VK_TRUE,
                                                 .dynamicRendering = VK_TRUE};
@@ -608,6 +629,10 @@ Result<std::unique_ptr<Device>> Device::Create(DeviceOptions options) {
     }
     if (best->memory_budget) {
         device_extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    }
+    if (core->pipeline_libraries) {
+        device_extensions.push_back(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
+        device_extensions.push_back(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
     }
     const VkDeviceCreateInfo device_info{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                                          .pNext = &features,
@@ -739,6 +764,8 @@ void Device::SaveCaches() {
         impl.cache_problem = written.error().message();
     }
 }
+
+void Device::MakeAhead(const Program& program) { gpu::MakeAhead(*impl_->core, program); }
 
 void Device::WaitForPipelinesAhead() {
     impl_->core->pipelines->WaitAhead();

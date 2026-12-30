@@ -103,6 +103,7 @@ struct Core {
     };
     Live live;
     std::uint32_t most_allocations = 0;  // that the device allows at once (maxMemoryAllocationCount)
+    bool pipeline_libraries = false;     // links pipelines from libraries, quickly
     bool statistics = false;             // counts shaders' invocations (pipelineStatisticsQuery)
 
     Core() = default;
@@ -226,6 +227,8 @@ struct ProgramBacking final : Backing {
 };
 
 // The program's shape on the device, made the first time a submission draws with it.
+// Has the store's workers compile a program's shaders before a draw needs them.
+void MakeAhead(const Core& core, const Program& program);
 Result<ProgramBacking*> ProgramOf(const std::shared_ptr<Core>& core, Program& program);
 
 // A texture format's Vulkan format.

@@ -67,6 +67,9 @@ struct DeviceOptions {
     // How many worker threads make recorded pipelines (0: half the host's hardware threads, at
     // least one).
     unsigned compile_threads = 0;
+    // Pipelines that draws need and no record names are linked from their programs' stages, compiled
+    // before (MakeAhead), where the device links quickly; off: each made whole.
+    bool link_pipelines = true;
     // ASTC textures decoded by a compute shader, once the device has made its pipeline (begun at the
     // first such texture); off, and until then: by worker threads.
     bool astc_on_device = true;
@@ -161,13 +164,19 @@ class Device {
         std::uint64_t pipeline_cache_loaded = 0;  // bytes of Vulkan's pipeline cache read from the file
         // Pipelines: those the record named when the device started, those its workers made (and
         // could not), those made when a draw needed them and the time that took the threads that
-        // made them, and the time draws waited for pipelines.
+        // made them (`linked`: of those, the ones linked from stages compiled ahead), and the time
+        // draws waited for pipelines. Then the stages compiled ahead (MakeAhead), the time that took
+        // the threads, and how many are to be.
         std::uint64_t pipelines_recorded = 0;
         std::uint64_t pipelines_ahead = 0;
         std::uint64_t pipelines_ahead_failed = 0;
         std::uint64_t pipelines_at_draws = 0;
+        std::uint64_t pipelines_linked = 0;
         std::uint64_t pipeline_compile_ns = 0;
         std::uint64_t pipeline_wait_ns = 0;
+        std::uint64_t stages_ahead = 0;
+        std::uint64_t stages_ahead_ns = 0;
+        std::uint64_t stages_left = 0;
         // Where the time goes: the GPU's time running submissions (from its timestamps, where its
         // queue has them; for those retired; two that overlap count once), the host's recording
         // them (waits left out), and what they did: draws and dispatches, renderings begun,
@@ -313,7 +322,12 @@ class Device {
         std::uint64_t recorded = 0;
     };
     [[nodiscard]] Ahead pipelines_ahead() const;
-    // Waits until the workers have made every recorded pipeline, and ASTC's is made if it was begun.
+    // Has the workers compile a program's shaders before the first draw or dispatch with it needs
+    // them, unless a recorded pipeline has them compiled. Returns at once, and takes no lock that a
+    // submission holds; not while a submission may be using the program.
+    void MakeAhead(const Program& program);
+    // Waits until the workers have made every recorded pipeline and every stage of MakeAhead's, and ASTC's is made if
+    // it was begun.
     void WaitForPipelinesAhead();
 
     struct Impl;  // in src/gpu/src/vulkan.h

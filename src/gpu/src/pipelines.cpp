@@ -258,7 +258,7 @@ std::optional<PipelineKey> DeserializeKey(std::span<const std::byte> bytes) {
 
 PipelineStore::PipelineStore(Core& core, const std::optional<std::filesystem::path>& dir,
                              std::span<const std::byte> identity, unsigned threads)
-    : core_(core) {
+    : core_(core), threads_(std::max(threads, 1U)) {
     if (!dir) {
         return;
     }
@@ -286,6 +286,7 @@ PipelineStore::PipelineStore(Core& core, const std::optional<std::filesystem::pa
                 ++dropped;
                 continue;
             }
+            shapes_.at(hash)->recorded = true;
             if (shape->stages.size() == 1 && shape->stages.front().stage == Stage::kCompute) {
                 auto promise = std::make_shared<std::promise<Result<VkPipeline>>>();
                 shapes_.at(hash)->compute_pipeline = promise->get_future().share();
@@ -313,7 +314,11 @@ PipelineStore::PipelineStore(Core& core, const std::optional<std::filesystem::pa
         file.Rewrite(kept);
         problem_ = std::format("{} records of pipelines.bin could not be used: dropped", dropped);
     }
-    for (unsigned i = 0; i < std::max(threads, 1U); ++i) {
+    StartWorkers();
+}
+
+void PipelineStore::StartWorkers() {
+    for (unsigned i = 0; i < threads_; ++i) {
         workers_.emplace_back([this] { Work(); });
     }
 }
@@ -340,6 +345,9 @@ void PipelineStore::Shutdown() {
             job.promise->set_value(Fail(Errc::kInternal, "the device ended before the pipeline was made"));
         }
     }
+    for (StageJob& job : stage_jobs_) {
+        job.promise->set_value(Fail(Errc::kInternal, "the device ended before the stage was made"));
+    }
     const VolkDeviceTable& vk = core_.vk;
     const auto destroy = [&](const std::shared_future<Result<VkPipeline>>& future) {
         if (future.valid() && future.wait_for(std::chrono::seconds(0)) == std::future_status::ready && future.get()) {
@@ -353,11 +361,19 @@ void PipelineStore::Shutdown() {
         if (shape->compute_pipeline) {
             destroy(*shape->compute_pipeline);
         }
+        for (const std::optional<Future>& library : shape->libraries) {
+            if (library) {
+                destroy(*library);
+            }
+        }
         vk.vkDestroyPipelineLayout(core_.device, shape->layout, nullptr);
         vk.vkDestroyDescriptorSetLayout(core_.device, shape->set_layout, nullptr);
         vk.vkDestroyShaderModule(core_.device, shape->compute, nullptr);
         vk.vkDestroyShaderModule(core_.device, shape->fragment, nullptr);
         vk.vkDestroyShaderModule(core_.device, shape->vertex, nullptr);
+    }
+    for (const auto& [key, library] : interfaces_) {
+        vk.vkDestroyPipeline(core_.device, library, nullptr);
     }
 }
 
@@ -444,17 +460,149 @@ void PipelineStore::Record(char kind, std::span<const std::byte> payload) {
 Result<std::shared_ptr<ShapeBacking>> PipelineStore::ShapeFor(const Shape& shape) {
     const Sha256Digest hash = HashOf(shape);
     const std::scoped_lock lock(mutex_);
-    if (const auto found = shapes_.find(hash); found != shapes_.end()) {
-        return found->second;
-    }
-    Result<std::shared_ptr<ShapeBacking>> made = MakeShape(shape, hash);
-    if (made) {
+    const auto found = shapes_.find(hash);
+    Result<std::shared_ptr<ShapeBacking>> made = found != shapes_.end() ? found->second : MakeShape(shape, hash);
+    if (made && !(*made)->recorded) {
+        (*made)->recorded = true;
         Writer payload;
         payload.Bytes(std::as_bytes(std::span(hash)));
         payload.Bytes(SerializeShape(shape));
         Record(kShapeRecord, payload.Take());
     }
     return made;
+}
+
+void PipelineStore::MakeAhead(Shape shape) {
+    const bool compute = shape.stages.size() == 1;
+    if (!compute && !core_.pipeline_libraries) {
+        return;
+    }
+    const std::scoped_lock lock(mutex_);
+    if (workers_.empty()) {
+        StartWorkers();
+    }
+    shapes_ahead_.push_back(std::move(shape));
+    work_.notify_one();
+}
+
+void PipelineStore::BeginStages(const Shape& shape, std::unique_lock<std::mutex>& lock) {
+    ++busy_;
+    lock.unlock();
+    const Sha256Digest hash = HashOf(shape);
+    lock.lock();
+    --busy_;
+    const auto found = shapes_.find(hash);
+    const Result<std::shared_ptr<ShapeBacking>> made = found != shapes_.end() ? found->second : MakeShape(shape, hash);
+    if (!made || !(*made)->pipelines.empty() || (*made)->compute_pipeline ||
+        std::ranges::any_of((*made)->libraries, [](const auto& library) { return library.has_value(); })) {
+        return;
+    }
+    const auto begin = [&](std::optional<StageLibrary> library) {
+        auto promise = std::make_shared<std::promise<Result<VkPipeline>>>();
+        (library ? (*made)->libraries.at(static_cast<std::size_t>(*library)) : (*made)->compute_pipeline) =
+            promise->get_future().share();
+        stage_jobs_.push_back({.shape = *made, .library = library, .promise = std::move(promise)});
+        work_.notify_one();
+    };
+    if ((*made)->compute != VK_NULL_HANDLE) {
+        begin(std::nullopt);
+    } else {
+        begin(StageLibrary::kVertex);
+        begin(StageLibrary::kFragment);
+    }
+}
+
+void PipelineStore::MakeStage(StageJob job, std::unique_lock<std::mutex>& lock) {
+    ++busy_;
+    lock.unlock();
+    const auto start = std::chrono::steady_clock::now();
+    Result<VkPipeline> made =
+        !job.library ? MakeComputePipeline(core_, *job.shape)
+        : *job.library == StageLibrary::kFragment
+            ? MakeGraphicsPipeline(core_, job.shape.get(), {}, VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT)
+            : MakeGraphicsPipeline(core_, job.shape.get(),
+                                   {.depth_clamp = *job.library == StageLibrary::kClampedVertex},
+                                   VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT);
+    const std::uint64_t took = Since(start);
+    lock.lock();
+    --busy_;
+    ++stats_.stages;
+    stats_.stages_ns += took;
+    job.promise->set_value(std::move(made));
+    TellIfIdle();
+}
+
+std::optional<PipelineStore::StageJob> PipelineStore::TakeStage(const ShapeBacking& shape,
+                                                                std::optional<StageLibrary> library) {
+    const auto found = std::ranges::find_if(
+        stage_jobs_, [&](const StageJob& each) { return each.shape.get() == &shape && each.library == library; });
+    if (found == stage_jobs_.end()) {
+        return std::nullopt;
+    }
+    StageJob job = std::move(*found);
+    stage_jobs_.erase(found);
+    return job;
+}
+
+Result<VkPipeline> PipelineStore::LibraryOf(const std::shared_ptr<ShapeBacking>& shape, StageLibrary library) {
+    std::unique_lock lock(mutex_);
+    std::optional<Future>& begun = shape->libraries.at(static_cast<std::size_t>(library));
+    std::optional<StageJob> job = TakeStage(*shape, library);
+    if (!begun) {
+        job = {.shape = shape, .library = library, .promise = std::make_shared<std::promise<Result<VkPipeline>>>()};
+        begun = job->promise->get_future().share();
+    }
+    const Future made = *begun;
+    if (job) {
+        MakeStage(*std::move(job), lock);
+    }
+    lock.unlock();
+    return made.get();
+}
+
+Result<VkPipeline> PipelineStore::InterfaceFor(const PipelineKey& key, VkGraphicsPipelineLibraryFlagsEXT part) {
+    PipelineKey taken;
+    if (part == VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT) {
+        taken.vertex = key.vertex;
+        taken.primitive = key.primitive;
+    } else {
+        taken = key;
+        taken.vertex = {};
+        taken.primitive = {};
+        taken.depth_clamp = false;
+    }
+    const std::scoped_lock lock(mutex_);  // it compiles nothing, so it is quick
+    if (const auto found = interfaces_.find({part, taken}); found != interfaces_.end()) {
+        return found->second;
+    }
+    Result<VkPipeline> made = MakeGraphicsPipeline(core_, nullptr, taken, part);
+    if (made) {
+        interfaces_.emplace(std::pair{part, std::move(taken)}, *made);
+    }
+    return made;
+}
+
+std::optional<VkPipeline> PipelineStore::Link(const std::shared_ptr<ShapeBacking>& shape, const PipelineKey& key) {
+    {
+        const std::scoped_lock lock(mutex_);
+        if (!shape->libraries.at(static_cast<std::size_t>(StageLibrary::kFragment))) {
+            return std::nullopt;
+        }
+    }
+    const std::array<Result<VkPipeline>, 4> parts = {
+        InterfaceFor(key, VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT),
+        LibraryOf(shape, key.depth_clamp ? StageLibrary::kClampedVertex : StageLibrary::kVertex),
+        LibraryOf(shape, StageLibrary::kFragment),
+        InterfaceFor(key, VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT)};
+    std::array<VkPipeline, 4> libraries{};
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        if (!parts.at(i)) {
+            return std::nullopt;
+        }
+        libraries.at(i) = *parts.at(i);
+    }
+    const Result<VkPipeline> linked = LinkGraphicsPipeline(core_, *shape, libraries);
+    return linked ? std::optional(*linked) : std::nullopt;
 }
 
 Result<VkPipeline> PipelineStore::Pipeline(const std::shared_ptr<ShapeBacking>& shape, const PipelineKey& key) {
@@ -513,7 +661,9 @@ Result<VkPipeline> PipelineStore::ComputePipeline(const std::shared_ptr<ShapeBac
     std::promise<Result<VkPipeline>> mine;
     {
         const std::scoped_lock lock(mutex_);
-        if (shape->compute_pipeline) {
+        if (std::optional<StageJob> job = TakeStage(*shape, std::nullopt); job) {
+            mine = std::move(*job->promise);
+        } else if (shape->compute_pipeline) {
             future = *shape->compute_pipeline;
         } else {
             shape->compute_pipeline = mine.get_future().share();
@@ -534,6 +684,7 @@ Result<VkPipeline> PipelineStore::ComputePipeline(const std::shared_ptr<ShapeBac
     const std::scoped_lock lock(mutex_);
     ++stats_.at_draws;
     stats_.compile_ns += Since(start);
+    TellIfIdle();
     return made;  // the shape's record names it: a compute shape has one
 }
 
@@ -541,8 +692,12 @@ void PipelineStore::Make(Job job, std::unique_lock<std::mutex>& lock) {
     ++busy_;
     lock.unlock();
     const auto start = std::chrono::steady_clock::now();
-    Result<VkPipeline> made =
-        job.key ? MakeGraphicsPipeline(core_, *job.shape, *job.key) : MakeComputePipeline(core_, *job.shape);
+    // For a draw linked if it can be; ahead of the draws whole, as the driver makes the best of it then.
+    const std::optional<VkPipeline> linked =
+        job.key && !job.recorded ? Link(job.shape, *job.key) : std::optional<VkPipeline>();
+    Result<VkPipeline> made = linked    ? Result<VkPipeline>(*linked)
+                              : job.key ? MakeGraphicsPipeline(core_, job.shape.get(), *job.key)
+                                        : MakeComputePipeline(core_, *job.shape);
     const std::uint64_t took = Since(start);
     const bool ok = made.has_value();
     lock.lock();
@@ -551,6 +706,7 @@ void PipelineStore::Make(Job job, std::unique_lock<std::mutex>& lock) {
         ++(ok ? stats_.ahead : stats_.ahead_failed);
     } else {
         ++stats_.at_draws;
+        stats_.linked += linked ? 1 : 0;
         stats_.compile_ns += took;
         if (ok && job.key) {
             Writer payload;
@@ -560,33 +716,64 @@ void PipelineStore::Make(Job job, std::unique_lock<std::mutex>& lock) {
         }
     }
     job.promise->set_value(std::move(made));
-    if (jobs_.empty() && wanted_.empty() && busy_ == 0) {
+    TellIfIdle();
+}
+
+void PipelineStore::TellIfIdle() {
+    if (Idle()) {
         idle_.notify_all();
     }
 }
 
+bool PipelineStore::Idle() const {
+    return jobs_.empty() && wanted_.empty() && shapes_ahead_.empty() && stage_jobs_.empty() && busy_ == 0;
+}
+
 void PipelineStore::Work() {
+    const auto take = [](auto& from) {
+        auto job = std::move(from.front());
+        from.pop_front();
+        return job;
+    };
     std::unique_lock lock(mutex_);
     while (true) {
-        work_.wait(lock, [this] { return stopping_ || !jobs_.empty() || !wanted_.empty(); });
+        const auto makes_stages = [this] {
+            return !stage_jobs_.empty() && making_stages_ < std::max(threads_ / 2, 1U);
+        };
+        work_.wait(lock, [&] {
+            return stopping_ || !jobs_.empty() || !wanted_.empty() || !shapes_ahead_.empty() || makes_stages();
+        });
         if (stopping_) {
             return;
         }
-        std::deque<Job>& from = wanted_.empty() ? jobs_ : wanted_;
-        Job job = std::move(from.front());
-        from.pop_front();
-        Make(std::move(job), lock);
+        if (!wanted_.empty()) {
+            Make(take(wanted_), lock);
+        } else if (!jobs_.empty()) {
+            Make(take(jobs_), lock);
+        } else if (!shapes_ahead_.empty()) {
+            BeginStages(take(shapes_ahead_), lock);
+            TellIfIdle();
+        } else {
+            // The last first: a scene being loaded draws sooner than programs set before it.
+            StageJob job = std::move(stage_jobs_.back());
+            stage_jobs_.pop_back();
+            ++making_stages_;
+            MakeStage(std::move(job), lock);
+            --making_stages_;
+        }
     }
 }
 
 void PipelineStore::WaitAhead() {
     std::unique_lock lock(mutex_);
-    idle_.wait(lock, [this] { return (jobs_.empty() && wanted_.empty() && busy_ == 0) || stopping_; });
+    idle_.wait(lock, [this] { return Idle() || stopping_; });
 }
 
 PipelineStore::Stats PipelineStore::stats() const {
     const std::scoped_lock lock(mutex_);
-    return stats_;
+    Stats stats = stats_;
+    stats.stages_left = stage_jobs_.size();
+    return stats;
 }
 
 std::string PipelineStore::problem() const {

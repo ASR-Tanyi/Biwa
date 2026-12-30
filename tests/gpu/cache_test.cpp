@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -41,10 +42,12 @@ constexpr std::uint64_t kUniforms = 0x100;
 constexpr std::uint64_t kReadback = 0x400;
 
 // A device on the machine, or none (the test is then skipped).
-std::unique_ptr<Device> MakeDevice(const std::filesystem::path& dir, unsigned threads = 0) {
+std::unique_ptr<Device> MakeDevice(const std::optional<std::filesystem::path>& dir, unsigned threads = 0,
+                                   bool link_pipelines = true) {
     DeviceOptions options;
     options.cache_dir = dir;
     options.compile_threads = threads;
+    options.link_pipelines = link_pipelines;
     biwa::Result<std::unique_ptr<Device>> made = Device::Create(options);
     if (!made) {
         EXPECT_EQ(made.error().code(), biwa::Errc::kUnsupported) << made.error();
@@ -248,6 +251,175 @@ TEST(PipelineCacheTest, MakesRecordedPipelinesAheadOfTheDraws) {
     ASSERT_NE(device, nullptr);
     EXPECT_EQ(device->cache_problem(), "");
     EXPECT_EQ(device->stats().pipelines_recorded, 2U);
+}
+
+// The corner triangle drawn with each part of a pipeline's key changed in turn, each into a texture of
+// its own: the texels of all.
+constexpr std::uint64_t kDrawnStates = 8;
+std::vector<std::uint32_t> DrawStates(Device& device, const std::shared_ptr<biwa::gpu::Program>& program) {
+    using biwa::gpu::Command;
+    constexpr std::uint64_t kTexels = std::uint64_t{kSize} * kSize * 4;
+    auto pool = std::make_shared<biwa::gpu::Pool>(0x400 + (kDrawnStates * kTexels));
+    const std::array<float, 4> color = {1.0F, 0.5F, 0.0F, 0.5F};
+    std::memcpy(pool->storage().data() + kUniforms, color.data(), sizeof color);
+    std::vector<Command> commands = {
+        biwa::gpu::BindProgram{.program = program},
+        biwa::gpu::BindUniformBuffer{
+            .stage = biwa::gpu::Stage::kFragment, .index = 0, .pool = pool, .offset = kUniforms, .size = 16},
+        biwa::gpu::SetViewport{.width = kSize, .height = kSize},
+        biwa::gpu::SetScissor{.width = kSize, .height = kSize}};
+    std::uint64_t drawn = 0;
+    const auto draw = [&](const std::vector<Command>& state, bool depth = false, std::uint32_t samples = 1,
+                          biwa::gpu::Primitive primitive = biwa::gpu::Primitive::kTriangles) {
+        const biwa::gpu::TextureDesc desc{.width = kSize, .height = kSize};
+        biwa::gpu::TextureDesc drawn_to = desc;
+        drawn_to.samples = samples;
+        biwa::gpu::TextureDesc deep = drawn_to;
+        deep.format = biwa::gpu::Format::kDepth24Stencil8;
+        const auto target = std::make_shared<biwa::gpu::Texture>(drawn_to);
+        const auto read = samples == 1 ? target : std::make_shared<biwa::gpu::Texture>(desc);
+        commands.emplace_back(biwa::gpu::SetRenderTargets{
+            .colors = {target}, .depth_stencil = depth ? std::make_shared<biwa::gpu::Texture>(deep) : nullptr});
+        commands.emplace_back(biwa::gpu::ClearColor{.color = {0.25F, 0.5F, 1.0F, 1.0F}, .mask = 0xF});
+        if (depth) {
+            commands.emplace_back(biwa::gpu::ClearDepthStencil{});
+        }
+        commands.insert(commands.end(), state.begin(), state.end());
+        commands.emplace_back(biwa::gpu::Draw{.primitive = primitive, .first = 0, .count = 3});
+        if (samples != 1) {
+            commands.emplace_back(biwa::gpu::BlitTexture{.source = target,
+                                                         .from = {.width = kSize, .height = kSize},
+                                                         .destination = read,
+                                                         .to = {.width = kSize, .height = kSize}});
+        }
+        commands.emplace_back(biwa::gpu::CopyTextureToBuffer{
+            .texture = read, .width = kSize, .height = kSize, .pool = pool, .offset = 0x400 + (drawn++ * kTexels)});
+    };
+    draw({});
+    draw({}, false, 1, biwa::gpu::Primitive::kTriangleStrip);
+    draw({}, true);
+    draw({biwa::gpu::SetDepthClamp{.clamp = true}}, true);
+    draw({biwa::gpu::SetDepthClamp{}, biwa::gpu::SetSampleMask{.mask = 0b0011}}, false, 4);
+    draw({biwa::gpu::SetChannelMasks{.masks = {0b0101}}});
+    draw({biwa::gpu::SetChannelMasks{}, biwa::gpu::SetColorState{.logic_op = biwa::gpu::LogicOp::kXor}});
+    draw({biwa::gpu::SetColorState{.blended = 1},
+          biwa::gpu::SetBlendFunction{.function = {.src_color = biwa::gpu::BlendFactor::kSrcAlpha,
+                                                   .dst_color = biwa::gpu::BlendFactor::kOneMinusSrcAlpha}}});
+    EXPECT_EQ(drawn, kDrawnStates);
+    const std::vector<std::shared_ptr<const biwa::gpu::CommandList>> lists = {
+        std::make_shared<const biwa::gpu::CommandList>(biwa::gpu::CommandList{.commands = std::move(commands)})};
+    const biwa::Result<std::uint64_t> number = device.Submit(lists);
+    EXPECT_TRUE(number) << (number ? "" : number.error().message());
+    if (!number) {
+        return {};
+    }
+    EXPECT_EQ(device.WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+    std::vector<std::uint32_t> texels(kDrawnStates * kTexels / 4);
+    std::memcpy(texels.data(), pool->storage().data() + 0x400, texels.size() * 4);
+    return texels;
+}
+std::shared_ptr<biwa::gpu::Program> MakeProgram() {
+    return std::make_shared<biwa::gpu::Program>(biwa::gpu::Shader::kCornerTriangle, biwa::gpu::Shader::kUniformColor);
+}
+
+// Pipelines linked from a program's stages, compiled before its first draw, draw what whole ones do,
+// whatever the state; and the next device makes those whole, ahead of the draws, and no stages.
+TEST(PipelineCacheTest, LinksPipelinesFromStagesCompiledAhead) {
+    const biwa::test::TempDir dir;
+    std::vector<std::uint32_t> whole;
+    {
+        std::unique_ptr<Device> device = MakeDevice(std::nullopt, 2, false);
+        if (!device) {
+            GTEST_SKIP() << "no Vulkan device";
+        }
+        const std::shared_ptr<biwa::gpu::Program> program = MakeProgram();
+        device->MakeAhead(*program);
+        device->WaitForPipelinesAhead();
+        whole = DrawStates(*device, program);
+        EXPECT_EQ(device->stats().stages_ahead, 0U);
+        EXPECT_EQ(device->stats().pipelines_at_draws, kDrawnStates);
+        EXPECT_EQ(device->stats().pipelines_linked, 0U);
+    }
+    const auto differ = [&](std::uint64_t a, std::uint64_t b) {
+        constexpr std::size_t kTexels = std::size_t{kSize} * kSize;
+        return !std::equal(whole.begin() + static_cast<std::ptrdiff_t>(a * kTexels),
+                           whole.begin() + static_cast<std::ptrdiff_t>((a + 1) * kTexels),
+                           whole.begin() + static_cast<std::ptrdiff_t>(b * kTexels));
+    };
+    ASSERT_EQ(whole.size(), kDrawnStates * kSize * kSize);
+    for (const std::uint64_t state : {4U, 5U, 6U, 7U}) {
+        EXPECT_TRUE(differ(0, state)) << state;  // the state is seen
+    }
+    {
+        std::unique_ptr<Device> device = MakeDevice(dir.path(), 2);
+        ASSERT_NE(device, nullptr);
+        const std::shared_ptr<biwa::gpu::Program> program = MakeProgram();
+        device->MakeAhead(*program);
+        device->MakeAhead(*MakeProgram());  // the same shaders: once
+        device->WaitForPipelinesAhead();
+        const Device::Stats made = device->stats();
+        if (made.stages_ahead == 0) {
+            GTEST_SKIP() << "the device does not link pipelines";
+        }
+        EXPECT_EQ(made.stages_ahead, 2U);
+        EXPECT_EQ(made.stages_left, 0U);
+        EXPECT_GT(made.stages_ahead_ns, 0U);
+        EXPECT_EQ(made.pipelines_at_draws, 0U);
+        EXPECT_EQ(DrawStates(*device, program), whole);
+        const Device::Stats drawn = device->stats();
+        EXPECT_EQ(drawn.pipelines_at_draws, kDrawnStates);
+        EXPECT_EQ(drawn.pipelines_linked, kDrawnStates);
+        EXPECT_EQ(drawn.stages_ahead, 3U);  // the vertex stage again, where depth is clamped
+    }
+    {
+        std::unique_ptr<Device> device = MakeDevice(dir.path(), 2);
+        ASSERT_NE(device, nullptr);
+        const std::shared_ptr<biwa::gpu::Program> program = MakeProgram();
+        device->MakeAhead(*program);
+        device->WaitForPipelinesAhead();
+        EXPECT_EQ(DrawStates(*device, program), whole);
+        const Device::Stats stats = device->stats();
+        EXPECT_EQ(stats.pipelines_ahead, kDrawnStates);
+        EXPECT_EQ(stats.pipelines_at_draws, 0U);
+        EXPECT_EQ(stats.stages_ahead, 0U);
+    }
+}
+
+// A draw does not wait for the workers to come to its program's stages: it makes those not begun.
+// And a program never drawn with is not in the record, though its stages were compiled.
+TEST(PipelineCacheTest, LinksAtOnceAndRecordsOnlyWhatIsDrawn) {
+    const biwa::test::TempDir dir;
+    std::vector<std::uint32_t> whole;
+    {
+        std::unique_ptr<Device> device = MakeDevice(std::nullopt, 1);  // nothing made ahead
+        if (!device) {
+            GTEST_SKIP() << "no Vulkan device";
+        }
+        whole = DrawStates(*device, MakeProgram());
+        EXPECT_EQ(device->stats().pipelines_linked, 0U);
+    }
+    for (int i = 0; i < 4; ++i) {
+        std::unique_ptr<Device> device = MakeDevice(std::nullopt, 1);
+        ASSERT_NE(device, nullptr);
+        const std::shared_ptr<biwa::gpu::Program> program = MakeProgram();
+        device->MakeAhead(*program);
+        EXPECT_EQ(DrawStates(*device, program), whole);
+        device->WaitForPipelinesAhead();
+        EXPECT_EQ(device->stats().stages_left, 0U);
+    }
+    {
+        std::unique_ptr<Device> device = MakeDevice(dir.path(), 1);
+        ASSERT_NE(device, nullptr);
+        device->MakeAhead(*MakeProgram());
+        device->WaitForPipelinesAhead();
+    }
+    const biwa::Result<std::vector<std::byte>> record = biwa::ReadFileBytes(dir.path() / "pipelines.bin");
+    ASSERT_TRUE(record);
+    EXPECT_LT(record->size(), 512U);  // its header alone: the shaders are more
+    // Ended before the workers are done.
+    std::unique_ptr<Device> device = MakeDevice(dir.path(), 1);
+    ASSERT_NE(device, nullptr);
+    device->MakeAhead(*MakeProgram());
 }
 
 }  // namespace

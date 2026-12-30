@@ -103,6 +103,25 @@ TEST_F(ComputeTest, DispatchesAProgramThatWritesAStorageBuffer) {
     EXPECT_EQ(Word(kStorage), 0x1234'5678U);
 }
 
+// A compute program's pipeline is made before its first dispatch.
+TEST_F(ComputeTest, HasItsPipelineMadeAhead) {
+    const auto dispatched = [&] {
+        const biwa::Result<std::uint64_t> number = Submit(
+            {BindProgram{.program = program_},
+             BindUniformBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kDriver, .size = 0x400},
+             BindStorageBuffer{.stage = Stage::kCompute, .index = 0, .pool = pool_, .offset = kStorage, .size = 0x10},
+             Dispatch{}});
+        ASSERT_TRUE(number) << number.error();
+        ASSERT_EQ(device_->WaitFor(*number, kForever).value_or(Device::Wait::kTimedOut), Device::Wait::kDone);
+        EXPECT_EQ(Word(kStorage + 4), 0x1234'5678U);
+    };
+    device_->MakeAhead(*program_);
+    device_->WaitForPipelinesAhead();
+    EXPECT_EQ(device_->stats().stages_ahead, 1U);
+    dispatched();
+    EXPECT_EQ(device_->stats().pipelines_at_draws, 0U);
+}
+
 // What a dispatch reads that an update or a dispatch before it wrote comes after a barrier: one
 // before the update, one before each dispatch, and at the end one for the submissions after and one
 // for the host.
